@@ -497,11 +497,11 @@ INSERT IGNORE INTO app_versions (app_id, version_name, version_code, min_version
 VALUES ('APP-SKYZZ-001', 'v1.0.0.0', 1, 1, 'https://app.septianfr.web.id/downloads/skyzz-pedia-v1.0.0.0.apk', 'https://play.google.com/store/apps/details?id=com.skyzzpediapay.app.id', 0, 'Skyzz Pedia v1.0.0.0 siap digunakan.', '["Rilis perdana Skyzz Pedia","Dukungan Pulsa, PPOB, QRIS & Custom Halaman Dinamis"]');
 
 INSERT IGNORE INTO app_navigation (nav_key, label, icon_name, position, shape, nav_type, target, sort_order, requires_login, enabled) VALUES
-('nav_home',    'Beranda', 'home',         'normal', 'default',         'native', 'home',    1, 0, 1),
-('nav_history', 'Riwayat', 'receipt_long', 'normal', 'default',         'native', 'history', 2, 0, 1),
-('nav_qris',    'QRIS',    'qr_code_2',    'center', 'circle_elevated', 'native', 'qris',    3, 0, 1),
-('nav_recap',   'Rekap',   'bar_chart',    'normal', 'default',         'native', 'recap',   4, 0, 1),
-('nav_profile', 'Profil',  'person',       'normal', 'default',         'native', 'profile', 5, 0, 1);
+('nav_home',    'Beranda', 'home',    'normal', 'default',         'custom_page', 'beranda', 1, 0, 1),
+('nav_history', 'Riwayat', 'history', 'normal', 'default',         'custom_page', 'riwayat', 2, 0, 1),
+('nav_qris',    'QRIS',    'qris',    'center', 'circle_elevated', 'custom_page', 'qris',    3, 0, 1),
+('nav_recap',   'Rekap',   'recap',   'normal', 'default',         'custom_page', 'rekap',   4, 0, 1),
+('nav_profile', 'Profil',  'profile', 'normal', 'default',         'custom_page', 'profil',  5, 0, 1);
 
 INSERT IGNORE INTO membership_levels (id, name, badge_color, min_transactions, min_spend, upgrade_price, discount_percent, cashback_percent, commission_percent, points_multiplier) VALUES
 (1, 'Regular',  '#1B8EF2', 0,   0,        0,      0.00, 0.50, 0.50, 1.00),
@@ -584,6 +584,71 @@ INSERT IGNORE INTO app_pages (page_id, name, page_type, unified_code, version, c
     'page-beranda-v1',
     0,
     '["categories.read","products.read"]'
+),
+(
+    'riwayat',
+    'Riwayat Transaksi Kustom',
+    'unified_code',
+    '<style>body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:#F4F8FC;color:#0F1F33}.card{background:#fff;border:1px solid #E3ECF5;border-radius:14px;padding:14px;margin-bottom:10px}.row{display:flex;justify-content:space-between;align-items:center}.badge{padding:3px 9px;border-radius:99px;font-size:11px;font-weight:700;background:#E8F4FE;color:#0B4D8C}</style>
+    <h3 style="margin:0 0 12px">Riwayat Transaksi {{nama_aplikasi}}</h3>
+    <div id="list"><div class="card">Memuat riwayat...</div></div>
+    <script>
+      window.onTrx=function(raw){var r=JSON.parse(raw),l=(r.success&&r.data)?r.data:[];document.getElementById("list").innerHTML=l.length?l.map(function(t){return "<div class=card><div class=row><b>"+t.product_name+"</b><span class=badge>"+t.status+"</span></div><div class=row style=margin-top:6px;font-size:13px;color:#5E7288><span>"+t.destination+"</span><b>Rp "+Number(t.total_amount).toLocaleString("id-ID")+"</b></div></div>"}).join(""):"<div class=card>Belum ada transaksi.</div>";};
+      if(window.Skyzz)Skyzz.api("GET","/transactions","","onTrx");
+    </script>',
+    1,
+    'page-riwayat-v1',
+    0,
+    '["transactions.read"]'
+),
+(
+    'qris',
+    'Halaman QRIS Kustom',
+    'unified_code',
+    '<style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;background:#F4F8FC;color:#0F1F33;text-align:center}.card{background:#fff;border:1px solid #E3ECF5;border-radius:20px;padding:20px}.btn{width:100%;padding:13px;border:none;border-radius:12px;background:#FF6B00;color:#fff;font-weight:800;font-size:14px;margin-top:12px}</style>
+    <div class="card">
+      <h2 style="margin:0 0 6px;color:#0B4D8C">QRIS {{nama_toko}}</h2>
+      <p style="font-size:13px;color:#5E7288">Scan QRIS lalu unggah bukti bayar untuk Top Up otomatis.</p>
+      <img src="{{logo_aplikasi}}" style="width:160px;height:160px;object-fit:contain;border:2px solid #1B8EF2;border-radius:18px;padding:10px;margin:10px auto;display:block">
+      <button class="btn" onclick="Skyzz.openPage(\'topup\',\'{}\')">Top Up Saldo via QRIS</button>
+    </div>',
+    1,
+    'page-qris-v1',
+    0,
+    '["payment_methods.read"]'
+),
+(
+    'rekap',
+    'Halaman Rekap Kustom',
+    'unified_code',
+    '<style>body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:#F4F8FC;color:#0F1F33}.hero{background:linear-gradient(135deg,{{warna_utama}},{{warna_gelap}});color:#fff;padding:18px;border-radius:18px}.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}.st{background:#fff;border:1px solid #E3ECF5;border-radius:14px;padding:14px;text-align:center}</style>
+    <div class="hero"><div>Rekap Bulanan • {{nama_membership}}</div><h2 id="tot" style="margin:6px 0">Rp 0</h2><div>Saldo: Rp {{saldo_user}} • {{nama_poin}}: {{poin_member}}</div></div>
+    <div class="g3"><div class="st"><b id="ok">0</b><div style="font-size:12px">Sukses</div></div><div class="st"><b id="pd">0</b><div style="font-size:12px">Proses</div></div><div class="st"><b id="fl">0</b><div style="font-size:12px">Gagal</div></div></div>
+    <script>
+      window.onRecap=function(raw){var r=JSON.parse(raw);if(r.success&&r.data){tot.textContent="Rp "+Number(r.data.total_spent||0).toLocaleString("id-ID");ok.textContent=r.data.success_count||0;pd.textContent=r.data.pending_count||0;fl.textContent=r.data.failed_count||0;}};
+      if(window.Skyzz)Skyzz.api("GET","/transactions/recap?period=month","","onRecap");
+    </script>',
+    1,
+    'page-rekap-v1',
+    0,
+    '["transactions.read"]'
+),
+(
+    'profil',
+    'Halaman Profil Kustom',
+    'unified_code',
+    '<style>body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:#F4F8FC;color:#0F1F33}.hero{background:linear-gradient(135deg,{{warna_utama}},{{warna_gelap}});color:#fff;padding:18px;border-radius:18px;margin-bottom:14px}.row{background:#fff;border:1px solid #E3ECF5;border-radius:14px;padding:14px;margin-bottom:8px;display:flex;justify-content:space-between;font-weight:700;font-size:14px}</style>
+    <div class="hero"><div style="font-size:12px;opacity:.85">{{nama_membership}} • {{status_login}}</div><h2 style="margin:4px 0">{{nama_user}}</h2><div style="font-size:13px">Saldo: Rp {{saldo_user}} • {{nama_poin}}: {{poin_member}}</div></div>
+    <div class="row" onclick="Skyzz.openPage(\'login\',\'{}\')"><span>Masuk / Daftar Member</span><span>›</span></div>
+    <div class="row" onclick="Skyzz.openServerConfig()"><span>Pengaturan Server Hosting JSON</span><span>›</span></div>
+    <div class="row" onclick="Skyzz.openPinSetup()"><span>Keamanan PIN &amp; Biometrik</span><span>›</span></div>
+    <div class="row" onclick="Skyzz.openPage(\'privacy-policy\',\'{}\')"><span>Kebijakan Privasi</span><span>›</span></div>
+    <div class="row" onclick="Skyzz.openPage(\'kebijakan-layanan\',\'{}\')"><span>Kebijakan Layanan</span><span>›</span></div>
+    <div class="row" onclick="Skyzz.refreshConfig()"><span>Sinkron Ulang &amp; Hapus Cache</span><span>↻</span></div>',
+    1,
+    'page-profil-v1',
+    0,
+    '["member.read"]'
 ),
 (
     'privacy-policy',
