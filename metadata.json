@@ -1,0 +1,6 @@
+{
+  "name": "Skyzz Pedia",
+  "description": "Aplikasi Pulsa, PPOB, Top Up Game, QRIS, Custom Halaman Dinamis, dan Web Admin PHP Shared Hosting Skyzz Pedia.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

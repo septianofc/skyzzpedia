@@ -1,0 +1,3151 @@
+Siap, bro. Saya buatkan master prompt lengkap untuk membangun aplikasi Flutter Pulsa & PPOB beserta Web Admin berbasis PHP, dengan konsep sistem kustom seperti bukaOlshop, tetapi fitur dan pengaturannya lebih luas.
+
+Saya masukkan fitur dari seluruh screenshot yang kamu kirim, termasuk pengaturan aplikasi, toko, saldo, produk, halaman HTML kustom, navigasi, transaksi, membership, notifikasi, dan pengaturan lanjutan.
+
+Ada beberapa hal penting yang saya tegaskan dalam prompt ini:
+
+* Aplikasi Flutter dan Web Admin menggunakan satu backend API yang dikelola server kamu sendiri.
+
+* Seluruh konfigurasi aplikasi, halaman, navigasi, produk, dan deeplink dapat diubah melalui Admin tanpa update APK.
+
+* HTML, CSS, dan JavaScript halaman kustom diambil dari server melalui respons JSON.
+
+* Integrasi OkeConnect, Digiflazz, dan payment gateway dilakukan melalui backend PHP, bukan langsung dari APK.
+
+* Seluruh API dilengkapi contoh request, response, dokumentasi, autentikasi, dan cara pengujian.
+
+* Admin bisa mengatur apakah pengguna wajib login, boleh transaksi sebagai tamu, wajib top up, menggunakan saldo, atau membayar melalui metode lain.
+
+* Sistem keamanan, privasi, penghapusan akun, dan persyaratan Google Play turut dimasukkan.
+
+Catatan arsitektur: karena Web Admin harus berjalan di shared hosting, prompt ini menggunakan PHP, MySQL/MariaDB, HTML, CSS, dan JavaScript biasa. Tidak memerlukan Node.js, TypeScript, React, atau proses build frontend di server. Flutter tetap menggunakan Dart untuk APK.
+
+Berikut master prompt yang bisa langsung kamu salin ke AI pembuat aplikasi.
+
+### MASTER PROMPT — SKYZZ PEDIA / APLIKASI PULSA & PPOB
+
+Salin seluruh prompt berikut. Nama aplikasi, package, domain, dan identitas lainnya dibuat sebagai konfigurasi yang bisa diubah.
+
+```text
+
+BERTINDAKLAH SEBAGAI:
+Senior Flutter Developer, Senior PHP Backend Developer, Software Architect,
+UI/UX Designer, Database Engineer, DevOps Engineer, API Integration
+Engineer, dan Security Engineer.
+
+TUGAS UTAMA:
+Bangun sebuah sistem aplikasi Pulsa, PPOB, Top Up Game, Pembayaran
+Tagihan, dan Produk Digital bernama Skyzz Pedia.
+
+Sistem terdiri dari:
+1. Aplikasi Android Flutter untuk pengguna/member.
+2. Web Admin untuk mengelola seluruh fitur aplikasi.
+3. Backend API menggunakan PHP.
+4. Database MySQL/MariaDB.
+5. Integrasi provider H2H OkeConnect dan Digiflazz.
+6. Integrasi payment gateway serta pembayaran manual.
+7. Sistem custom halaman HTML, CSS, dan JavaScript dari server.
+8. Sistem notifikasi menggunakan Firebase Cloud Messaging (FCM).
+9. Sistem autentikasi, saldo, transaksi, membership, referral, dan
+   pengaturan aplikasi secara terpusat.
+
+Sistem harus memiliki konsep konfigurasi dinamis seperti bukaOlshop,
+tetapi dirancang dengan arsitektur yang aman, modern, dapat dikembangkan,
+dan seluruh konfigurasi dapat dikelola melalui Web Admin.
+
+Jangan hanya membuat desain UI atau prototype.
+Bangun sistem yang benar-benar berfungsi, terhubung ke database,
+dan menggunakan API backend yang nyata.
+
+==================================================
+BAGIAN 1 — TEKNOLOGI DAN ARSITEKTUR
+==================================================
+
+A. Aplikasi Android:
+- Flutter stable channel.
+- Dart.
+- Material Design 3.
+- Android minimum SDK yang sesuai dengan plugin yang digunakan.
+- Firebase Cloud Messaging.
+- Flutter Secure Storage untuk data sensitif.
+- Local database/cache untuk konfigurasi dan riwayat sementara.
+- Local Authentication untuk PIN dan biometrik.
+- Dio atau HTTP client yang mendukung interceptor.
+- State management yang konsisten, misalnya Riverpod atau Bloc.
+- Routing menggunakan sistem routing yang mendukung deeplink.
+
+B. Backend:
+- PHP 8.2 atau versi stabil yang tersedia di hosting.
+- MySQL/MariaDB.
+- PDO dengan prepared statements.
+- REST API berbasis JSON.
+- Autentikasi menggunakan token yang aman.
+- Backend dapat berjalan di shared hosting.
+- Gunakan PHP native terstruktur atau framework ringan yang kompatibel
+  dengan shared hosting.
+- Jangan mewajibkan Node.js, npm, TypeScript, React, Next.js, atau
+  proses build frontend di server.
+
+C. Web Admin:
+- HTML5.
+- CSS3.
+- JavaScript ES6+.
+- PHP.
+- AJAX / Fetch API.
+- Responsive untuk HP, tablet, dan desktop.
+- Seluruh halaman admin dapat digunakan melalui browser.
+- Tidak membutuhkan proses build frontend.
+
+D. Database:
+- MySQL/MariaDB.
+- Foreign key untuk relasi yang sesuai.
+- Index untuk pencarian dan performa.
+- Migration SQL.
+- Seeder data awal.
+- Backup dan restore database.
+
+E. Arsitektur:
+Flutter APK -> HTTPS REST API -> PHP Backend -> MySQL.
+
+PHP Backend -> Provider H2H / Payment Gateway / Firebase.
+
+Web Admin -> HTTPS REST API -> PHP Backend -> MySQL.
+
+Tidak boleh ada kredensial provider, API secret, PIN provider,
+password provider, atau private key Firebase di APK.
+
+Semua transaksi finansial harus diproses di backend.
+
+==================================================
+BAGIAN 2 — IDENTITAS APLIKASI
+==================================================
+
+Buat sistem konfigurasi identitas aplikasi yang dapat diubah melalui
+Web Admin.
+
+Contoh konfigurasi:
+
+{
+  "app_name": "Skyzz Pedia",
+  "store_name": "Skyzz Pedia",
+  "package_name": "id.skyzzpedia.app",
+  "app_id": "APP-001",
+  "app_version": "1.0.0",
+  "version_code": 1,
+  "app_cache_id": "skyzzpedia-v1",
+  "theme_color": "#4527A0",
+  "theme_dark": "#311B92",
+  "theme_light": "#EDE7F6",
+  "logo_url": "https://example.com/logo.png",
+  "icon_url": "https://example.com/icon.png",
+  "privacy_policy_url": "https://example.com/privacy",
+  "terms_url": "https://example.com/terms",
+  "maintenance_mode": false
+}
+
+Nama aplikasi, package name, app ID, versi aplikasi, cache ID,
+warna tema, logo, dan icon harus dapat dikelola secara terpisah.
+
+Package name tidak boleh berubah secara otomatis setelah APK
+dipublikasikan. Perubahan package harus diperlakukan sebagai
+identitas aplikasi baru.
+
+==================================================
+BAGIAN 3 — SISTEM KONFIGURASI APLIKASI DINAMIS
+==================================================
+
+Buat API konfigurasi aplikasi.
+
+Endpoint:
+
+GET /api/v1/app/config
+
+Request headers:
+X-App-Id: APP-001
+X-App-Package: id.skyzzpedia.app
+X-App-Version: 1.0.0
+X-App-Version-Code: 1
+X-App-Cache-Id: skyzzpedia-v1
+
+Contoh response:
+
+{
+  "success": true,
+  "data": {
+    "app_name": "Skyzz Pedia",
+    "app_id": "APP-001",
+    "package_name": "id.skyzzpedia.app",
+    "version": "1.0.0",
+    "version_code": 1,
+    "cache_id": "skyzzpedia-v1",
+    "theme": {
+      "primary": "#4527A0",
+      "dark": "#311B92",
+      "light": "#EDE7F6"
+    },
+    "maintenance": {
+      "enabled": false,
+      "message": ""
+    },
+    "features": {
+      "guest_mode": true,
+      "google_login": true,
+      "email_login": true,
+      "phone_login": true,
+      "biometric": true,
+      "pin_lock": true,
+      "wallet": true,
+      "qris": true
+    },
+    "navigation": [],
+    "home_sections": [],
+    "pages": [],
+    "categories": [],
+    "update": {
+      "available": false,
+      "force_update": false,
+      "message": ""
+    }
+  }
+}
+
+PENGIRIMAN DATA APLIKASI:
+
+Setiap request konfigurasi harus membawa:
+- Nama aplikasi.
+- Package aplikasi.
+- ID aplikasi.
+- Versi aplikasi.
+- Version code.
+- ID cache aplikasi.
+
+Backend harus memvalidasi identitas aplikasi.
+
+ID cache digunakan untuk menentukan apakah konfigurasi berubah.
+Jangan menggunakan cache ID sebagai pengganti autentikasi.
+
+Ketentuan cache:
+1. Jika cache ID sama, backend dapat memberikan respons NOT_MODIFIED.
+2. Jika cache ID berbeda, kirim konfigurasi terbaru.
+3. Cache konfigurasi disimpan secara lokal.
+4. Data finansial, saldo, status transaksi, dan autentikasi tidak boleh
+   bergantung pada cache konfigurasi.
+5. Cache memiliki masa berlaku dan mekanisme invalidasi.
+6. Konfigurasi dapat diperbarui tanpa update APK.
+
+Gunakan ETag atau mekanisme versi konfigurasi jika diperlukan.
+
+==================================================
+BAGIAN 4 — LOGIN DAN PENDAFTARAN MEMBER
+==================================================
+
+Buat sistem login dan pendaftaran yang mendukung:
+
+1. Email dan password.
+2. Nomor HP dan password.
+3. Google Sign-In.
+4. Login menggunakan PIN aplikasi.
+5. Login menggunakan sidik jari atau biometrik perangkat.
+6. Custom halaman login.
+7. Custom halaman pendaftaran.
+8. Mode tamu tanpa login.
+
+Semua metode autentikasi dapat diaktifkan atau dinonaktifkan
+melalui Web Admin.
+
+PENDAFTARAN:
+
+Data member:
+- ID member.
+- Nama lengkap.
+- Email.
+- Nomor HP.
+- Password hash.
+- Foto profil.
+- Tanggal lahir jika diperlukan.
+- Kode referral.
+- Membership.
+- Saldo.
+- Poin.
+- Status akun.
+- Tanggal pendaftaran.
+- Device ID.
+- FCM token.
+- Riwayat login.
+- Status verifikasi email.
+- Status verifikasi nomor HP.
+
+Password harus menggunakan Argon2id atau bcrypt.
+
+Jangan menyimpan password asli.
+
+GOOGLE LOGIN:
+
+Gunakan Google Sign-In resmi dan validasi ID token di backend.
+Jangan mempercayai email atau user ID yang dikirim client tanpa
+verifikasi token.
+
+LOGIN DEVICE:
+
+Setiap login harus menyimpan:
+- ID device internal.
+- Device name.
+- Platform.
+- App version.
+- Waktu login.
+- IP address jika diperlukan untuk keamanan.
+- FCM token.
+
+Jangan menggunakan IMEI atau hardware identifier permanen.
+
+Buat API:
+POST /api/v1/auth/register
+POST /api/v1/auth/login
+POST /api/v1/auth/google
+POST /api/v1/auth/logout
+POST /api/v1/auth/refresh
+POST /api/v1/auth/forgot-password
+POST /api/v1/auth/reset-password
+POST /api/v1/auth/verify-email
+POST /api/v1/auth/verify-phone
+GET  /api/v1/auth/me
+
+Contoh request login:
+
+{
+  "email": "member@example.com",
+  "password": "password_user",
+  "device": {
+    "device_id": "device-uuid",
+    "device_name": "Android",
+    "platform": "android",
+    "app_version": "1.0.0",
+    "fcm_token": "FCM_TOKEN"
+  }
+}
+
+Contoh response:
+
+{
+  "success": true,
+  "message": "Login berhasil",
+  "data": {
+    "access_token": "ACCESS_TOKEN",
+    "refresh_token": "REFRESH_TOKEN",
+    "token_type": "Bearer",
+    "expires_in": 3600,
+    "member": {
+      "id": 1001,
+      "name": "Member",
+      "email": "member@example.com",
+      "balance": 0,
+      "points": 0,
+      "membership": "Regular"
+    }
+  }
+}
+
+==================================================
+BAGIAN 5 — MODE TAMU / TANPA LOGIN
+==================================================
+
+Admin dapat mengatur:
+
+- Wajib login.
+- Login opsional.
+- Izinkan transaksi tanpa login.
+- Wajib login untuk fitur tertentu.
+- Wajib login untuk pembayaran saldo.
+- Wajib login untuk top up.
+- Wajib login untuk melihat data pribadi.
+- Wajib login untuk membership.
+- Wajib login untuk referral.
+
+Mode tamu:
+
+Pengguna dapat:
+- Membuka aplikasi.
+- Melihat produk.
+- Melihat kategori.
+- Melakukan transaksi jika diizinkan admin.
+- Menyimpan riwayat transaksi sementara di perangkat.
+
+Pengguna tanpa login tidak boleh:
+- Mengakses saldo member.
+- Menggunakan saldo member.
+- Mengakses data member lain.
+- Mengubah data akun.
+- Menggunakan fitur yang memerlukan autentikasi.
+
+Riwayat tamu harus menggunakan guest transaction ID atau token
+sementara yang aman.
+
+Jangan menganggap device ID sebagai autentikasi.
+
+Ketika pengguna login, berikan opsi menghubungkan riwayat transaksi
+tamu dengan akun member setelah verifikasi kepemilikan.
+
+==================================================
+BAGIAN 6 — PIN DAN BIOMETRIK
+==================================================
+
+Buat pengaturan keamanan:
+
+1. PIN aplikasi.
+2. PIN transaksi.
+3. Sidik jari.
+4. Face authentication jika didukung perangkat.
+5. Kunci aplikasi saat dibuka kembali.
+6. Kunci setelah aplikasi berada di background.
+7. Kunci setelah periode tertentu.
+8. Konfirmasi biometrik sebelum transaksi.
+9. Konfirmasi PIN sebelum transaksi.
+10. Aktifkan atau nonaktifkan fitur dari pengaturan member.
+
+PIN aplikasi berbeda dari PIN transaksi.
+
+PIN tidak boleh disimpan dalam bentuk plaintext.
+
+Biometrik menggunakan sistem autentikasi Android.
+Jangan mengambil atau menyimpan data sidik jari.
+
+Jika aplikasi ditutup, pengguna dapat diminta melakukan autentikasi
+kembali berdasarkan pengaturan keamanan.
+
+Jika transaksi dibatalkan, jangan otomatis menghapus akun atau
+menghapus seluruh data aplikasi.
+
+Sediakan opsi logout dan penghapusan sesi.
+
+==================================================
+BAGIAN 7 — NAVIGASI APLIKASI
+==================================================
+
+Buat navigasi bawah dengan 5 menu default:
+
+1. Beranda.
+2. Riwayat.
+3. QRIS.
+4. Rekap.
+5. Profil.
+
+QRIS:
+- Berada di tengah.
+- Bentuk bulat.
+- Sedikit lebih tinggi daripada navigasi lainnya.
+- Tidak menyatu dengan garis navigasi utama.
+- Bisa menggunakan icon custom.
+- Bisa membuka halaman QRIS, scanner, atau halaman lain.
+
+SELURUH NAVIGASI HARUS DINAMIS.
+
+Admin dapat mengatur:
+- Nama menu.
+- Icon Font Awesome.
+- Icon Material.
+- Icon URL custom.
+- Warna icon.
+- Warna aktif.
+- Warna nonaktif.
+- Urutan.
+- Posisi.
+- Jenis menu.
+- Tujuan navigasi.
+- Visibilitas.
+- Apakah wajib login.
+- Apakah menu berada di tengah.
+- Ukuran icon.
+- Bentuk menu.
+- Halaman custom yang dituju.
+
+Contoh konfigurasi:
+
+{
+  "id": "nav_qris",
+  "label": "QRIS",
+  "icon": "fa-solid fa-qrcode",
+  "icon_url": null,
+  "position": "center",
+  "type": "custom_page",
+  "target": "qris",
+  "requires_login": false,
+  "enabled": true
+}
+
+Admin bisa menambah, mengedit, menghapus, dan mengurutkan menu.
+
+Perubahan menu harus langsung tampil tanpa update APK.
+
+==================================================
+BAGIAN 8 — CUSTOM HALAMAN HTML, CSS, JAVASCRIPT
+==================================================
+
+INI ADALAH FITUR UTAMA SISTEM.
+
+Buat sistem custom halaman seperti bukaOlshop.
+
+Admin dapat membuat halaman dengan:
+
+- Nama halaman.
+- ID halaman.
+- Slug.
+- HTML.
+- CSS.
+- JavaScript.
+- Jenis halaman.
+- URL tujuan.
+- Status aktif.
+- Login wajib.
+- Cache.
+- Versi halaman.
+- Hak akses.
+- Parameter halaman.
+- Shortcode.
+- Posisi halaman.
+- Halaman parent.
+
+Jenis halaman:
+1. HTML.
+2. HTML + CSS.
+3. HTML + CSS + JavaScript.
+4. URL eksternal.
+5. Halaman produk.
+6. Halaman kategori.
+7. Halaman checkout.
+8. Halaman transaksi.
+9. Halaman top up.
+10. Halaman profil.
+11. Halaman login.
+12. Halaman pendaftaran.
+13. Halaman custom berdasarkan ID.
+
+URL halaman custom:
+
+https://app.septianfr.web.id/kustom/{id_halaman}
+
+Contoh:
+
+https://app.septianfr.web.id/kustom/beranda
+https://app.septianfr.web.id/kustom/qris
+https://app.septianfr.web.id/kustom/topup
+https://app.septianfr.web.id/kustom/checkout
+https://app.septianfr.web.id/kustom/riwayat
+
+ID halaman tidak harus berupa angka.
+
+Buat API:
+
+GET /api/v1/pages/{page_id}
+
+Request:
+
+{
+  "app_name": "Skyzz Pedia",
+  "package_name": "id.skyzzpedia.app",
+  "app_id": "APP-001",
+  "app_version": "1.0.0",
+  "cache_id": "skyzzpedia-v1",
+  "page_id": "beranda",
+  "member_token": "OPTIONAL"
+}
+
+Contoh response:
+
+{
+  "success": true,
+  "data": {
+    "id": "beranda",
+    "name": "Beranda",
+    "version": 3,
+    "cache_id": "page-beranda-v3",
+    "type": "html",
+    "requires_login": false,
+    "html": "<div id='app-home'><h1>{{nama_aplikasi}}</h1></div>",
+    "css": "body{font-family:Arial;color:#333}",
+    "javascript": "console.log('Halaman beranda');",
+    "shortcodes": [
+      "nama_aplikasi",
+      "nama_user",
+      "saldo_user"
+    ],
+    "navigation": {
+      "enabled": true,
+      "target": "home"
+    },
+    "actions": [],
+    "api_permissions": [
+      "products.read",
+      "categories.read"
+    ]
+  }
+}
+
+RESPONS HARUS DAPAT DIUBAH MELALUI ADMIN.
+
+Jangan membuat HTML, CSS, dan JavaScript sebagai file yang harus
+di-update melalui APK.
+
+APK hanya mengambil data halaman dari server.
+
+Buat sistem cache halaman berdasarkan page ID dan version.
+
+Jika halaman berubah, aplikasi mengambil versi terbaru.
+
+Jangan menjalankan JavaScript halaman custom dengan akses langsung
+ke token autentikasi, saldo, atau kredensial rahasia.
+
+Gunakan WebView yang dikonfigurasi dengan aman.
+
+JavaScript halaman custom harus memiliki API bridge terbatas.
+
+Jangan memberikan akses JavaScript ke fungsi native arbitrer.
+
+Buat mekanisme:
+- Menampilkan HTML.
+- Memuat CSS.
+- Menjalankan JavaScript yang diizinkan.
+- Mengakses API melalui bridge yang aman.
+- Membuka halaman custom.
+- Membuka halaman produk.
+- Membuka checkout.
+- Membuka riwayat.
+- Membuka login.
+- Membuka top up.
+- Membuka halaman eksternal.
+- Mengirim parameter halaman.
+- Mengirim data transaksi.
+- Mengirim data member sesuai izin.
+
+Konten custom harus menggunakan HTTPS dan kebijakan origin yang
+jelas.
+
+Buat sanitasi HTML serta pembatasan JavaScript untuk mencegah
+XSS, pencurian token, dan akses data tanpa izin.
+
+Jangan mengizinkan halaman custom menjalankan operasi finansial
+tanpa validasi backend.
+
+==================================================
+BAGIAN 9 — SISTEM SHORTCODE
+==================================================
+
+Buat sistem shortcode seperti bukaOlshop.
+
+Format:
+
+{{nama_shortcode}}
+
+Shortcode diproses oleh backend sesuai izin dan konteks halaman.
+
+Jangan mengganti shortcode dengan data member sebelum autentikasi
+dan pemeriksaan hak akses.
+
+SHORTCODE INFORMASI APLIKASI:
+
+{{nama_aplikasi}}
+{{nama_toko}}
+{{package_aplikasi}}
+{{id_aplikasi}}
+{{versi_aplikasi}}
+{{warna_utama}}
+{{warna_gelap}}
+{{warna_terang}}
+{{logo_aplikasi}}
+{{icon_aplikasi}}
+{{url_website}}
+{{url_privacy_policy}}
+{{url_kebijakan_layanan}}
+{{url_kontak_admin}}
+{{nomor_whatsapp_admin}}
+{{email_admin}}
+{{maintenance_mode}}
+{{waktu_server}}
+
+SHORTCODE INFORMASI MEMBER:
+
+{{id_user}}
+{{nama_user}}
+{{email_user}}
+{{nomor_telepon}}
+{{foto_profil}}
+{{saldo_user}}
+{{poin_member}}
+{{nama_poin}}
+{{kode_referral}}
+{{status_akun}}
+{{nama_membership}}
+{{tanggal_daftar}}
+{{total_cart}}
+{{total_transaksi}}
+{{total_transaksi_pending}}
+{{total_transaksi_sukses}}
+{{total_transaksi_gagal}}
+{{total_transaksi_batal}}
+{{total_topup}}
+{{total_notifikasi}}
+{{total_pesan}}
+
+SHORTCODE PRODUK:
+
+{{id_produk}}
+{{nama_produk}}
+{{kode_produk}}
+{{harga_produk}}
+{{harga_asli}}
+{{harga_jual}}
+{{stok_produk}}
+{{kategori_produk}}
+{{deskripsi_produk}}
+{{foto_produk_1}}
+{{foto_produk_2}}
+{{status_produk}}
+{{provider_produk}}
+
+SHORTCODE TRANSAKSI:
+
+{{id_transaksi}}
+{{nomor_tujuan}}
+{{nama_produk_transaksi}}
+{{harga_transaksi}}
+{{status_transaksi}}
+{{sn_transaksi}}
+{{tanggal_transaksi}}
+{{metode_pembayaran}}
+{{jumlah_pembayaran}}
+{{pesan_transaksi}}
+
+SHORTCODE TOPUP:
+
+{{id_topup}}
+{{jumlah_topup}}
+{{metode_topup}}
+{{status_topup}}
+{{tanggal_topup}}
+{{nomor_rekening}}
+{{nama_pemilik_rekening}}
+{{url_qris}}
+{{batas_waktu_topup}}
+
+SHORTCODE NAVIGASI:
+
+{{url_beranda}}
+{{url_riwayat}}
+{{url_qris}}
+{{url_rekap}}
+{{url_profil}}
+{{url_login}}
+{{url_daftar}}
+{{url_topup}}
+{{url_checkout}}
+
+SHORTCODE KONTAK:
+
+{{url_whatsapp}}
+{{url_telegram}}
+{{url_instagram}}
+{{url_facebook}}
+{{url_email}}
+{{url_live_chat}}
+
+SHORTCODE TAMBAHAN:
+
+{{tanggal_sekarang}}
+{{jam_sekarang}}
+{{nama_hari}}
+{{versi_aplikasi}}
+{{cache_id_aplikasi}}
+{{status_koneksi}}
+{{url_download_apk}}
+{{url_update_apk}}
+
+Tambahkan shortcode lain yang berguna.
+
+Sediakan dokumentasi setiap shortcode:
+- Nama shortcode.
+- Deskripsi.
+- Jenis data.
+- Contoh penggunaan.
+- Halaman yang mendukung.
+- Apakah membutuhkan login.
+- Hak akses yang dibutuhkan.
+- Contoh hasil render.
+
+Shortcode tidak boleh digunakan untuk membaca data member lain
+atau informasi rahasia.
+
+==================================================
+BAGIAN 10 — CUSTOM URL DAN DEEPLINK
+==================================================
+
+Buat sistem deeplink dinamis.
+
+Contoh:
+
+skyzzpedia://home
+skyzzpedia://product/123
+skyzzpedia://category/10
+skyzzpedia://transaction/INV-123
+skyzzpedia://topup
+skyzzpedia://profile
+skyzzpedia://custom/beranda
+
+Admin dapat membuat deeplink baru melalui Web Admin.
+
+Contoh:
+
+https://app.septianfr.web.id/open/beranda
+https://app.septianfr.web.id/open/produk/123
+https://app.septianfr.web.id/open/transaksi/INV-123
+
+Admin dapat mengatur:
+- Nama deeplink.
+- URL.
+- Tujuan halaman.
+- Parameter.
+- Login wajib.
+- Status aktif.
+- Aplikasi yang mendukung.
+- Fallback jika aplikasi belum terinstal.
+
+Deeplink baru harus bisa ditambahkan tanpa update APK.
+
+Gunakan Android App Links dengan domain verification.
+
+Jangan membuka halaman internal dari URL yang tidak terverifikasi.
+
+Jangan mempercayai parameter deeplink untuk mengubah saldo,
+status transaksi, atau hak akses member.
+
+==================================================
+BAGIAN 11 — HOME DAN WIDGET
+==================================================
+
+Buat halaman beranda dinamis.
+
+Admin dapat menambah, menghapus, mengedit, mengurutkan, dan
+mengaktifkan widget.
+
+Widget:
+- Banner.
+- Slider.
+- Kategori produk.
+- Produk populer.
+- Produk terbaru.
+- Produk berdasarkan kategori.
+- Produk berdasarkan provider.
+- Promo.
+- Voucher.
+- Membership.
+- Referral.
+- Saldo member.
+- Poin member.
+- Riwayat transaksi.
+- Notifikasi.
+- Artikel.
+- HTML custom.
+- Tombol custom.
+- QRIS.
+- Informasi aplikasi.
+- Maintenance.
+- Pengumuman.
+
+Setiap widget dapat diatur:
+- Nama.
+- Judul.
+- Deskripsi.
+- Icon.
+- Gambar.
+- URL.
+- Jenis widget.
+- ID kategori.
+- ID produk.
+- Urutan.
+- Warna.
+- Login wajib.
+- Tujuan navigasi.
+- Cache.
+- Status.
+
+==================================================
+BAGIAN 12 — PRODUK PULSA DAN PPOB
+==================================================
+
+Buat sistem produk yang dinamis dan berbasis API.
+
+Kategori produk:
+- Pulsa.
+- Paket data.
+- Paket telepon.
+- Paket SMS.
+- Token PLN.
+- Tagihan PLN.
+- PDAM.
+- BPJS.
+- Internet.
+- TV kabel.
+- E-wallet.
+- Top up game.
+- Voucher game.
+- Voucher digital.
+- Pembayaran pendidikan.
+- Multifinance.
+- Pajak.
+- Produk digital lainnya.
+
+Produk memiliki:
+- ID produk.
+- Kode produk.
+- Nama.
+- Kategori.
+- Provider.
+- Harga modal.
+- Harga jual.
+- Stok.
+- Status aktif.
+- Deskripsi.
+- Gambar.
+- Jenis produk.
+- Tipe input.
+- Format nomor tujuan.
+- Parameter tambahan.
+- Provider utama.
+- Provider cadangan.
+- Komisi.
+- Batas transaksi.
+- Waktu pemrosesan.
+- Metadata produk.
+
+Buat API:
+
+GET /api/v1/categories
+GET /api/v1/categories/{id}/products
+GET /api/v1/products
+GET /api/v1/products/{id}
+POST /api/v1/products/search
+
+Produk harus dapat dipanggil berdasarkan ID kategori.
+
+Contoh:
+
+GET /api/v1/categories/10/products
+
+Response:
+
+{
+  "success": true,
+  "data": {
+    "category": {
+      "id": 10,
+      "name": "Pulsa Telkomsel"
+    },
+    "products": [
+      {
+        "id": 1001,
+        "name": "Pulsa Telkomsel 5.000",
+        "code": "T5",
+        "price": 6500,
+        "provider": "okeconnect",
+        "status": "active"
+      },
+      {
+        "id": 1002,
+        "name": "Pulsa Telkomsel 10.000",
+        "code": "T10",
+        "price": 11500,
+        "provider": "digiflazz",
+        "status": "active"
+      }
+    ]
+  }
+}
+
+Harga harus dihitung dan divalidasi di backend.
+
+Jangan mempercayai harga yang dikirim dari APK atau halaman custom.
+
+Admin dapat:
+- Tambah produk.
+- Edit produk.
+- Hapus produk.
+- Nonaktifkan produk.
+- Import produk massal.
+- Export produk.
+- Sinkronisasi produk provider.
+- Mapping produk provider.
+- Mengatur harga jual.
+- Mengatur harga modal.
+- Mengatur margin.
+- Mengatur komisi.
+- Mengatur stok.
+- Mengatur provider.
+- Mengatur provider cadangan.
+- Mengatur kategori.
+
+IMPORT MASSAL:
+
+Sediakan import CSV dan JSON.
+
+Contoh JSON:
+
+{
+  "products": [
+    {
+      "name": "Pulsa Telkomsel 10.000",
+      "code": "T10",
+      "category_id": 10,
+      "provider": "okeconnect",
+      "provider_product_code": "T10",
+      "capital_price": 10000,
+      "selling_price": 11500
+    }
+  ]
+}
+
+Import harus:
+- Memvalidasi seluruh data.
+- Menampilkan preview.
+- Menampilkan error per baris.
+- Mendukung rollback.
+- Mencegah produk duplikat.
+- Menggunakan transaksi database.
+
+==================================================
+BAGIAN 13 — CHECKOUT DAN TRANSAKSI
+==================================================
+
+Buat halaman checkout yang dapat dicustom.
+
+Halaman:
+- Checkout.
+- Konfirmasi transaksi.
+- Transaksi diproses.
+- Transaksi berhasil.
+- Transaksi gagal.
+- Transaksi pending.
+- Detail transaksi.
+- Cetak struk.
+- Riwayat transaksi.
+
+Admin dapat mengubah HTML, CSS, JavaScript, layout, dan
+konfigurasi halaman tersebut.
+
+CHECKOUT:
+
+Sebelum transaksi:
+1. Validasi produk.
+2. Validasi nomor tujuan.
+3. Validasi harga terbaru.
+4. Validasi status produk.
+5. Validasi batas transaksi.
+6. Validasi metode pembayaran.
+7. Validasi saldo.
+8. Validasi login.
+9. Validasi PIN atau biometrik jika diwajibkan.
+10. Buat transaksi dengan ID unik.
+
+Gunakan idempotency key agar request berulang tidak membuat
+transaksi ganda.
+
+STATUS TRANSAKSI:
+
+- Draft.
+- Menunggu pembayaran.
+- Menunggu konfirmasi.
+- Diproses.
+- Pending.
+- Berhasil.
+- Gagal.
+- Dibatalkan.
+- Refund.
+- Menunggu refund.
+
+Setiap transaksi menyimpan:
+- ID transaksi internal.
+- ID transaksi provider.
+- ID member.
+- ID device.
+- ID produk.
+- Nomor tujuan.
+- Harga modal.
+- Harga jual.
+- Metode pembayaran.
+- Status pembayaran.
+- Status provider.
+- Serial number.
+- Pesan provider.
+- Waktu transaksi.
+- Riwayat perubahan status.
+- Data callback.
+- Log proses.
+- Alasan gagal.
+
+Status provider harus dipetakan ke status internal.
+
+Jangan langsung menampilkan pesan mentah provider kepada member.
+
+==================================================
+BAGIAN 14 — INTEGRASI H2H OKECONNECT
+==================================================
+
+Buat integrasi OkeConnect berdasarkan dokumentasi berikut.
+
+CENTER:
+https://h2h.okeconnect.com/trx
+
+TRANSAKSI HTTP GET.
+
+CEK SALDO DENGAN SIGN:
+
+balance?memberID=[memberid]&sign=[sign]
+
+CEK SALDO TANPA SIGN:
+
+balance?memberID=OK000123&pin=[pin]&password=[password]
+
+TRANSAKSI DENGAN SIGN:
+
+trx?memberID=[memberid]&product=[product]&dest=[tujuan]&refID=[trxid]&sign=[sign]
+
+TRANSAKSI TANPA SIGN:
+
+trx?product=[product]&dest=[tujuan]&refID=[trxid]&memberID=[memberid]&pin=[pin]&password=[password]
+
+CEK STATUS:
+
+trx?memberID=[memberid]&product=[product]&dest=[tujuan]&refID=[trxid]&sign=[sign]&check=1
+
+PARAMETER:
+
+memberID = ID member provider.
+product = Kode produk provider.
+dest = Nomor tujuan.
+refID = ID transaksi unik.
+pin = PIN provider.
+password = Password provider.
+sign = Signature provider.
+
+CATATAN:
+
+Dokumentasi asli yang diberikan pengguna memiliki kemungkinan
+perbedaan format pada beberapa parameter.
+
+Jangan mengarang algoritma signature.
+
+Sediakan konfigurasi metode autentikasi:
+- SIGN.
+- PIN + PASSWORD.
+
+Implementasikan hanya berdasarkan dokumentasi resmi provider
+yang telah diverifikasi.
+
+Semua kredensial harus disimpan di backend.
+
+CEK SALDO:
+
+Buat tombol "Tes Koneksi OkeConnect".
+
+Saat ditekan:
+1. Backend mengirim request cek saldo.
+2. Backend memvalidasi respons.
+3. Jika respons saldo berhasil dibaca, status koneksi menjadi
+   "Berhasil".
+4. Tampilkan saldo provider jika diizinkan.
+5. Jika gagal, tampilkan pesan error yang aman.
+6. Simpan waktu tes terakhir.
+
+Contoh respons internal:
+
+{
+  "success": true,
+  "connection": {
+    "provider": "okeconnect",
+    "status": "connected",
+    "message": "Koneksi berhasil",
+    "last_checked_at": "2026-01-01T10:00:00Z"
+  },
+  "balance": {
+    "amount": 1500000,
+    "currency": "IDR"
+  }
+}
+
+Jangan menganggap HTTP 200 saja sebagai koneksi berhasil.
+
+Harus memeriksa format respons dan indikasi saldo yang valid.
+
+TRANSAKSI:
+
+Setiap transaksi harus memiliki refID unik.
+
+Contoh:
+
+{
+  "member_id": "OK00123",
+  "product": "T10",
+  "dest": "081234567890",
+  "ref_id": "SKYZZ-20260101-000001"
+}
+
+Buat sistem parser respons provider.
+
+Contoh respons sukses:
+
+Sukses T#41168891 R#1234 Telkomsel 10.000
+S10.081234567890 SUKSES. SN/Ref: R210630.2203.210045.
+
+Contoh respons gagal:
+
+Gagal T#41169572 R#1235 Telkomsel 5.000
+S5.081234567890 GAGAL. Nomor tujuan salah.
+
+Contoh respons pending:
+
+Trx diterima dan diproses T#41168891 R#1234
+S10.081234567890 akan diproses.
+
+Buat parser yang:
+- Mengenali sukses.
+- Mengenali gagal.
+- Mengenali pending.
+- Mengenali saldo tidak cukup.
+- Mengenali nomor tujuan salah.
+- Mengenali transaksi sedang diproses.
+- Mengenali transaksi duplikat.
+- Menyimpan respons asli.
+- Mengubah status ke format internal.
+- Tidak salah menganggap pesan yang tidak dikenal sebagai sukses.
+
+Jika respons tidak dikenali:
+status = UNKNOWN / PENDING_REVIEW.
+
+Jangan melakukan refund otomatis hanya karena respons tidak
+dikenali.
+
+CEK STATUS:
+
+Sediakan pengecekan status otomatis.
+
+Jika provider memberikan respons pending:
+- Jadwalkan pengecekan ulang.
+- Gunakan interval yang dapat dikonfigurasi.
+- Batasi jumlah percobaan.
+- Simpan seluruh hasil pengecekan.
+- Jangan membuat transaksi baru.
+
+Sediakan endpoint internal:
+
+POST /api/v1/admin/providers/okeconnect/test
+POST /api/v1/admin/providers/okeconnect/balance
+POST /api/v1/admin/providers/okeconnect/check-status
+
+Semua endpoint admin harus memerlukan autentikasi admin.
+
+==================================================
+BAGIAN 15 — INTEGRASI DIGIFLAZZ
+==================================================
+
+Buat modul provider Digiflazz terpisah.
+
+Fitur:
+- Konfigurasi username.
+- Konfigurasi API key.
+- Tes koneksi.
+- Cek saldo.
+- Sinkronisasi produk.
+- Mapping kode produk.
+- Transaksi.
+- Cek status.
+- Callback.
+- Parser respons.
+- Log request dan response.
+- Retry yang aman.
+- Pengaturan harga.
+- Provider cadangan.
+
+Jangan mengarang endpoint, signature, atau parameter Digiflazz.
+
+Gunakan dokumentasi resmi Digiflazz yang sesuai dengan jenis
+integrasi akun yang digunakan.
+
+Simpan kredensial di backend.
+
+==================================================
+BAGIAN 16 — SISTEM SALDO MEMBER
+==================================================
+
+Buat sistem wallet yang aman.
+
+Fitur:
+- Tambah saldo.
+- Kurangi saldo.
+- Transfer saldo jika diizinkan.
+- Saldo pending.
+- Saldo tersedia.
+- Riwayat saldo.
+- Mutasi saldo.
+- Koreksi saldo admin.
+- Refund.
+- Top up.
+- Pembayaran transaksi.
+
+Gunakan ledger transaksi finansial yang tidak dapat diubah
+sembarangan.
+
+Jangan hanya menyimpan saldo sebagai angka yang dapat diubah
+langsung oleh client.
+
+Buat tabel wallet_transactions.
+
+Setiap mutasi saldo:
+- Memiliki ID unik.
+- Memiliki tipe transaksi.
+- Memiliki jumlah.
+- Memiliki saldo sebelum.
+- Memiliki saldo sesudah.
+- Memiliki referensi transaksi.
+- Memiliki waktu.
+- Memiliki keterangan.
+- Memiliki actor.
+- Memiliki idempotency key.
+
+Gunakan database transaction dan locking yang sesuai agar
+dua transaksi bersamaan tidak menghabiskan saldo yang sama.
+
+Sediakan API:
+
+GET  /api/v1/wallet
+GET  /api/v1/wallet/history
+POST /api/v1/wallet/topup
+POST /api/v1/wallet/transfer
+POST /api/v1/wallet/confirm-payment
+
+API tambah dan kurang saldo harus memiliki otorisasi khusus.
+
+Jangan memberikan endpoint publik untuk menambah saldo
+atau mengurangi saldo secara bebas.
+
+==================================================
+BAGIAN 17 — TOP UP SALDO
+==================================================
+
+Buat halaman top up saldo yang dapat dicustom.
+
+Metode:
+- QRIS.
+- Transfer bank.
+- Virtual account.
+- E-wallet.
+- Payment gateway.
+- Metode manual.
+- Metode lain yang dapat ditambahkan admin.
+
+ADMIN DAPAT MENGATUR:
+
+- Nama metode.
+- Logo.
+- Gambar QRIS.
+- Nomor rekening.
+- Nama pemilik rekening.
+- Nomor e-wallet.
+- Minimal top up.
+- Maksimal top up.
+- Biaya admin.
+- Status aktif.
+- Wajib upload bukti.
+- Konfirmasi manual.
+- Konfirmasi otomatis.
+- Masa berlaku pembayaran.
+- Instruksi pembayaran.
+- Urutan metode.
+- Batas transaksi.
+- Metode berdasarkan membership.
+
+TOP UP MANUAL:
+
+Alur:
+1. Member memilih metode.
+2. Member memasukkan jumlah.
+3. Backend membuat permintaan top up.
+4. Member melakukan pembayaran.
+5. Member mengupload bukti jika diwajibkan.
+6. Admin memeriksa bukti.
+7. Admin menyetujui atau menolak.
+8. Jika disetujui, saldo ditambahkan satu kali.
+9. Member menerima notifikasi.
+
+TOP UP OTOMATIS:
+
+Jika menggunakan payment gateway:
+- Buat invoice melalui backend.
+- Validasi signature callback.
+- Pastikan nominal dan ID transaksi cocok.
+- Gunakan idempotency.
+- Tambahkan saldo hanya setelah pembayaran valid.
+- Jangan mempercayai callback tanpa verifikasi.
+
+==================================================
+BAGIAN 18 — PEMBAYARAN DAN METODE CHECKOUT
+==================================================
+
+Metode pembayaran dapat diatur admin:
+
+- Saldo member.
+- QRIS.
+- Transfer bank.
+- E-wallet.
+- Virtual account.
+- Payment gateway.
+- COD jika produk mendukung.
+- Pembayaran manual.
+- Metode custom.
+
+Admin dapat mengatur:
+- Nama metode.
+- Gambar.
+- Biaya admin.
+- Minimal pembayaran.
+- Maksimal pembayaran.
+- Status aktif.
+- Urutan.
+- Instruksi.
+- Login wajib.
+- Wajib upload bukti.
+- Konfirmasi manual.
+- Konfirmasi otomatis.
+
+Jika member memilih saldo:
+1. Periksa saldo.
+2. Jika cukup, lakukan reservasi/debit saldo secara aman.
+3. Proses transaksi.
+4. Jika gagal, lakukan refund sesuai aturan.
+5. Jika pending, pertahankan status dan lakukan rekonsiliasi.
+
+Jika saldo tidak cukup:
+- Tampilkan informasi saldo.
+- Berikan opsi top up.
+- Berikan opsi mengganti metode pembayaran.
+- Jangan otomatis mengubah metode tanpa persetujuan member.
+
+Jika pengguna tamu:
+- Tidak boleh membayar dengan saldo member.
+- Dapat menggunakan metode pembayaran yang diizinkan admin.
+
+==================================================
+BAGIAN 19 — QRIS
+==================================================
+
+Buat halaman QRIS dinamis.
+
+Fitur:
+- Scan QRIS.
+- Tampilkan QRIS.
+- QRIS pembayaran.
+- QRIS top up.
+- QRIS transaksi.
+- QRIS berdasarkan metode pembayaran.
+- QRIS custom dari admin.
+- Instruksi pembayaran.
+- Upload bukti.
+- Status pembayaran.
+- Riwayat pembayaran.
+
+QRIS statis dan dinamis harus dibedakan.
+
+Jangan menganggap QRIS statis dapat memberikan konfirmasi
+pembayaran otomatis.
+
+Untuk pembayaran otomatis, gunakan payment gateway atau
+mekanisme verifikasi yang benar.
+
+==================================================
+BAGIAN 20 — HALAMAN RIWAYAT DAN REKAP
+==================================================
+
+RIWAYAT:
+- Riwayat transaksi.
+- Riwayat top up.
+- Riwayat saldo.
+- Riwayat poin.
+- Riwayat referral.
+- Riwayat pembayaran.
+- Riwayat notifikasi.
+
+REKAP:
+- Total transaksi.
+- Total nominal.
+- Total sukses.
+- Total gagal.
+- Total pending.
+- Total top up.
+- Total penggunaan saldo.
+- Total pembayaran.
+- Rekap harian.
+- Rekap bulanan.
+
+Admin dapat mengatur tampilan dan filter.
+
+Riwayat harus mendukung:
+- Pagination.
+- Pencarian.
+- Filter tanggal.
+- Filter status.
+- Filter kategori.
+- Filter metode pembayaran.
+- Export CSV/PDF sesuai hak akses.
+
+==================================================
+BAGIAN 21 — MEMBERSHIP DAN LEVEL MEMBER
+==================================================
+
+Buat sistem membership.
+
+Admin dapat membuat level:
+- Regular.
+- Silver.
+- Gold.
+- Platinum.
+- Diamond.
+- Level custom.
+
+Setiap level dapat diatur:
+- Nama.
+- Icon.
+- Warna.
+- Minimal transaksi.
+- Minimal saldo.
+- Minimal poin.
+- Minimal total pembelian.
+- Harga membership.
+- Masa berlaku.
+- Diskon.
+- Komisi.
+- Cashback.
+- Biaya transaksi.
+- Batas transaksi.
+- Produk yang tersedia.
+- Fitur khusus.
+
+Sediakan:
+- Upgrade membership.
+- Downgrade membership.
+- Masa berlaku.
+- Perpanjangan.
+- Riwayat membership.
+- Membership otomatis.
+- Membership manual.
+
+==================================================
+BAGIAN 22 — POIN DAN REFERRAL
+==================================================
+
+POIN:
+- Tambah poin.
+- Kurangi poin.
+- Tukar poin.
+- Poin transaksi.
+- Poin pendaftaran.
+- Poin referral.
+- Poin berdasarkan membership.
+- Masa berlaku poin.
+- Riwayat poin.
+
+REFERRAL:
+- Kode referral.
+- Link referral.
+- Referral wajib atau opsional.
+- Bonus referral.
+- Bonus pendaftaran.
+- Bonus transaksi.
+- Batas referral.
+- Riwayat referral.
+- Validasi referral.
+- Pencegahan penyalahgunaan referral.
+
+==================================================
+BAGIAN 23 — NOTIFIKASI FCM
+==================================================
+
+Gunakan Firebase Cloud Messaging dengan HTTP v1.
+
+FCM harus dipanggil dari backend menggunakan service account
+yang disimpan secara aman.
+
+Buat sistem notifikasi:
+- Semua member.
+- Satu member.
+- Banyak member.
+- Berdasarkan membership.
+- Berdasarkan perangkat.
+- Berdasarkan status transaksi.
+- Berdasarkan kategori.
+- Berdasarkan segmentasi.
+
+Notifikasi dapat diatur:
+- Judul.
+- Isi.
+- Gambar.
+- Icon.
+- Suara.
+- Tingkat kepentingan.
+- Channel Android.
+- Tujuan deeplink.
+- Halaman custom.
+- Tombol aksi.
+- Jadwal pengiriman.
+- Status pengiriman.
+- Status dibaca.
+- Riwayat.
+
+Contoh:
+
+{
+  "title": "Transaksi Berhasil",
+  "body": "Transaksi Anda berhasil diproses.",
+  "image_url": "https://example.com/notif.png",
+  "importance": "high",
+  "sound": "transaction_success",
+  "deeplink": "skyzzpedia://transaction/SKYZZ-001",
+  "actions": [
+    {
+      "label": "Lihat Transaksi",
+      "deeplink": "skyzzpedia://transaction/SKYZZ-001"
+    }
+  ]
+}
+
+Buat channel:
+- General.
+- Transaction.
+- Payment.
+- Promotion.
+- Security.
+
+Pengguna dapat mengatur notifikasi yang ingin diterima.
+
+Jangan mengirim notifikasi sensitif pada lock screen tanpa
+memperhatikan privasi.
+
+==================================================
+BAGIAN 24 — CRON JOB DAN BACKGROUND WORKER
+==================================================
+
+Buat sistem cron job yang kompatibel dengan shared hosting.
+
+Jangan mengasumsikan tersedia daemon atau proses worker
+yang berjalan terus-menerus.
+
+Gunakan:
+- Cron hosting.
+- PHP CLI jika tersedia.
+- Endpoint cron yang diamankan.
+- Locking agar job tidak berjalan ganda.
+
+Job:
+1. Cek status transaksi pending.
+2. Cek status top up.
+3. Kirim notifikasi tertunda.
+4. Expired invoice.
+5. Batalkan transaksi yang belum dibayar.
+6. Rekonsiliasi saldo.
+7. Rekonsiliasi transaksi provider.
+8. Sinkronisasi produk.
+9. Bersihkan cache.
+10. Bersihkan token expired.
+11. Pengingat transaksi.
+12. Pengingat membership.
+13. Pengingat top up.
+14. Backup database.
+15. Hapus file sementara.
+16. Proses refund yang disetujui.
+17. Pengiriman notifikasi terjadwal.
+
+Buat sistem retry dan logging.
+
+Job harus idempotent.
+
+==================================================
+BAGIAN 25 — WEB ADMIN
+==================================================
+
+Buat Web Admin lengkap dan responsive.
+
+Login admin:
+- Username/email.
+- Password.
+- 2FA opsional.
+- Session management.
+- Logout.
+- Pembatasan akses.
+- Riwayat login.
+
+Role:
+- Super Admin.
+- Admin.
+- Operator.
+- Customer Service.
+- Finance.
+- Produk.
+- Marketing.
+- Read Only.
+
+Setiap role dapat memiliki permission terpisah.
+
+DASHBOARD:
+
+- Total member.
+- Member aktif.
+- Member baru.
+- Total transaksi.
+- Transaksi sukses.
+- Transaksi gagal.
+- Transaksi pending.
+- Total saldo member.
+- Total top up.
+- Total penjualan.
+- Total keuntungan.
+- Saldo provider.
+- Status provider.
+- Status payment gateway.
+- Status server.
+- Notifikasi.
+
+MENU ADMIN:
+
+1. Dashboard.
+2. Pengaturan Aplikasi.
+3. Pengaturan Toko.
+4. Pengaturan Tampilan.
+5. Pengaturan Lanjutan.
+6. Pengaturan API.
+7. Pengaturan Provider.
+8. Pengaturan OkeConnect.
+9. Pengaturan Digiflazz.
+10. Pengaturan Payment Gateway.
+11. Produk.
+12. Kategori Produk.
+13. Import Produk.
+14. Member.
+15. Membership.
+16. Saldo Member.
+17. Poin.
+18. Referral.
+19. Transaksi.
+20. Top Up Saldo.
+21. Pembayaran.
+22. QRIS.
+23. Rekening Pembayaran.
+24. Notifikasi.
+25. Push Notification.
+26. Voucher dan Promo.
+27. Program Referral.
+28. Program Poin.
+29. Banner.
+30. Popup.
+31. Custom Halaman.
+32. Custom Login.
+33. Custom Pendaftaran.
+34. Custom Checkout.
+35. Custom Transaksi.
+36. Custom Top Up.
+37. Custom Navigasi.
+38. Custom Deeplink.
+39. Custom Widget.
+40. Custom HTML/CSS/JS.
+41. Shortcode.
+42. API & Callback.
+43. Statistik.
+44. Export.
+45. Kontak Admin.
+46. Kebijakan Toko.
+47. Privacy Policy.
+48. Kebijakan Layanan.
+49. Maintenance Mode.
+50. Update APK.
+51. Backup Database.
+52. Log Aktivitas.
+53. Pengaturan Keamanan.
+
+==================================================
+BAGIAN 26 — PENGATURAN APLIKASI SEPERTI SCREENSHOT
+==================================================
+
+Implementasikan seluruh pengaturan yang terlihat pada
+screenshot yang diberikan.
+
+PENGATURAN APLIKASI:
+- Nama toko.
+- Nama aplikasi.
+- Warna tema.
+- Icon aplikasi.
+- Package aplikasi.
+- Versi aplikasi.
+- Nama package.
+- ID cache.
+- Pengaturan toko.
+
+PENGATURAN TOKO:
+- Wajib login.
+- Login dengan Google.
+- Wajib verifikasi nomor HP.
+- Wajib verifikasi email.
+- Izinkan dropship.
+- Moderasi member manual.
+- Saldo member.
+- Pengaturan saldo.
+- Website online shop.
+- Pilih domain website.
+- Waktu toko buka.
+- Atur waktu toko buka.
+- Pengaturan lanjutan.
+
+PENGATURAN TAMPILAN:
+- Tampilkan daftar produk.
+- Tampilkan lokasi di daftar produk.
+- Tampilkan produk stok kosong.
+- Warna flat.
+- Maintenance mode.
+- Custom halaman HTML.
+- Custom halaman login/daftar.
+- Custom detail produk.
+- Custom transaksi baru.
+- Custom detail transaksi.
+- Custom checkout.
+- Custom cetak struk.
+- Custom top up saldo.
+- Custom halaman input PIN.
+
+PENGATURAN LANJUTAN:
+- Kode unik pemesanan.
+- Kode unik pembayaran transfer.
+- Pembatalan otomatis.
+- Tombol top up jika saldo tidak cukup.
+- Metode pembayaran saldo.
+- Rekening pembayaran.
+- COD.
+- Wajib upload bukti top up.
+- Pencegahan double top up.
+- Tombol ajukan pertanyaan.
+- Tombol cek ongkir.
+- Share produk.
+- Staggered View.
+- Pengaturan aksi cepat.
+- Pendaftaran member baru.
+- Membership pendaftaran.
+- Poin pendaftaran.
+- Wajib kode referral.
+- Informasi update APK.
+
+PENGATURAN TOKO DAN APLIKASI HARUS DAPAT DIUBAH TANPA
+MENGUBAH KODE FLUTTER.
+
+==================================================
+BAGIAN 27 — CUSTOM HTML ADMIN EDITOR
+==================================================
+
+Buat editor halaman custom.
+
+Fitur:
+- Editor HTML.
+- Editor CSS.
+- Editor JavaScript.
+- Preview.
+- Simpan draft.
+- Publish.
+- Rollback versi.
+- Riwayat perubahan.
+- Template halaman.
+- Import/export halaman.
+- Daftar shortcode.
+- Daftar API yang tersedia.
+- Dokumentasi bridge.
+- Pengaturan login.
+- Pengaturan cache.
+- Pengaturan permission.
+
+Sediakan template:
+- Login.
+- Daftar.
+- Beranda.
+- Kategori.
+- Detail produk.
+- Checkout.
+- Top up.
+- Riwayat.
+- Detail transaksi.
+- Transaksi berhasil.
+- Transaksi gagal.
+- Transaksi pending.
+- QRIS.
+- Profil.
+- Rekap.
+- Membership.
+- Referral.
+- Privacy Policy.
+- Kebijakan Layanan.
+
+Editor harus memiliki preview responsif.
+
+JavaScript halaman custom harus berjalan dalam lingkungan
+terbatas dan tidak boleh memperoleh akses ke token rahasia.
+
+==================================================
+BAGIAN 28 — API BACKEND LENGKAP
+==================================================
+
+Buat REST API yang mencakup:
+
+AUTENTIKASI:
+- Register.
+- Login.
+- Google login.
+- Logout.
+- Refresh token.
+- Verifikasi email.
+- Verifikasi nomor HP.
+- Reset password.
+- Device registration.
+
+MEMBER:
+- Get member.
+- Get profile.
+- Edit profile.
+- Upload foto.
+- Hapus akun.
+- Get membership.
+- Get referral.
+- Get poin.
+- Get saldo.
+
+SALDO:
+- Get saldo.
+- Tambah saldo.
+- Kurangi saldo.
+- Transfer saldo.
+- Mutasi saldo.
+- Konfirmasi top up.
+- Refund.
+- Rekonsiliasi.
+
+PRODUK:
+- Get produk.
+- Get kategori.
+- Get produk berdasarkan kategori.
+- Get detail produk.
+- Tambah produk.
+- Edit produk.
+- Hapus produk.
+- Import produk massal.
+- Export produk.
+- Sinkronisasi produk.
+
+TRANSAKSI:
+- Buat transaksi.
+- Get transaksi.
+- Get detail transaksi.
+- Cek status.
+- Batalkan transaksi.
+- Edit status melalui admin.
+- Refund.
+- Cetak struk.
+- Rekap transaksi.
+
+TOP UP:
+- Buat top up.
+- Get top up.
+- Upload bukti.
+- Konfirmasi manual.
+- Konfirmasi otomatis.
+- Tolak top up.
+- Refund top up.
+
+NOTIFIKASI:
+- Kirim ke semua.
+- Kirim ke satu member.
+- Kirim ke banyak member.
+- Kirim gambar.
+- Kirim suara.
+- Kirim tombol.
+- Kirim deeplink.
+- Get notifikasi.
+- Tandai dibaca.
+- Hapus notifikasi.
+
+PENGATURAN:
+- Get konfigurasi aplikasi.
+- Get konfigurasi toko.
+- Get navigasi.
+- Get halaman.
+- Get deeplink.
+- Get widget.
+- Get tema.
+- Get maintenance.
+- Get update.
+
+ADMIN:
+- CRUD seluruh data.
+- Pengaturan provider.
+- Pengaturan payment gateway.
+- Pengaturan API.
+- Pengaturan role.
+- Pengaturan permission.
+- Log aktivitas.
+- Statistik.
+- Backup.
+
+==================================================
+BAGIAN 29 — FORMAT RESPONSE API
+==================================================
+
+Gunakan format response konsisten.
+
+SUKSES:
+
+{
+  "success": true,
+  "message": "Berhasil",
+  "data": {},
+  "meta": {
+    "request_id": "REQ-001",
+    "timestamp": "2026-01-01T10:00:00Z"
+  }
+}
+
+GAGAL:
+
+{
+  "success": false,
+  "message": "Permintaan gagal",
+  "error": {
+    "code": "INVALID_REQUEST",
+    "details": {}
+  },
+  "meta": {
+    "request_id": "REQ-001"
+  }
+}
+
+Gunakan HTTP status code yang sesuai.
+
+Contoh:
+200 = berhasil.
+201 = berhasil dibuat.
+400 = request tidak valid.
+401 = belum login.
+403 = tidak memiliki izin.
+404 = data tidak ditemukan.
+409 = konflik.
+422 = validasi gagal.
+429 = terlalu banyak request.
+500 = kesalahan server.
+
+==================================================
+BAGIAN 30 — KEAMANAN
+==================================================
+
+WAJIB:
+
+- HTTPS.
+- Prepared statements.
+- Password hashing.
+- Access token.
+- Refresh token.
+- Token rotation.
+- Rate limiting.
+- CSRF protection untuk Web Admin.
+- XSS protection.
+- SQL injection protection.
+- Validasi input.
+- Validasi upload.
+- MIME type validation.
+- Batas ukuran upload.
+- Proteksi brute force.
+- Audit log.
+- Role-based access control.
+- Proteksi transaksi ganda.
+- Idempotency.
+- Database transaction.
+- Secure headers.
+- Secret management.
+- Backup.
+- Pembatasan akses API admin.
+- Pembatasan akses API finansial.
+
+Jangan:
+- Menyimpan password plaintext.
+- Menyimpan PIN plaintext.
+- Menaruh API secret di APK.
+- Mempercayai harga dari client.
+- Mempercayai status pembayaran dari client.
+- Mengizinkan client mengubah saldo.
+- Mengizinkan client mengubah status transaksi.
+- Mengizinkan custom JavaScript mengakses secret.
+- Mengizinkan akses data member lain.
+- Menampilkan error database mentah ke pengguna.
+
+==================================================
+BAGIAN 31 — PRIVACY POLICY DAN KEBIJAKAN LAYANAN
+==================================================
+
+Buat halaman Privacy Policy dan Kebijakan Layanan yang dapat
+dikelola dari Admin.
+
+Jangan menyalin mentah kebijakan MD STORE.
+
+Gunakan nama aplikasi Skyzz Pedia.
+
+Privacy Policy harus menjelaskan:
+- Data yang dikumpulkan.
+- Data perangkat.
+- Data akun.
+- Data transaksi.
+- Data pembayaran.
+- Data notifikasi.
+- Tujuan pengumpulan.
+- Penyimpanan data.
+- Pembagian data.
+- Integrasi pihak ketiga.
+- Keamanan.
+- Retensi.
+- Penghapusan akun.
+- Kontak pengelola.
+- Hak pengguna.
+
+Kebijakan layanan harus menjelaskan:
+- Ketentuan penggunaan.
+- Pembayaran.
+- Transaksi.
+- Refund.
+- Saldo.
+- Top up.
+- Produk digital.
+- Penyalahgunaan.
+- Pembatasan akun.
+- Kontak bantuan.
+
+Buat halaman penghapusan akun yang dapat diakses melalui
+aplikasi dan website.
+
+Sediakan:
+- Permintaan penghapusan akun.
+- Verifikasi identitas.
+- Status penghapusan.
+- Informasi data yang dihapus.
+- Informasi data yang harus disimpan karena kewajiban hukum.
+- Konfirmasi kepada pengguna.
+
+Jangan mengklaim seluruh data dapat langsung dihapus jika
+terdapat kewajiban penyimpanan tertentu.
+
+==================================================
+BAGIAN 32 — UPDATE APK
+==================================================
+
+Buat sistem update aplikasi.
+
+Admin dapat mengatur:
+- Versi terbaru.
+- Version code.
+- URL APK.
+- Changelog.
+- Minimum version.
+- Force update.
+- Pesan update.
+- Waktu publikasi.
+
+Contoh response:
+
+{
+  "success": true,
+  "data": {
+    "latest_version": "1.1.0",
+    "latest_version_code": 2,
+    "download_url": "https://example.com/skyzz.apk",
+    "force_update": false,
+    "message": "Tersedia versi terbaru",
+    "changelog": [
+      "Perbaikan transaksi",
+      "Peningkatan keamanan"
+    ]
+  }
+}
+
+Jangan menggunakan update APK untuk melewati kebijakan Google Play.
+
+Jika aplikasi didistribusikan melalui Google Play, gunakan
+mekanisme update yang sesuai dengan kebijakan Google Play.
+
+==================================================
+BAGIAN 33 — STRUKTUR DATABASE
+==================================================
+
+Buat database yang mencakup tabel:
+
+1. applications
+2. app_configs
+3. app_versions
+4. app_navigation
+5. app_widgets
+6. app_pages
+7. app_page_versions
+8. app_deeplinks
+9. app_shortcodes
+10. members
+11. member_devices
+12. member_sessions
+13. member_settings
+14. member_memberships
+15. member_points
+16. member_referrals
+17. categories
+18. products
+19. product_providers
+20. product_prices
+21. product_imports
+22. transactions
+23. transaction_logs
+24. transaction_items
+25. wallet_accounts
+26. wallet_transactions
+27. topups
+28. topup_payments
+29. payment_methods
+30. payment_gateway_logs
+31. payment_callbacks
+32. provider_configs
+33. provider_logs
+34. provider_products
+35. notifications
+36. notification_devices
+37. notification_logs
+38. banners
+39. promotions
+40. vouchers
+41. membership_levels
+42. admin_users
+43. admin_roles
+44. admin_permissions
+45. admin_activity_logs
+46. cron_jobs
+47. cron_job_logs
+48. app_settings
+49. security_logs
+50. account_deletion_requests
+
+Tambahkan tabel lain yang diperlukan.
+
+Buat relasi, index, unique constraints, dan migration SQL.
+
+==================================================
+BAGIAN 34 — DOKUMENTASI API
+==================================================
+
+Buat dokumentasi API lengkap.
+
+Setiap endpoint wajib mempunyai:
+- Nama.
+- Deskripsi.
+- URL.
+- Method.
+- Header.
+- Autentikasi.
+- Parameter.
+- Request body.
+- Response sukses.
+- Response gagal.
+- HTTP status.
+- Contoh penggunaan.
+- Contoh curl.
+- Contoh Flutter.
+- Contoh PHP.
+- Hak akses.
+- Rate limit.
+- Catatan keamanan.
+
+Sediakan dokumentasi:
+- README.
+- API.md.
+- DATABASE.md.
+- INSTALLATION.md.
+- ADMIN_GUIDE.md.
+- PROVIDER_INTEGRATION.md.
+- SHORTCODE.md.
+- CUSTOM_PAGE.md.
+- DEEPLINK.md.
+- CRON.md.
+- SECURITY.md.
+
+==================================================
+BAGIAN 35 — PENGUJIAN
+==================================================
+
+Buat pengujian:
+
+1. Register.
+2. Login.
+3. Google login.
+4. Login PIN.
+5. Login biometrik.
+6. Guest mode.
+7. Produk.
+8. Kategori.
+9. Checkout.
+10. Saldo.
+11. Top up.
+12. QRIS.
+13. Pembayaran manual.
+14. Pembayaran otomatis.
+15. Transaksi OkeConnect.
+16. Transaksi Digiflazz.
+17. Cek saldo provider.
+18. Cek status transaksi.
+19. Refund.
+20. Notifikasi FCM.
+21. Custom halaman.
+22. Shortcode.
+23. Deeplink.
+24. Update konfigurasi.
+25. Cache.
+26. Membership.
+27. Referral.
+28. Penghapusan akun.
+29. Admin permission.
+30. Cron job.
+
+Simulasikan provider dalam mode sandbox atau mock.
+
+Jangan menggunakan transaksi uang nyata untuk pengujian.
+
+==================================================
+BAGIAN 36 — HASIL AKHIR YANG WAJIB DIBUAT
+==================================================
+
+Hasil akhir harus berupa proyek lengkap:
+
+A. Flutter APK:
+- Source code Flutter.
+- Seluruh halaman.
+- Seluruh navigasi.
+- Login dan daftar.
+- Google login.
+- PIN dan biometrik.
+- Guest mode.
+- Produk.
+- Checkout.
+- Top up.
+- QRIS.
+- Riwayat.
+- Rekap.
+- Profil.
+- Custom HTML/CSS/JS.
+- Shortcode.
+- Deeplink.
+- FCM.
+- Update aplikasi.
+
+B. Backend:
+- Seluruh file PHP.
+- Seluruh endpoint API.
+- Autentikasi.
+- Database.
+- Provider.
+- Payment gateway.
+- FCM.
+- Cron job.
+- Logging.
+- Security.
+
+C. Web Admin:
+- Seluruh file HTML.
+- Seluruh file CSS.
+- Seluruh file JavaScript.
+- Seluruh file PHP.
+- Dashboard.
+- CRUD.
+- Pengaturan.
+- Custom halaman.
+- Custom navigasi.
+- Custom deeplink.
+- Pengelolaan provider.
+- Pengelolaan produk.
+- Pengelolaan transaksi.
+- Pengelolaan member.
+- Pengelolaan saldo.
+- Pengelolaan notifikasi.
+
+D. Dokumentasi:
+- Instalasi.
+- Konfigurasi.
+- API.
+- Database.
+- Provider.
+- Shortcode.
+- Custom halaman.
+- Cron job.
+- Keamanan.
+- Deployment.
+
+==================================================
+BAGIAN 37 — CARA KERJA AI
+==================================================
+
+Jangan hanya menjawab dengan penjelasan atau contoh kode.
+
+Buat proyek yang benar-benar bisa dijalankan.
+
+Jika proyek terlalu besar:
+1. Buat arsitektur lengkap terlebih dahulu.
+2. Buat database dan migration.
+3. Buat backend API.
+4. Buat autentikasi.
+5. Buat sistem konfigurasi aplikasi.
+6. Buat Web Admin.
+7. Buat Flutter.
+8. Buat custom halaman.
+9. Buat integrasi provider.
+10. Buat pembayaran.
+11. Buat notifikasi.
+12. Buat pengujian.
+13. Buat dokumentasi.
+14. Buat deployment.
+
+Setiap tahap harus menghasilkan file yang lengkap.
+
+Jangan menghilangkan fitur hanya karena proyek besar.
+
+Jangan memberikan kode yang terpotong.
+
+Jika membuat atau mengubah file, berikan kode lengkap file tersebut.
+
+Jangan membuat endpoint palsu atau mengklaim integrasi berhasil
+jika belum diuji.
+
+Jika dokumentasi provider belum cukup:
+- Jelaskan bagian yang belum diketahui.
+- Buat interface provider.
+- Buat mock untuk pengujian.
+- Jangan mengarang parameter autentikasi.
+
+Jika menggunakan placeholder:
+- Beri nama yang jelas.
+- Jelaskan konfigurasi yang harus diisi.
+- Jangan menyamarkan placeholder sebagai integrasi nyata.
+
+Gunakan kode yang dapat dipelihara, modular, dan memiliki
+penanganan error.
+
+==================================================
+BAGIAN 38 — MULAI PEMBANGUNAN
+==================================================
+
+Mulailah dengan:
+
+1. Menjelaskan arsitektur lengkap.
+2. Membuat struktur folder Flutter.
+3. Membuat struktur folder PHP backend.
+4. Membuat struktur folder Web Admin.
+5. Membuat database schema lengkap.
+6. Menentukan format response API.
+7. Menentukan autentikasi.
+8. Menentukan mekanisme custom halaman.
+9. Menentukan sistem shortcode.
+10. Menentukan sistem konfigurasi dinamis.
+
+Setelah itu, mulai implementasi secara bertahap.
+
+Jangan berhenti setelah membuat rancangan.
+
+Pastikan seluruh komponen saling terhubung dan memiliki
+dokumentasi serta contoh request dan response.
+
+TARGET:
+Aplikasi Flutter Pulsa & PPOB yang sepenuhnya dinamis,
+dikelola melalui Web Admin PHP, dapat berjalan di shared hosting,
+mendukung integrasi provider, pembayaran, saldo, custom halaman,
+shortcode, navigasi, deeplink, dan notifikasi.
+
+Nama aplikasi default: Skyzz Pedia.
+```
+
+### Contoh tambahan: Format API halaman custom
+
+Ini contoh penting yang bisa kamu jadikan acuan ketika AI mulai membuat backend. Misalnya, admin membuat halaman `pulsa-telkomsel`.
+
+Flutter mengirim request:
+
+```http
+GET /api/v1/pages/pulsa-telkomsel HTTP/1.1
+Host: app.septianfr.web.id
+X-App-Id: APP-001
+X-App-Package: id.skyzzpedia.app
+X-App-Version: 1.0.0
+X-App-Cache-Id: skyzzpedia-v1
+Authorization: Bearer ACCESS_TOKEN
+```
+
+Backend mengembalikan:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "pulsa-telkomsel",
+    "name": "Pulsa Telkomsel",
+    "version": 1,
+    "type": "html",
+    "requires_login": false,
+    "html": "<h2>Pulsa Telkomsel</h2><div id=\"products\"></div>",
+    "css": "#products{display:grid;gap:12px}",
+    "javascript": "loadProducts(10)",
+    "api_permissions": [
+      "categories.read",
+      "products.read"
+    ]
+  }
+}
+```
+
+JavaScript halaman memanggil API produk kategori:
+
+```http
+GET /api/v1/categories/10/products
+```
+
+Hasilnya:
+
+```json
+{
+  "success": true,
+  "data": {
+    "category": {
+      "id": 10,
+      "name": "Pulsa Telkomsel"
+    },
+    "products": [
+      {
+        "id": 1001,
+        "name": "Pulsa 5.000",
+        "price": 6500
+      },
+      {
+        "id": 1002,
+        "name": "Pulsa 10.000",
+        "price": 11500
+      }
+    ]
+  }
+}
+```
+
+Dengan begitu, halaman HTML tidak perlu mengetahui daftar produk secara permanen. Admin cukup mengubah kategori, produk, harga, atau desain dari server.
+
+Untuk halaman checkout, gunakan API transaksi terpisah. Jangan membiarkan HTML mengurangi saldo secara langsung.
+
+### Contoh tambahan: Shortcode untuk halaman custom
+
+Misalnya admin membuat HTML:
+
+```html
+<div class="profile">
+    <img src="{{foto_profil}}" alt="Foto Profil">
+    <h2>Halo, {{nama_user}}</h2>
+    <p>Saldo: Rp{{saldo_user}}</p>
+    <p>Membership: {{nama_membership}}</p>
+    <a href="{{url_topup}}">Top Up Saldo</a>
+</div>
+```
+
+Setelah pengguna login, backend memproses shortcode berdasarkan data member yang terautentikasi.
+
+Jika pengguna belum login, shortcode member tidak boleh mengembalikan informasi pribadi. Halaman bisa menampilkan tombol login sebagai gantinya.
+
+### Beberapa hal yang perlu diperhatikan sebelum AI membangun proyek
+
+### 1\. API saldo dan transaksi harus benar-benar aman
+
+Kamu meminta API untuk menambah saldo, mengurangi saldo, menghapus member, mengedit status transaksi, dan mengirim notifikasi.
+
+Fitur tersebut boleh dibuat, tetapi jangan semuanya menjadi endpoint publik.
+
+Contohnya:
+
+| API                   | Hak akses                               |
+| --------------------- | --------------------------------------- |
+| Get produk            | Publik atau member                      |
+| Get saldo             | Member terautentikasi                   |
+| Tambah saldo          | Backend/payment gateway/admin berizin   |
+| Kurangi saldo         | Backend transaksi/admin berizin         |
+| Edit status transaksi | Admin berizin atau proses backend       |
+| Hapus member          | Member terverifikasi atau admin berizin |
+| Kirim notifikasi      | Admin berizin/backend                   |
+
+Kalau tidak, seseorang dapat memanggil API secara manual dan mengubah saldo atau status transaksi.
+
+### 2\. OkeConnect dan Digiflazz tidak boleh dipanggil langsung dari APK
+
+Seluruh transaksi harus melalui backend.
+
+Contoh alur:
+
+`Flutter → Backend → OkeConnect → Backend → Database → Flutter`
+
+Kalau OkeConnect mengembalikan respons yang tidak dikenali, backend harus menyimpan status `PENDING_REVIEW` atau status internal yang setara. Jangan langsung menganggap transaksi berhasil atau mengembalikan saldo.
+
+### 3\. Custom HTML, CSS, dan JavaScript memerlukan sistem keamanan tersendiri
+
+Karena admin bisa memasukkan JavaScript, sistem harus membatasi apa yang dapat dilakukan kode tersebut.
+
+Contohnya, halaman custom boleh:
+
+* Mengambil daftar produk.
+
+* Menampilkan saldo setelah autentikasi.
+
+* Membuka halaman checkout.
+
+* Membuka riwayat.
+
+* Mengirim permintaan transaksi melalui API yang diizinkan.
+
+Namun, halaman custom tidak boleh:
+
+* Membaca password.
+
+* Membaca API secret provider.
+
+* Mengambil token autentikasi secara bebas.
+
+* Mengubah saldo tanpa proses backend.
+
+* Mengakses data member lain.
+
+Jadi, jangan hanya memasukkan HTML ke WebView dan memberikan akses JavaScript penuh ke aplikasi native.
+
+### 4\. Shared hosting mempunyai batasan untuk cron job
+
+Sistem cron tetap dapat dibuat menggunakan PHP, tetapi frekuensi eksekusinya tergantung fasilitas hosting.
+
+Untuk transaksi pending, top up, dan rekonsiliasi saldo, gunakan cron yang memiliki locking dan idempotency agar tidak terjadi pemrosesan ganda.
+
+### 5\. Fitur sangat besar, jadi pembangunan harus bertahap
+
+Prompt ini mencakup sistem yang cukup besar untuk menjadi proyek produk komersial. Jangan meminta AI langsung menghasilkan semua file dalam satu respons, karena risiko kode terpotong, API tidak konsisten, dan integrasi palsu cukup tinggi.
+
+Urutan paling masuk akal:
+
+* Database, backend, autentikasi, dan konfigurasi aplikasi.
+
+* Web Admin dan sistem pengaturan dinamis.
+
+* Flutter, navigasi, dan custom halaman.
+
+* Produk, checkout, saldo, dan transaksi.
+
+* Integrasi OkeConnect dan Digiflazz.
+
+* Top up, QRIS, payment gateway, dan FCM.
+
+* Membership, referral, cron, keamanan, dan dokumentasi.
+
+Saran saya: gunakan prompt utama tersebut sebagai spesifikasi proyek tetap. Setelah AI selesai membuat arsitektur dan database, minta implementasi berdasarkan struktur yang sudah disepakati. Dengan begitu, sistem tidak akan berubah-ubah setiap kali kamu menambahkan fitur baru.
+
+Saya juga bisa membuatkan versi prompt lanjutan yang lebih spesifik untuk AI coding agent, dengan aturan wajib membuat seluruh file proyek, struktur folder, SQL, endpoint API, dan kode Flutter secara bertahap tanpa melewatkan satu file pun, respon custom apapun jadi satu bukan input satu satu contoh html, CSS, JavaScript jadi satu code menjadi satu bukan terpisah dan form nya satu untuk custom apapun dan Kustom halanman resuest apapun dari app Flutter wajib menggunakan acces token yang didapatkan jika user login/daftar, buatkan apk Flutter no debug menggunakan github workflows langsung tanda tangan otomatis tanpa manual dan bisa up Playstore Untuk  sementara buat apk dan abb langsung, dan web admin, adatan cuman contoh: Buatkan Saya Promt Untuk Membuat Apk Berbasis Flutter, Login, Daftar Bisa Menggunakan Google, Dan Bisa Custom Login Dan Daftar Juga Html, CSS, Javascript, Ambil Via Link Nanti Ambil Aja Kode Html, CSS, Javascript Dari Respon Json, Saat Ambil Dari Url Harus Ada Data Yang Dikirim Seperti Nama Aplikasi, Package Aplikasi, Id Aplikasi, Version Aplikasi, ID Cache Aplikasi (Agar Gak Lama Loading), Jadi Berikan Aja Contoh Responnya, Setelah Login Data ID Device, Data Login/Daftar Disimpan Ke Server Sebagai Keperluan Notifikasi Dan Data Member, Bisa Masuk Ke Halaman Home, Navigasi Ada Beranda, Riwayat, Qris (Bulat Agak Keatas Tidak Nyatu), Rekap, Dan Profil, Sekali Lagi Bisa Dicustom Nama Navigasi, Icon Navigasi (Icon Awesome Atau Link Icon Custom), Intinya Semua Bisa Custom Ambil Via Link Nanti Ambil Aja Kode Html, CSS, Javascript Dari Respon Json, Saat Ambil Dari Url Harus Ada Data Yang Dikirim Seperti Nama Aplikasi, Package Aplikasi, Id Aplikasi, Version Aplikasi, ID Cache Aplikasi (Agar Gak Lama Loading), Jadi Berikan Aja Contoh Responnya, Nah Dan Isinya Dari Halaman Custom Tersebut Kan Ada Link Tujuan Kemana, Yakali Di Home Ada Tombol Gaktau Arahnya Nah Pada Custom Itu Bisa Pakai Link Yang Nama Nya Link Custom Halaman (app.septianfr.web.id/kustom/(id\_halaman), nah Dan Juga Bisa Custom Halaman Bisa Juga Custom Dengan Memakai Shortcode Lengkap Seperti Aplikasi bukaOlshop Nih Contohnya: [bukaOlshop KnowledgeBase](https://help.bukaolshop.com/)
+[Home](https://help.bukaolshop.com/)  [Dokumentasi](https://help.bukaolshop.com/category/dokumentasi/)  Dokumentasi Fitur Shortcode pada HTML
+ 
+# Dokumentasi Fitur Shortcode pada HTML
+ 
+Updated on October 29, 2025.4 min read
+Daftar isi artikel−
+ 
+- [Apa itu Shortcode?](https://help.bukaolshop.com/dokumentasi-fitur-shortcode-pada-html/#apa-itu-shortcode)
+- [Cara Menggunakan Shortcode](https://help.bukaolshop.com/dokumentasi-fitur-shortcode-pada-html/#cara-menggunakan-shortcode)
+- [Daftar list shortcode](https://help.bukaolshop.com/dokumentasi-fitur-shortcode-pada-html/#daftar-list-shortcode)
+- [Shortcode untuk mendapatkan informasi member](https://help.bukaolshop.com/dokumentasi-fitur-shortcode-pada-html/#shortcode-untuk-mendapatkan-informasi-member)
+- [Shortcode untuk mendapatkan Data Aplikasi](https://help.bukaolshop.com/dokumentasi-fitur-shortcode-pada-html/#shortcode-untuk-mendapatkan-data-aplikasi)
+- [Shortcode tambahan pada halaman detail produk](https://help.bukaolshop.com/dokumentasi-fitur-shortcode-pada-html/#shortcode-tambahan-pada-halaman-detail-produk)
+- [Menggunakan shortcode pada link URL](https://help.bukaolshop.com/dokumentasi-fitur-shortcode-pada-html/#menggunakan-shortcode-pada-link-url)
+- [Kenapa Shortcode saya tidak tampil?](https://help.bukaolshop.com/dokumentasi-fitur-shortcode-pada-html/#kenapa-shortcode-saya-tidak-tampil)
+
+ 
+Hai teman teman pengguna aplikasi bukaOlshop, kali ini admin akan membahas tentang fitur baru di aplikasi bukaOlshop yang bernama shortcode.
+ 
+## Apa itu Shortcode?
+ 
+Secara singkat, shortcode adalah sebuah kode singkat, yang ditandai dengan dimulai-nya karakter “{{” dan ditutup dengan karakter “}}”.
+Anda dapat meletakkannya dimanapun yang anda mau, dan akan menampilkan informasi sesuai dengan nilai yang di inputkan.
+ 
+## Cara Menggunakan Shortcode
+ 
+Cara menggunakan fitur shortcode ini sangat mudah, anda cukup memasukkan kode `{{nama_shortcode}}`  pada setiap bagian yang bisa dimasukkan kode html.
+Bagian-bagian yang bisa anda masukkan shortcode yaitu:
+ 
+- Widget HTML
+- Deskripsi lengkap produk
+- Kostum halaman\*
+- Peraturan toko
+- Halaman override topup\*\*
+
+ 
+\*Lihat dibagian “Menggunakan shortcode pada link URL”.
+\*\* Hanya berlaku di url pertama, tidak berlaku di link selanjutnya atau redirect halaman.
+ 
+## Daftar list shortcode
+ 
+Berikut ini daftar lengkap shortcode yang bisa anda gunakan untuk menampilkan informasi tambahan pada halaman html anda:
+ 
+### Shortcode untuk mendapatkan informasi member
+ 
+**Shortcode**
+**Deskripsi**
+{{id\_user}}
+Dapatkan id\_user
+{{email\_user}}
+Dapatkan email\_user
+{{nama\_user}}
+Nama member yang login
+{{foto\_profil}}
+Foto profil member dalam bentuk URL
+{{saldo\_user}}
+Jumlah saldo member
+{{nomor\_telepon}}
+Nomor telepon member
+{{kode\_referral}}
+Kode Referral member
+{{status\_akun}}
+Status Akun Aktif / Belum Aktif
+{{nama\_membership}}
+Nama membership yang sedang digunakan member
+{{total\_cart}}
+Total produk yang dimasukkan ke keranjang oleh member
+{{total\_pesan}}
+Total chat yang masuk ke aplikasi
+{{total\_notif}}
+Total notifikasi yang diterima aplikasi
+{{total\_transaksi\_invoice}}
+Total transaksi pending
+{{total\_transaksi\_dikirim}}
+Total transaksi dikirim
+{{total\_transaksi\_sukses}}
+Total transaksi sukses
+{{total\_transaksi\_batal}}
+Total transaksi dibatalkan
+{{nama\_poin}}
+Nama poin
+{{poin\_member}}
+Jumlah poin member
+ 
+ 
+### Shortcode untuk mendapatkan Data Aplikasi
+ 
+**Shortcode**
+**Deskripsi**
+{{nama\_aplikasi}}
+Mendapatkan nama aplikasi
+{{nama\_toko}}
+Mendapatkan nama toko
+{{url\_website\_baru}}
+Mendapatkan url website olshop. Format URL berupa : \*\*https://nama-package.domain** (cth: \*\*https://olshopku.olshopku.com**)
+{{warna\_utama}}
+Kode warna utama aplikasi anda dalam format HEX, contoh: **#FFFAAA**
+{{warna\_gelap}}
+Kode warna dengan tone lebih gelap dibanding warna utama anda, gunakan untuk membuat gradient
+{{warna\_terang}}
+Kode warna dengan tone lebih terang dibanding warna utama anda, gunakan untuk membuat gradient
+ 
+ 
+### Shortcode tambahan pada halaman detail produk
+ 
+Selain shortcode umum diatas, terdapat kode tambahan yang dapat anda gunakan pada halaman detail produk, pada bagian deskripsi panjang.
+Berikut ini daftar kode nya:
+**Shortcode**
+**Deskripsi**
+{{judul\_produk}}
+Menampilkan judul utama produk
+{{foto\_produk\_1}}
+Mendapatkan URL foto produk urutan ke 1, anda bisa ubah nilai 1 menjadi 2,3 dst, maksimal 7.
+{{harga\_produk}}
+Harga produk, jika anda menggunakan varian, maka akan memunculkan harga urutan pertama.
+{{stok\_produk}}
+Menampilkan stok produk utama
+{{kondisi\_produk}}
+Kondisi produk
+{{berat}}
+Berat produk dalam gram
+{{tanggal\_buat}}
+Tanggal produk dibuat
+{{merek}}
+Merek produk
+{{harga\_asli}}
+Harga barang asli
+ 
+ 
+ 
+## Menggunakan shortcode pada link URL
+ 
+Secara default, fitur shortcode akan berkerja pada widget HTML, deskripsi produk, peraturan toko, dan kostum halaman via HTML/Teks.
+Namun pada bagian kostum halaman yang menggunakan tujuan via URL, maka ada parameter tambahan yang harus anda sematkan pada URL anda agar fitur shortcode ini aktif.
+Untuk tujuan ke URL pada kostum halaman, anda harus memasukkan parameter GET yaitu `bukaolshop_shortcode=true`
+Penjelasan tentang parameter GET dapat anda [lihat disini](https://support.google.com/google-ads/answer/6277564?hl=id).
+Contoh, anda memiliki 2 URL yaitu:
+ 
+> 1\. https://bukaolshop.com/page1.html
+> 2\. https://bukaolshop.com/page2.php?hl=id
+> &amp;source=blablabla&amp;mode=mobile
+
+ 
+Untuk menambahkan parameter pada URL pertama, anda cukup menambahkan simbol tanda tanya `?`, ditambah parameter `bukaolshop_shortcode=true`. Berikut contohnya
+ 
+> [https://bukaolshop.com/page1.html\*\*?\*\*bukaolshop\_shortcode=true](<https://bukaolshop.com/page1.html**?**bukaolshop\\_shortcode=true>)
+
+ 
+Pada URL yang kedua, terlihat bahwa url tersebut telah memiliki beberapa parameter yang telah disematkan.
+Untuk menambahkan parameter pada URL kedua, anda cukup menambahkan simbol **&amp;** pada akhir URL. Berikut contohnya
+ 
+> [https://bukaolshop.com/page2.php\*\*?**hl=id**\&**source=blablabla**\&**mode=mobile**\&\*\*bukaolshop\_shortcode=true](<https://bukaolshop.com/page2.php**?**hl=id**\&**source=blablabla**\&**mode=mobile**\&**bukaolshop\\_shortcode=true>)
+
+ 
+## Kenapa Shortcode saya tidak tampil?
+ 
+Jika anda telah memasukkan shortcode pada halaman HTML anda, namun tidak muncul pada APK olshop anda, berikut ini kemungkinan penyebab masalahnya :
+ 
+1. Fitur shortcode hanya dapat digunakan pada APK olshop dengan build number 46 keatas.
+   Jika APK olshop yang anda coba memiliki build number dibawah 46, maka fitur shortcode tidak akan aktif.
+   Untuk mengecek build number, cukup pergi ke halaman about di APK olshop anda, dibawah versi olshop akan terlihat build number APK anda.
+2. Pastikan anda telah menginputkan shortcode dengan benar, pastikan tidak ada spasi atau typo yang terjadi.
+3. Jika anda mengcopy paste shortcode, pastikan tidak ada kode html yang melekat pada shortcode tersebut.
+4. Jika anda menggunkan link url pada kostum halaman, pastikan sudah menambahkan parameter `bukaolshop_shortcode=true` dengan benar.
+
+ 
+Demikian dokumentasi mengenai fitur shortcode, kedepannya halaman ini akan diupdate jika ada penambahan list kode pada fitur ini. Terimakasih.
+[Previous:Dokumentasi Fitur Override TopUp Saldo](https://help.bukaolshop.com/dokumentasi-fitur-override-topup-saldo/)[Next:Dokumentasi Fitur Kostum Halaman Login dan Pendaftaran](https://help.bukaolshop.com/dokumentasi-fitur-kostum-halaman-login-dan-pendaftaran/)
+Share
+ 
+- [Sitemap](https://help.bukaolshop.com/sitemap/)
+- [Contact](https://help.bukaolshop.com/get-support/)
+- [Kebijakan Layanan](https://bukaolshop.com/page/kebijakan_layanan)
+- [Disclaimer](https://bukaolshop.com/page/disclaimer)
+
+ 
+Copyright © 2026 [bukaOlshop KnowledgeBase](https://help.bukaolshop.com/). All Right Reserved.
+ 
+Chat WhatsApp, Dll Tambahkan Shortcode Lainnya Agar Lebih Lengkap Lagi,Dan Ini Kan Aplikasi Pulsa &amp; PPOB Nah Itu Pasti Ada List Produk, Nah List Produk Itu Ditampilkan Pakai Api Kan Tampilan List Produk, Dll Masuk Nya Ke Kustom Halaman, Nanti Ke Api Tinggal Panggil Produk Berdasarkan ID Kategori Yak, Nanti List Nya Juga Muncul Sesuai Kategori, Dan Halaman Checkout Bisa Custom, Halaman Transaksi Diproses, Berhasil, Dll, Intinya Bisa Custom Semuanya Dengan Pakai Html, CSS, Javascript, Yang Diambil Dari Server, Kek Aplikasi Buatan bukaOlshop, Dan Integrasi Produk Ke H2H OkeConnect, Digiflazz, Admin Bisa Set Apapun Tentang Di Aplikasi Di Dashboard Admin Seperti Set Wajib Login, Atau Tanpa Login (Jadi User Bisa Transaksi Tanpa Login Cache Sementara Hanya Untuk Riwayat Transaksi) Untuk Menggunakan Fitur Yang Butuh Login Diwajibkan Login, Untuk Url Api Dan Ambil Data, Admin Juga Bisa Tambah Produk, Dll, Bisa Tambah Produk Massal Juga Menggunakan Api, Intinya Api Banyak Manfaatnya, Untuk Payment Gateway Atau Metode Pembayaran Bisa Diset Bisa Pakai Gambar Qris, Atau Rekening Pribadi, Ewallet, Dll, Atas Nama Itu Bisa Diset Di Dashboard Admin, ACC Manual Admin, Wajib Uploads Bukti Yak, Dan, Fitur Lainnya Seperti Di Gambar, Ada Membership, Hapus Akun, Dan Settingan Lainnya Custom Khusus Apk, Atau Custom Untuk Custom Halaman, Jika Ada Update Bisa Diinformasikan Ke User, Note Keperluan Notifikasi Pakai FCM Google Firebase Terbaru Server Sendiri Yang Kelola Bisa Atur Tingkat Penting Nya Juga, Dokumentasi Integrasi H2H OkeConnect: OKE DIGITAL GROUP
+Jl Panglima Sudirman Kav 66 – 68
+Bumi Mandiri Tower II Lantai 12, Surabaya Pusat
+[halo@okedigitalmedia.com](mailto:halo@okedigitalmedia.com)
+XML HTTP GET
+CENTER TRANSAKSI
+Center h2h.okeconnect.com
+Tujuan Transaksi https://h2h.okeconnect.com/trx
+FORMAT TRANSAKSI HTTP GET
+Cek Saldo
+Dengan Sign balance?memberID=&#91;memberid&#93;&amp;sign=&#91;sign&#93;
+Tanpa Sign balance?memberID=OK000123&amp;pin=&#91;pin&#93;&amp;password=&#91;password&#93;
+Transaksi
+Dengan Sign
+trx?memberID=&#91;memberid&#93;&amp;product=&#91;product&#93;&amp;dest=&#91;tujuan&#93;&amp;refID=&#91;trxid&#93;&amp;sign=
+&#91;sign&#93;
+Tanpa Sign
+trx?product=&#91;product&#93;&amp;dest=&#91;tujuan&#93;&amp;refID=&#91;trxid&#93;&amp;memberID=&#91;memberid&#93;&amp;pin=&#91;
+pin&#93;&amp;password=&#91;password&#93;
+Cek Status Transaksi trx?memberID=&#91;memberid&#93;&amp;produk&#91;product&#93;&amp;dest=&#91;tujuan&#93;&amp;refID=&#91;trxid&#93;&amp;sign=
+&#91;sign&#93;&amp;check=1
+PARAMETER
+&#91;memberID&#93; Kode User, Contoh : OK00123
+&#91;product&#93; Kode Produk, Contoh : T5, S20, SM20
+dest=&#91;tujuan&#93; Nomor Tujuan Transaksi, Contoh : 088123456789
+refID=&#91;trxid&#93; Nomor Urut Transaksi User, Contoh : 98710
+&#91;pin&#93; Pin Untuk Transaksi Yang Di Dapat Saat Pendaftran, Contoh : 123456
+&#91;password&#93; Password yang disetting ketika mendaftar Transaksi via IP, Contoh : suk20ses21
+&#91;sign&#93; Signature System User, Contoh : TjkcebfiB9y37e4hI, OKE DIGITAL GROUP
+Jl Panglima Sudirman Kav 66 – 68
+Bumi Mandiri Tower II Lantai 12, Surabaya Pusat
+[halo@okedigitalmedia.com](mailto:halo@okedigitalmedia.com)
+XMPP / JABBER
+CENTER TRANSAKSI
+Center Utama [center1@mitra.orderkuota.com](mailto:center1@mitra.orderkuota.com)
+Center Backup
+[center@okeconnect.com](mailto:center@okeconnect.com)
+[okeconncet@oketrx.com](mailto:okeconncet@oketrx.com)
+FORMAT TRANSAKSI XMPP / JABBER
+Cek saldo
+S.&#91;pin&#93;
+S.1234
+Yth. Okeconnect H2H (OK00123). Saldo 150.094.085! Dalam proses 100.775,
+Pemakaian hari ini 30.017.703, Total Transaksi 379.
+Tiket Deposit
+Tiket.&#91;jumlah&#93;.&#91;pin&#93;
+Tiket.10000000.1234
+Silahkan Transfer Minimal 100.000 dan Maximal 100.000.000 pada Nomor VA:
+BCA: 1322430200000XXX
+Mandiri: 8804930200000XXX
+BNI: 8848230200000XXX
+BRI: 7878930200000XXX
+Atas Nama: OK000XXX - OKECONNECT
+Transaksi dengan
+menggunakan Trx ID
+&#91;kodeproduk&#93;.&#91; tujuan&#93;.&#91;pin&#93;.R#&#91;refid&#93;
+S10. 082212345678.1234.R#742450
+T#41168891 R#1234 Telkomsel 10.000 S10.082212345678 SUKSES. SN/Ref:
+R210630.2203.210045. Saldo 10.795.667 - 1.275 = 10.794.392 @30/06 22:03
+Cek transaksi hari ini
+Cek.&#91;tujuan&#93;
+Cek.081310004858
+@25/05/19
+OK00123 S10.081310004858 15:29 Sukses SN: 00510033243563
+Cek transaksi berdasarkan
+tanggal
+Cek.&#91;tujuan&#93;
+Cek.25.081310004858
+@25/07/21
+OK00123 S10.081310004858 15:29 Sukses SN: 00512345672222
+Ganti PIN
+GP.&#91;pinlama&#93;.&#91;pinbaru&#93;
+GP.1234.8765, OKE DIGITAL GROUP
+Jl Panglima Sudirman Kav 66 – 68
+Bumi Mandiri Tower II Lantai 12, Surabaya Pusat
+[halo@okedigitalmedia.com](mailto:halo@okedigitalmedia.com)
+REPLY / JAWABAN
+DETAIL
+Trx diterima dan diproses T#41168891 R#1234 S5.082280004280 akan diproses. Saldo 10.795.667 - 1.275 =
+10.794.392 @22:03
+Sukses T#41168891 R#1234 Telkomsel 5.000 S5.082280004280 SUKSES. SN/Ref:
+R210630.2203.210045. Saldo 10.795.667 - 1.275 = 10.794.392 @30/06 22:03
+Gagal T#41169572 R#1235 Telkomsel 5.000 S5.082280004280 GAGAL. Nomor tujuan
+salah. Saldo 10.795.667 @22:15
+Push saat transaksi
+dalam proses
+Mhn tunggu trx sblmnya selesai: T#41169572 R#1235 S5.082280004280 @22:15,
+status Menunggu Jawaban. Saldo 10.795.667, Note Respon Bisa Saja Berbeda-beda Jadi Bisa Difilter Otomatis Agar Ditampilkan Ke User Dengan Benar, Bisa Juga Custom Suara Notifikasi Transaksi, Status Status Transaksi, Notifikasi Aplikasi, Dll, Karena Ini Mau Dimasukin Ke Google Play Store Pastikan Juga Ada Privacy Policy: [### MD STORE](https://skyzzpediaidapp.olshopku.com/)
+Selamat Datang!
+|
+ 
+***
+ 
+# Privacy Policy for MD STORE
+ 
+At MD STORE, accessible from this url and the Android application, one of our main priorities is the privacy of our users. This Privacy Policy document contains types of information that is collected and recorded by MD STORE and how we use it.
+By accessing this application we assume you accept these terms and conditions in full. Do not continue to use MD STORE's application if you do not accept all of the terms and conditions stated on this page.
+The following terminology applies to these Terms and Conditions, Privacy Statement and Disclaimer Notice and any or all Agreements: "Client", "You" and "Your" refers to you, the person accessing this application and accepting the Company's terms and conditions. "The Company", "Ourselves", "We", "Our" and "Us", refers to our Company. "Party", "Parties", or "Us", refers to both the Client and ourselves, or either the Client or ourselves.
+If you have additional questions or require more information about our Privacy Policy, do not hesitate to contact us.
+ 
+## Permission Access
+ 
+Information Collection on the Device In order for the application to run properly when using our services, we may ask you to give permissions to our application, including but not limited to
+ 
+- android.permission.ACCESS\_NETWORK\_STATE
+- android.permission.INTERNET
+- android.permission.READ\_EXTERNAL\_STORAGE
+- android.permission. WRITE\_EXTERNAL\_STORAGE
+- android.permission.CAMERA
+- android.permission.ACCESS\_MEDIA\_LOCATION
+- android.permission.ACCESS\_FINE\_LOCATION
+- android.permission.ACCESS\_COARSE\_LOCATION
+- android.hardware.bluetooth (for print invoice)
+- android.hardware.fingerprint (for app lock)
+
+ 
+The information that we request will be stored on your device and our server and will not provided to any thrid party in any way. Permission above applies our android application, but there are several other permissions for notification purposes.
+ 
+## User generated content policy
+ 
+You can write review's in our product section that can see by other costumers. Your name and photo profile will be shown in review's section, but you can choose to be anonymous review but it's not guarantee that your account will not be banned if you violate our terms of use.
+Content published on this service should not mislead other customers. It should be upfront and honest about the information presented. Examples of such content that is not allowed include:
+ 
+- Misspellings, gimmicky character use, gibberish, or automated or distracting content such as blurry or poor image or video quality, or unrecognizable content
+- Images, videos, or links that negatively distract the reader's attention
+- Links to malware, viruses, or other harmful software
+- Links to sites irrelevant to the business
+- Phishing scams
+- Duplicate photos, posts, videos, and logos
+- Content that harasses, bullies, or is hateful. Published content cannot promote hatred or incite violence against individuals or groups based on ethnic origin, religion, disability, gender, age, veteran status, sexual orientation, or gender identity. Text, images, videos, or links cannot include slurs or derogatory epithets about protected groups. Content cannot be used to harass or bully individuals, including direct physical threats or exposure of private information that could be used to carry out implied threats.
+- Content that contains obscene, profane, or offensive language or gestures
+- Fake review at product review section
+  If you see the spam user generated content happen in our service, please click "Report" button for future moderation.
+
+ 
+#### Image uploaded to our server
+ 
+You have rights to upload your images to our server for photo profile purpose. Your image will be presented to other user if you writing a review at our product page. You can freely choose or replace the photo profile anytime you want. Your image will be uploaded to our server with address https://storage1.bukaolshop.com and we have right to delete your image from our server if it's necessary. Please note that your images that uploaded to our server should following our user generated content policy above.
+ 
+## Information we collect
+ 
+The personal information that you are asked to provide, and the reasons why you are asked to provide it, will be made clear to you at the point we ask you to provide your personal information.
+When you register in our app, you will be ask to provide your personal data such as:
+ 
+- full name
+- email address
+- phone number
+- password for future login
+- Other financial info (opt)
+
+ 
+When you plan to buy our physical product, you will be ask to provide more information such as your home address and geo location.
+When you are start to using our services, you may willingly give information about but not limited to:
+ 
+- Approximate location (see ***Location Information*** section below)
+- in-app messages
+- Photos that you upload to our server (see ***User generated content policy*** section above)
+
+ 
+How we use your information? We use the information we collect in various ways, including to:
+ 
+1. Provide, operate, and maintain our application
+2. Improve, personalize, and expand our app
+3. Understand and analyze how you use our service
+4. Develop new products, services, features, and functionality
+5. Communicate with you, either directly or through one of our partners, including for customer service, to provide you with updates and other information
+6. Find and prevent fraud
+
+ 
+## Data Sharing Policy
+ 
+The data that we received from *Information we collect* section above, will be saved in our server and only. We do not share your data with third party for any purpose. Your data will be processed internally in our server for App functionality, Developer communications, Analytics, Personalization, and Account management only.
+ 
+## Location Information
+ 
+When you use our services we may collect information about your location for delivery order feature. With your permission, we may also collect information about your precise location using GPS if you are going to order with delivery option. Other than this delivery feature, we don't collect your GPS data.
+ 
+## Data Deletion
+ 
+You can choose to delete your data in our server. Your data such as email, phone number, password, carts, favorite, balance and other data will be deleted and can not be recovered. To delete your account, you can do it in this link: [Account Deletion Page](https://skyzzpediaidapp.olshopku.com/akun/account-deletion)
+ 
+## Security practices
+ 
+MD STORE really respects your privacy as a user of our service. Sensitive data such as name, cellphone number, e-mail address and others will be maintained properly and will not be distributed to anyone outside your own application environment. All the data traffic is encrypted in transit using *https* method.
+But please remember that there are no methods of transmission over the internet, or methods of electronic storage that are 100% safe and reliable, and we cannot guarantee the security of your data, accounts and services absolutely.
+ 
+## Log Files
+ 
+MD STORE follows a standard procedure of using log files. These files log visitors when they visit websites. All hosting companies do this and a part of hosting services' analytics. The information collected by log files include internet protocol (IP) addresses, browser type, Internet Service Provider (ISP), date and time stamp, referring/exit pages, and possibly the number of clicks. These are not linked to any information that is personally identifiable. The purpose of the information is for analyzing trends, administering the site, tracking users' movement on the website, and gathering demographic information.
+ 
+## Cookies and Web Beacons
+ 
+Like any other website, MD STORE uses 'cookies'. These cookies are used to store information including visitors' preferences, and the pages on the website that the visitor accessed or visited. The information is used to optimize the users' experience by customizing our web page content based on visitors' browser type and/or other information.
+ 
+## Link to Websites
+ 
+The existing shop may contain links to other sites. If someone clicks on a third party link, then it will be directed to that site. Note that this external site is not operated by MD STORE. Therefore, we strongly encourage you to review this website's Privacy Policy. We have no control and are not responsible for the content, privacy policies, or practices of any third party sites or services.
+ 
+## Third Party Privacy Policies
+ 
+MD STORE's Privacy Policy does not apply to other advertisers or websites. Thus, we are advising you to consult the respective Privacy Policies of these third-party ad servers for more detailed information. It may include their practices and instructions about how to opt-out of certain options.
+You can choose to disable cookies through your individual browser options. To know more detailed information about cookie management with specific web browsers, it can be found at the browsers' respective websites.
+ 
+## Children's Information
+ 
+Another part of our priority is adding protection for children while using the internet. We encourage parents and guardians to observe, participate in, and/or monitor and guide their online activity.
+MD STORE does not knowingly collect any Personal Identifiable Information from children under the age of 13. If you think that your child provided this kind of information on our website, we strongly encourage you to contact us immediately and we will do our best efforts to promptly remove such information from our records.
+ 
+## Online Privacy Policy Only
+ 
+This Privacy Policy applies only to our online activities and is valid for visitors to our website with regards to the information that they shared and/or collect in MD STORE. This policy is not applicable to any information collected offline or via channels other than this website.
+ 
+## Privacy Policy Changes
+ 
+We will update this privacy policy from time to time. You are advised to visit this page periodically to see the changes that occur. Every change will be marked with the date printed at the top of this privacy policy.
+ 
+## Consent
+ 
+By using our website, you hereby consent to our Privacy Policy and agree to its Terms and Conditions.
+ 
+###### About
+ 
+©2022 MD STORE. All rights reserved., Ganti Nama Aja, Kebijakan Layanan: [### MD STORE](https://skyzzpediaidapp.olshopku.com/)
+Selamat Datang!
+|
+ 
+***
+ 
+## Welcome to MD STORE
+ 
+These terms and conditions outline the rules and regulations for the use of MD STORE's Website.
+ 
+By accessing this website we assume you accept these terms and conditions in full. Do not continue to use MD STORE's website if you do not accept all of the terms and conditions stated on this page.
+The following terminology applies to these Terms and Conditions, Privacy Statement and Disclaimer Notice and any or all Agreements: "Client", "You" and "Your" refers to you, the person accessing this website and accepting the Company's terms and conditions. "The Company", "Ourselves", "We", "Our" and "Us", refers to our Company. "Party", "Parties", or "Us", refers to both the Client and ourselves, or either the Client or ourselves. All terms refer to the offer, acceptance and consideration of payment necessary to undertake the process of our assistance to the Client in the most appropriate manner, whether by formal meetings of a fixed duration, or any other means, for the express purpose of meeting the Client's needs in respect of provision of the Company's stated services/products, in accordance with and subject to, prevailing law of indonesia. Any use of the above terminology or other words in the singular, plural, capitalisation and/or he/she or they, are taken as interchangeable and therefore as referring to same.
+ 
+## Cookies
+ 
+We employ the use of cookies. By using MD STORE's website you consent to the use of cookies in accordance with MD STORE's privacy policy.
+Most of the modern day interactive web sites use cookies to enable us to retrieve user details for each visit. Cookies are used in some areas of our site to enable the functionality of this area and ease of use for those people visiting. Some of our affiliate / advertising partners may also use cookies.
+ 
+## License
+ 
+Unless otherwise stated, MD STORE and/or it's licensors own the intellectual property rights for all material on MD STORE. All intellectual property rights are reserved. You may view and/or print pages from /pages?kebijakan-layanan for your own personal use subject to restrictions set in these terms and conditions.
+You must not:
+ 
+1. Republish material from /pages?kebijakan-layanan
+2. Sell, rent or sub-license material from /pages?kebijakan-layanan
+3. Reproduce, duplicate or copy material from /pages?kebijakan-layanan
+
+ 
+Redistribute content from MD STORE (unless content is specifically made for redistribution).
+ 
+## Hyperlinking to our Content
+ 
+ 
+1. The following organizations may link to our Web site without prior written approval:
+    
+   1. Government agencies;
+   2. Search engines;
+   3. News organizations;
+   4. Online directory distributors when they list us in the directory may link to our Web site in the same manner as they hyperlink to the Web sites of other listed businesses; and
+   5. Systemwide Accredited Businesses except soliciting non-profit organizations, charity shopping malls, and charity fundraising groups which may not hyperlink to our Web site.
+ 
+2. These organizations may link to our home page, to publications or to other Web site information so long as the link: (a) is not in any way misleading; (b) does not falsely imply sponsorship, endorsement or approval of the linking party and its products or services; and (c) fits within the context of the linking party's site.
+ 
+3. We may consider and approve in our sole discretion other link requests from the following types of organizations:
+    
+   1. commonly-known consumer and/or business information sources such as Chambers of Commerce, American Automobile Association, AARP and Consumers Union;
+   2. dot.com community sites;
+   3. associations or other groups representing charities, including charity giving sites,
+   4. online directory distributors;
+   5. internet portals;
+   6. accounting, law and consulting firms whose primary clients are businesses; and
+   7. educational institutions and trade associations.
+ 
+
+ 
+We will approve link requests from these organizations if we determine that: (a) the link would not reflect unfavorably on us or our accredited businesses (for example, trade associations or other organizations representing inherently suspect types of business, such as work-at-home opportunities, shall not be allowed to link); (b)the organization does not have an unsatisfactory record with us; (c) the benefit to us from the visibility associated with the hyperlink outweighs the absence of MD STORE; and (d) where the link is in the context of general resource information or is otherwise consistent with editorial content in a newsletter or similar product furthering the mission of the organization.
+These organizations may link to our home page, to publications or to other Web site information so long as the link: (a) is not in any way misleading; (b) does not falsely imply sponsorship, endorsement or approval of the linking party and it products or services; and (c) fits within the context of the linking party's site.
+If you are among the organizations listed in paragraph 2 above and are interested in linking to our website, you must notify us by contact us in "Kontak" page. Please include your name, your organization name, contact information (such as a phone number and/or e-mail address) as well as the URL of your site, a list of any URLs from which you intend to link to our Web site, and a list of the URL(s) on our site to which you would like to link. Allow 2-3 weeks for a response.
+Approved organizations may hyperlink to our Web site as follows:
+ 
+1. By use of our corporate name; or
+2. By use of the uniform resource locator (Web address) being linked to; or
+3. By use of any other description of our Web site or material being linked to that makes sense within the context and format of content on the linking party's site.
+
+ 
+No use of MD STORE's logo or other artwork will be allowed for linking absent a trademark license agreement.
+ 
+## Iframes
+ 
+Without prior approval and express written permission, you may not create frames around our Web pages or use other techniques that alter in any way the visual presentation or appearance of our Web site.
+ 
+## Reservation of Rights
+ 
+We reserve the right at any time and in its sole discretion to request that you remove all links or any particular link to our Web site. You agree to immediately remove all links to our Web site upon such request. We also reserve the right to amend these terms and conditions and its linking policy at any time. By continuing to link to our Web site, you agree to be bound to and abide by these linking terms and conditions.
+ 
+## Removal of links from our website
+ 
+If you find any link on our Web site or any linked web site objectionable for any reason, you may contact us about this. We will consider requests to remove links but will have no obligation to do so or to respond directly to you.
+Whilst we endeavour to ensure that the information on this website is correct, we do not warrant its completeness or accuracy; nor do we commit to ensuring that the website remains available or that the material on the website is kept up to date.
+ 
+## Content Liability
+ 
+We shall have no responsibility or liability for any content appearing on your Web site. You agree to indemnify and defend us against all claims arising out of or based upon your Website. No link(s) may appear on any page on your Web site or within any context containing content or materials that may be interpreted as libelous, obscene or criminal, or which infringes, otherwise violates, or advocates the infringement or other violation of, any third party rights.
+ 
+## Disclaimer
+ 
+To the maximum extent permitted by applicable law, we exclude all representations, warranties and conditions relating to our website and the use of this website (including, without limitation, any warranties implied by law in respect of satisfactory quality, fitness for purpose and/or the use of reasonable care and skill). Nothing in this disclaimer will:
+ 
+1. limit or exclude our or your liability for death or personal injury resulting from negligence;
+2. limit or exclude our or your liability for fraud or fraudulent misrepresentation;
+3. limit any of our or your liabilities in any way that is not permitted under applicable law; or
+4. exclude any of our or your liabilities that may not be excluded under applicable law.
+
+ 
+The limitations and exclusions of liability set out in this Section and elsewhere in this disclaimer: (a) are subject to the preceding paragraph; and (b) govern all liabilities arising under the disclaimer or in relation to the subject matter of this disclaimer, including liabilities arising in contract, in tort (including negligence) and for breach of statutory duty.
+To the extent that the website and the information and services on the website are provided free of charge, we will not be liable for any loss or damage of any nature.
+ 
+###### About
+ 
+©2022 MD STORE. All rights reserved., Informasi Layanan (Custom): Dan Kontak, Bisa Convert Coin, Ingat Semuanya Ada Api Nya, Seperti Api Daftar Member, Login, Api Kurangi Saldo User, Tambah Saldo User, Kurang Poin User, Tambah Poi User, Hapus User, Transaksi, Api Kirim Notifikasi (all/one user) bisa tambah gambar notifikasi, suara, dan tombol, Tambah/Edit/Hapus Produk, Get/post Data Member, Ubah Saldo, Konfirmasi Saldo Manual, Transaksi Seperti Get Detail Transaksi,  Edit Status, Dll Masih Banyak Lagi Beribu Ribu Fitur, Maka Buatkan Promt Nya Yang Panjang, Untuk Integrasi H2H Pastikan Bisa Cek Saldo = Koneksi Berhasil,Dll Karena Ini Promt Buat AI Maka Buatkan Juga Contoh Respon, Dokumentasi, Dan Cara Hit, Dll, Ini Yang Dibuat Apk Dan Web Admin Apk, Cek Kelengkapan Fitur Ke Gambar Dan Bisa Diedit, Dll, Dan Tambahkan Banyak Fitur Juga, Masuk Apk Bisa Ditambahkan Pin Atau Sidik Jari Bawaan Hp Jika Diclose Keluar Berarti Dari Apk Atau Pas Transaksi Batal, Ingat Member Aplikasi Bisa Set Login Menggunakan Pin/Sidik Jari, Dan Sat Transaksi Juga, Jika User Login Harus Topup Saldo Dulu Baru Transaksi, Jika Saldo Kurang Maka Ubah Metode Pembayaran Pakai Saldo Nya Menjadi Yak Topup Saldo Jika Di ACC Otomatis Transaksi Diproses Otomatis, Ada Cronsjob Juga Untuk Keperluan Apapun Itu Yang Cocok, Jika User Tanpa Login Gakbisa Pakai Bayar Dengan Saldo Yak, Halaman Topup Saldo Juga Bisa Custom, Dan Semuanya Lah, Di Apk Juga Bisa Set Deeplink Custom Secara Otomatis Dan Bisa Ditambah Mau Ngarah Kemana Halaman, Dan Otomatis Add Deeplink Di Admin Panel Tanpa Update Apk, Web Admin Pakai Shared Hosting Hanya File Html, CSS, Javascript, PHP, Dll Yang Bisa Tanpa File .ts Atau .tsx, App: Skyzz Pedia, Package Wajib: com.skyzzpediapay.app.id, versi bertambah jika ada update versi pertama buat versi: v1.0.0.0, jangan Buatkan file .ts Atau .tsx yang gak disupport shared Hosting, Untuk Server Apk, Web admin, dll, kecuali buat build apk dan abb gakpapa otomatis generate abb dan apk pakai Workspace mode produksi sertifikat otomatis ,bukan debug mode

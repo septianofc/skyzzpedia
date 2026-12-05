@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Skyzz Pedia</string>
+    <string name="nav_home">Beranda</string>
+    <string name="nav_history">Riwayat</string>
+    <string name="nav_qris">QRIS</string>
+    <string name="nav_recap">Rekap</string>
+    <string name="nav_profile">Profil</string>
+    <string name="cd_app_logo">Logo Skyzz Pedia</string>
+    <string name="cd_back">Kembali</string>
+    <string name="cd_qris_button">Buka QRIS</string>
+    <string name="cd_notifications">Notifikasi</string>
+    <string name="cd_refresh">Muat ulang data</string>
+</resources>
