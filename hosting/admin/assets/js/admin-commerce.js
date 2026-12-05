@@ -1,0 +1,570 @@
+/* Skyzz Pedia Admin Panel - Modules 1-18: Dashboard, Statistics, Users, Memberships, Catalog, H2H, Transactions, Wallets, Topup, QRIS, Points & Referrals */
+'use strict';
+
+(() => {
+  const A = window.SkyzzAdmin;
+  const { el, fmtRp, pill, statusPill, toast, api, registerRenderer, fieldInput, fieldSelect, fieldCheck, formToObj, makeTable, refreshData } = A;
+
+  function kpiCard(label, value, sub = '') {
+    return el('div', { class: 'card' }, [
+      el('div', { class: 'kpi-label', text: label }),
+      el('div', { class: 'kpi-val', text: value }),
+      sub ? el('div', { class: 'kpi-sub', text: sub }) : null,
+    ]);
+  }
+
+  // 1. Dashboard
+  registerRenderer('dashboard', (ws, d) => {
+    const s = d.stats || {};
+    ws.appendChild(el('div', { class: 'grid-4' }, [
+      kpiCard('Total Pendapatan Sukses', fmtRp(s.total_revenue), `Profit: ${fmtRp(s.total_profit)}`),
+      kpiCard('Total Transaksi', `${s.total_transactions || 0}`, `Sukses: ${s.success_transactions || 0} | Pending: ${s.pending_transactions || 0}`),
+      kpiCard('Pengguna Aktif', `${s.active_users || 0}`, `Total Saldo Member: ${fmtRp(s.total_member_balance)}`),
+      kpiCard('Antrean Verifikasi', `${s.pending_topups || 0} Top Up`, `Produk Aktif: ${s.active_products || 0}`),
+    ]));
+
+    const recent = (d.transactions || []).slice(0, 10);
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: '10 Transaksi Terbaru' }),
+        el('button', { class: 'btn btn-outline btn-sm', text: 'Kelola Semua', onClick: () => A.selectMenu('transaksi') }),
+      ]),
+      makeTable(['Ref ID', 'Produk', 'Tujuan', 'Total', 'Metode', 'Status', 'Waktu'], recent.map((t) => [
+        t.ref_id, t.product_name, t.destination, fmtRp(t.total_amount), t.payment_method_code, statusPill(t.status), t.created_at,
+      ])),
+    ]));
+  });
+
+  // 2. Statistik
+  registerRenderer('statistik', (ws, d) => {
+    const s = d.stats || {};
+    const chart = d.daily_chart || [];
+    const maxRev = Math.max(1, ...chart.map((c) => Number(c.revenue || 0)));
+
+    ws.appendChild(el('div', { class: 'grid-3' }, [
+      kpiCard('Omzet Berhasil', fmtRp(s.total_revenue)),
+      kpiCard('Estimasi Laba Bersih', fmtRp(s.total_profit)),
+      kpiCard('Rasio Sukses', s.total_transactions > 0 ? Math.round((s.success_transactions / s.total_transactions) * 100) + '%' : '0%'),
+    ]));
+
+    const bars = chart.length ? chart.map((c) => {
+      const pct = Math.max(4, Math.round((Number(c.revenue) / maxRev) * 100));
+      return el('div', { class: 'bar-row' }, [
+        el('div', { style: 'width:95px;font-size:12px', text: c.day }),
+        el('div', { class: 'bar-track' }, [el('div', { class: 'bar-fill', style: `width:${pct}%` })]),
+        el('div', { style: 'width:155px;text-align:right;font-size:12px', text: `${c.trx_count} trx • ${fmtRp(c.revenue)}` }),
+      ]);
+    }) : [el('p', { class: 'muted', text: 'Belum ada transaksi dalam 7 hari terakhir.' })];
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Grafik Pendapatan 7 Hari Terakhir' })]), ...bars]));
+  });
+
+  // 3. Pengguna
+  registerRenderer('pengguna', (ws, d) => {
+    const memberships = (d.memberships || []).map((m) => [m.id, m.name]);
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try {
+          await api('/admin/users/save', { method: 'POST', json: formToObj(form) });
+          toast('Data pengguna disimpan');
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('input', { type: 'hidden', name: 'id', value: '' }),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Nama Lengkap', 'full_name', '', 'text', { required: true }),
+        fieldInput('Email', 'email', '', 'email', { required: true }),
+        fieldInput('Nomor HP', 'phone', ''),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Tier Membership', 'membership_id', memberships, 1),
+        fieldSelect('Status Akun', 'status', [['active', 'Aktif'], ['pending_moderation', 'Moderasi'], ['suspended', 'Suspend'], ['deleted', 'Dihapus']], 'active'),
+        fieldInput('Password Baru (kosongkan jika tidak ubah)', 'password', '', 'password'),
+      ]),
+      el('div', { class: 'btn-group' }, [
+        el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengguna' }),
+        el('button', { type: 'button', class: 'btn btn-outline', text: 'Reset Form', onClick: () => { form.reset(); form.elements.id.value = ''; } }),
+      ]),
+    ]);
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Tambah / Edit Pengguna' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Pengguna (${(d.users || []).length})` })]),
+      makeTable(['ID', 'Nama', 'Email / HP', 'Tier', 'Saldo', 'Poin', 'Status', 'Aksi'], (d.users || []).map((u) => [
+        u.id, u.full_name, `${u.email} / ${u.phone || '-'}`, u.membership_name, fmtRp(u.balance), u.points, statusPill(u.status),
+        el('button', {
+          class: 'btn btn-outline btn-sm', text: 'Edit',
+          onClick: () => {
+            form.elements.id.value = u.id;
+            form.elements.full_name.value = u.full_name;
+            form.elements.email.value = u.email;
+            form.elements.phone.value = u.phone || '';
+            form.elements.membership_id.value = u.membership_id;
+            form.elements.status.value = u.status;
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          },
+        }),
+      ])),
+    ]));
+  });
+
+  // 4. Membership
+  registerRenderer('membership', (ws, d) => {
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try {
+          await api('/admin/memberships/save', { method: 'POST', json: formToObj(form) });
+          toast('Tier membership disimpan');
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('input', { type: 'hidden', name: 'id', value: '' }),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Nama Tier', 'name', '', 'text', { required: true }),
+        fieldInput('Warna Badge Hex', 'badge_color', '#1B8EF2', 'color'),
+        fieldInput('Min. Transaksi', 'min_transactions', '0', 'number'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Diskon (%)', 'discount_percent', '0', 'number', { step: '0.1' }),
+        fieldInput('Cashback (%)', 'cashback_percent', '0', 'number', { step: '0.1' }),
+        fieldInput('Multiplier Poin', 'points_multiplier', '1', 'number', { step: '0.1' }),
+      ]),
+      fieldCheck('Tier Aktif', 'enabled', true),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Tier' }),
+    ]);
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Kelola Tier Membership' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      makeTable(['Nama', 'Min Trx', 'Diskon', 'Cashback', 'Multiplier Poin', 'Status', 'Aksi'], (d.memberships || []).map((m) => [
+        m.name, m.min_transactions, m.discount_percent + '%', m.cashback_percent + '%', m.points_multiplier + 'x', statusPill(m.enabled ? 'active' : 'inactive'),
+        el('button', {
+          class: 'btn btn-outline btn-sm', text: 'Edit',
+          onClick: () => {
+            form.elements.id.value = m.id;
+            form.elements.name.value = m.name;
+            form.elements.badge_color.value = m.badge_color;
+            form.elements.min_transactions.value = m.min_transactions;
+            form.elements.discount_percent.value = m.discount_percent;
+            form.elements.cashback_percent.value = m.cashback_percent;
+            form.elements.points_multiplier.value = m.points_multiplier;
+            form.elements.enabled.checked = Boolean(Number(m.enabled));
+          },
+        }),
+      ])),
+    ]));
+  });
+
+  // 5. Produk
+  registerRenderer('produk', (ws, d) => {
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Katalog Produk (${(d.products || []).length})` }),
+        el('div', { class: 'btn-group' }, [
+          el('button', { class: 'btn btn-primary btn-sm', text: '+ Tambah Produk', onClick: () => A.selectMenu('tambah_produk') }),
+          el('button', { class: 'btn btn-accent btn-sm', text: 'Bulk Add dari API', onClick: () => A.selectMenu('bulk_produk') }),
+        ]),
+      ]),
+      makeTable(['Kode', 'Nama Produk', 'Kategori', 'Provider / SKU', 'Modal', 'Harga Jual', 'Stok', 'Status', 'Aksi'], (d.products || []).map((p) => [
+        p.code, p.name, p.category_name, `${p.provider_code} / ${p.provider_sku}`, fmtRp(p.capital_price), fmtRp(p.selling_price), p.stock, statusPill(p.status),
+        el('div', { class: 'btn-group' }, [
+          el('button', { class: 'btn btn-outline btn-sm', text: 'Edit', onClick: () => { A.state.editProduct = p; A.selectMenu('tambah_produk'); } }),
+          el('button', {
+            class: 'btn btn-danger btn-sm', text: 'Hapus',
+            onClick: async () => {
+              if (!confirm('Hapus produk ' + p.name + '?')) return;
+              try { await api('/admin/products/' + p.id, { method: 'DELETE' }); toast('Produk dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+        ]),
+      ])),
+    ]));
+  });
+
+  // 6. Kategori
+  registerRenderer('kategori', (ws, d) => {
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try { await api('/admin/categories/save', { method: 'POST', json: formToObj(form) }); toast('Kategori disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('input', { type: 'hidden', name: 'id', value: '' }),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Nama Kategori', 'name', '', 'text', { required: true }),
+        fieldInput('Slug', 'slug', ''),
+        fieldInput('Icon Font Awesome', 'icon_name', 'fa-mobile-screen'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Tipe Input', 'input_type', [['phone', 'Nomor HP'], ['pln', 'ID Pelanggan PLN'], ['game', 'User ID Game'], ['ewallet', 'Nomor E-Wallet'], ['text', 'Teks Bebas']], 'phone'),
+        fieldInput('Label Input', 'input_label', 'Nomor Tujuan'),
+        fieldInput('Urutan', 'sort_order', '0', 'number'),
+      ]),
+      fieldCheck('Kategori Aktif', 'enabled', true),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Kategori' }),
+    ]);
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Tambah / Edit Kategori' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      makeTable(['Urutan', 'Nama', 'Slug', 'Input', 'Icon', 'Status', 'Aksi'], (d.categories || []).map((c) => [
+        c.sort_order, c.name, c.slug, `${c.input_type} (${c.input_label})`, c.icon_name, statusPill(c.enabled ? 'active' : 'inactive'),
+        el('div', { class: 'btn-group' }, [
+          el('button', {
+            class: 'btn btn-outline btn-sm', text: 'Edit',
+            onClick: () => {
+              form.elements.id.value = c.id; form.elements.name.value = c.name; form.elements.slug.value = c.slug;
+              form.elements.icon_name.value = c.icon_name || ''; form.elements.input_type.value = c.input_type;
+              form.elements.input_label.value = c.input_label; form.elements.sort_order.value = c.sort_order;
+              form.elements.enabled.checked = Boolean(Number(c.enabled));
+            },
+          }),
+          el('button', {
+            class: 'btn btn-danger btn-sm', text: 'Hapus',
+            onClick: async () => {
+              if (!confirm('Hapus kategori ' + c.name + '?')) return;
+              try { await api('/admin/categories/' + c.id, { method: 'DELETE' }); toast('Kategori dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+        ]),
+      ])),
+    ]));
+  });
+
+  // 7. Tambah Produk
+  registerRenderer('tambah_produk', (ws, d) => {
+    const p = A.state.editProduct || {};
+    const cats = (d.categories || []).map((c) => [c.id, c.name]);
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try {
+          await api('/admin/products/save', { method: 'POST', json: formToObj(form) });
+          A.state.editProduct = null;
+          toast('Produk berhasil disimpan');
+          await refreshData();
+          A.selectMenu('produk');
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('input', { type: 'hidden', name: 'id', value: p.id || '' }),
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Kategori', 'category_id', cats, p.category_id || (cats[0] && cats[0][0]) || 1),
+        fieldInput('Kode Produk Internal', 'code', p.code || '', 'text', { required: true }),
+        fieldInput('Nama Produk', 'name', p.name || '', 'text', { required: true }),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Provider H2H', 'provider_code', [['okeconnect', 'OkeConnect'], ['digiflazz', 'Digiflazz']], p.provider_code || 'okeconnect'),
+        fieldInput('SKU Provider H2H', 'provider_sku', p.provider_sku || '', 'text', { required: true }),
+        fieldSelect('Status', 'status', [['active', 'Aktif'], ['inactive', 'Nonaktif'], ['empty', 'Habis']], p.status || 'active'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Harga Modal (Rp)', 'capital_price', p.capital_price || 0, 'number'),
+        fieldInput('Harga Jual (Rp)', 'selling_price', p.selling_price || 0, 'number', { required: true }),
+        fieldInput('Stok', 'stock', p.stock ?? 9999, 'number'),
+      ]),
+      fieldInput('Deskripsi Produk', 'description', p.description || '', 'textarea'),
+      fieldCheck('Tampilkan sebagai Produk Populer', 'is_popular', Boolean(Number(p.is_popular || 0))),
+      el('div', { class: 'btn-group' }, [
+        el('button', { type: 'submit', class: 'btn btn-primary', text: p.id ? 'Update Produk' : 'Simpan Produk Baru' }),
+        el('button', { type: 'button', class: 'btn btn-outline', text: 'Batal', onClick: () => { A.state.editProduct = null; A.selectMenu('produk'); } }),
+      ]),
+    ]);
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: p.id ? `Edit Produk: ${p.name}` : 'Form Tambah Produk PPOB' })]), form]));
+  });
+
+  // 8. Bulk Add Produk API
+  registerRenderer('bulk_produk', (ws, d) => {
+    const selected = new Set();
+    const cats = (d.categories || []).map((c) => [c.id, c.name]);
+    const catSel = el('select', { name: 'category_id' }, cats.map(([v, l]) => el('option', { value: v, text: l })));
+    const mkType = el('select', { name: 'markup_type' }, [el('option', { value: 'fixed', text: 'Markup Nominal (Rp)' }), el('option', { value: 'percent', text: 'Markup Persen (%)' })]);
+    const mkVal = el('input', { type: 'number', value: '500', min: '0' });
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Sinkronisasi & Impor Massal Produk H2H' }),
+        el('div', { class: 'btn-group' }, [
+          el('button', { class: 'btn btn-outline btn-sm', text: 'Sync OkeConnect', onClick: async () => { try { const r = await api('/admin/providers/okeconnect/sync', { method: 'POST' }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+          el('button', { class: 'btn btn-outline btn-sm', text: 'Sync Digiflazz', onClick: async () => { try { const r = await api('/admin/providers/digiflazz/sync', { method: 'POST' }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+        ]),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        el('div', { class: 'field' }, [el('label', { text: 'Kategori Tujuan' }), catSel]),
+        el('div', { class: 'field' }, [el('label', { text: 'Tipe Markup' }), mkType]),
+        el('div', { class: 'field' }, [el('label', { text: 'Nilai Markup' }), mkVal]),
+      ]),
+      el('button', {
+        class: 'btn btn-accent', text: 'Impor Produk Terpilih ke Katalog',
+        onClick: async () => {
+          if (!selected.size) return toast('Centang minimal satu produk provider', 'err');
+          try {
+            const r = await api('/admin/products/bulk-add', {
+              method: 'POST',
+              json: { provider_product_ids: Array.from(selected), category_id: Number(catSel.value), markup_type: mkType.value, markup_value: Number(mkVal.value) },
+            });
+            toast(r.message);
+            await refreshData();
+          } catch (e) { toast(e.message, 'err'); }
+        },
+      }),
+    ]));
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Produk Provider Tersinkron (${(d.provider_products || []).length})` })]),
+      makeTable(['Pilih', 'Provider', 'SKU', 'Nama Produk', 'Kategori/Brand', 'Harga Modal', 'Status'], (d.provider_products || []).map((pp) => [
+        el('input', { type: 'checkbox', onChange: (e) => { e.target.checked ? selected.add(pp.id) : selected.delete(pp.id); } }),
+        pp.provider_name, pp.provider_sku, pp.product_name, `${pp.category_label} / ${pp.brand_label}`, fmtRp(pp.capital_price), statusPill(pp.seller_status),
+      ])),
+    ]));
+  });
+
+  // 9. Provider H2H
+  registerRenderer('provider_h2h', (ws, d) => {
+    (d.providers || []).forEach((pr) => {
+      const form = el('form', {
+        onSubmit: async (ev) => {
+          ev.preventDefault();
+          try { await api('/admin/providers/save', { method: 'POST', json: Object.assign({ provider_code: pr.provider_code }, formToObj(form)) }); toast(`Provider ${pr.display_name} disimpan`); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+        },
+      }, [
+        el('div', { class: 'form-row-3' }, [
+          fieldInput('Nama Provider', 'display_name', pr.display_name),
+          fieldInput('Base URL Resmi', 'base_url', pr.base_url),
+          fieldSelect('Mode Auth', 'auth_mode', [['sign', 'Sign / API Key'], ['password', 'PIN + Password']], pr.auth_mode),
+        ]),
+        el('div', { class: 'form-row-3' }, [
+          fieldInput('Member ID (OkeConnect)', 'member_id', pr.member_id || ''),
+          fieldInput('Username (Digiflazz)', 'username', pr.username || ''),
+          fieldInput('API Key / Signature (isi untuk ubah)', 'api_key_or_sign', '', 'password'),
+        ]),
+        el('div', { class: 'form-row-3' }, [
+          fieldInput('PIN H2H (isi untuk ubah)', 'pin', '', 'password'),
+          fieldInput('Password H2H (isi untuk ubah)', 'password_val', '', 'password'),
+          fieldInput('Webhook Secret (isi untuk ubah)', 'webhook_secret', '', 'password'),
+        ]),
+        el('div', { class: 'btn-group' }, [
+          fieldCheck('Mode Sandbox', 'sandbox_mode', Boolean(Number(pr.sandbox_mode))),
+          fieldCheck('Aktif', 'enabled', Boolean(Number(pr.enabled))),
+        ]),
+        el('div', { class: 'btn-group' }, [
+          el('button', { type: 'submit', class: 'btn btn-primary btn-sm', text: 'Simpan Kredensial' }),
+          el('button', { type: 'button', class: 'btn btn-ok btn-sm', text: 'Test Koneksi & Cek Saldo', onClick: async () => { try { const r = await api(`/admin/providers/${pr.provider_code}/test`, { method: 'POST' }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+          el('button', { type: 'button', class: 'btn btn-accent btn-sm', text: 'Sync Produk H2H', onClick: async () => { try { const r = await api(`/admin/providers/${pr.provider_code}/sync`, { method: 'POST' }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+        ]),
+      ]);
+      ws.appendChild(el('div', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('h3', { text: `${pr.display_name} (${pr.provider_code})` }),
+          el('div', { class: 'btn-group' }, [statusPill(pr.connection_status), pill('Saldo H2H: ' + (pr.last_balance !== null ? fmtRp(pr.last_balance) : '-'), 'info')]),
+        ]),
+        form,
+      ]));
+    });
+  });
+
+  // 10. Transaksi
+  registerRenderer('transaksi', (ws, d) => {
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Manajemen Transaksi (${(d.transactions || []).length})` })]),
+      makeTable(['Ref ID', 'User', 'Produk & Tujuan', 'Total', 'Bayar', 'Status', 'SN', 'Aksi'], (d.transactions || []).map((t) => [
+        t.ref_id, t.user_name || 'Guest', `${t.product_name} (${t.destination})`, fmtRp(t.total_amount), t.payment_method_code, statusPill(t.status), t.serial_number || '-',
+        el('div', { class: 'btn-group' }, [
+          el('button', {
+            class: 'btn btn-ok btn-sm', text: 'Sukses',
+            onClick: async () => {
+              const sn = prompt('Masukkan Serial Number (SN) / Token (opsional):', t.serial_number || '') ?? '';
+              try { await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'success', serial_number: sn, note: 'Diselesaikan admin' } }); toast('Transaksi ditandai sukses'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+          el('button', {
+            class: 'btn btn-danger btn-sm', text: 'Refund',
+            onClick: async () => {
+              if (!confirm('Refund transaksi ' + t.ref_id + '?')) return;
+              try { await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'refunded', note: 'Refund oleh admin' } }); toast('Transaksi direfund'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+        ]),
+      ])),
+    ]));
+  });
+
+  // 11. Riwayat
+  registerRenderer('riwayat', (ws, d) => {
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: 'Riwayat Mutasi Dompet (Ledger Double-Entry)' })]),
+      makeTable(['ID', 'User', 'Tipe', 'Nominal', 'Saldo Awal', 'Saldo Akhir', 'Ref', 'Keterangan', 'Waktu'], (d.wallet_ledgers || []).map((l) => [
+        l.id, l.user_name, pill(l.type, Number(l.amount) >= 0 ? 'ok' : 'warn'), fmtRp(l.amount), fmtRp(l.balance_before), fmtRp(l.balance_after), l.reference_id || '-', l.description, l.created_at,
+      ])),
+    ]));
+  });
+
+  // 12. Saldo Pengguna
+  registerRenderer('saldo', (ws, d) => {
+    const userOpts = (d.users || []).map((u) => [u.id, `${u.full_name} (${u.email}) — ${fmtRp(u.balance)}`]);
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try {
+          const obj = formToObj(form);
+          obj.user_id = Number(obj.user_id);
+          obj.amount = Number(obj.amount);
+          await api('/admin/wallets/adjust', { method: 'POST', json: obj });
+          toast('Saldo pengguna diperbarui');
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Pilih Pengguna', 'user_id', userOpts, userOpts[0] && userOpts[0][0]),
+        fieldSelect('Aksi Mutasi', 'direction', [['credit', 'Tambah Saldo (+ Kredit)'], ['debit', 'Kurangi Saldo (- Debit)']], 'credit'),
+        fieldInput('Nominal (Rp)', 'amount', '10000', 'number', { required: true, min: '1' }),
+      ]),
+      fieldInput('Catatan Audit', 'note', 'Penyesuaian saldo manual oleh admin', 'text', { required: true }),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Eksekusi Mutasi Saldo' }),
+    ]);
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Penyesuaian Saldo Dompet Member' })]), form]));
+  });
+
+  // 13. Top Up
+  registerRenderer('topup', (ws, d) => {
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Permintaan Top Up Saldo (${(d.topups || []).length})` })]),
+      makeTable(['Kode', 'User', 'Metode', 'Nominal', 'Total Bayar', 'Bukti', 'Status', 'Aksi'], (d.topups || []).map((tp) => [
+        tp.topup_code, tp.user_name, tp.payment_method_code, fmtRp(tp.amount), fmtRp(tp.total_pay),
+        tp.proof_image_url ? el('a', { href: tp.proof_image_url, target: '_blank', rel: 'noopener', text: 'Lihat Bukti' }) : '-',
+        statusPill(tp.status),
+        tp.status !== 'approved' ? el('div', { class: 'btn-group' }, [
+          el('button', { class: 'btn btn-ok btn-sm', text: 'Setujui', onClick: async () => { try { await api(`/admin/topups/${tp.id}/process`, { method: 'POST', json: { action: 'approve', admin_note: 'Disetujui admin' } }); toast('Top up disetujui & saldo masuk'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+          el('button', { class: 'btn btn-danger btn-sm', text: 'Tolak', onClick: async () => { try { await api(`/admin/topups/${tp.id}/process`, { method: 'POST', json: { action: 'reject', admin_note: 'Bukti tidak valid' } }); toast('Top up ditolak'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+        ]) : pill('Selesai', 'ok'),
+      ])),
+    ]));
+  });
+
+  // 14. Verifikasi Pembayaran
+  registerRenderer('verifikasi_bayar', (ws, d) => {
+    const waiting = (d.transactions || []).filter((t) => ['waiting_payment', 'waiting_confirmation'].includes(t.status));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Antrean Verifikasi Pembayaran Transaksi (${waiting.length})` })]),
+      makeTable(['Ref ID', 'Produk', 'Tujuan', 'Total Bayar', 'Metode', 'Bukti', 'Status', 'Aksi'], waiting.map((t) => [
+        t.ref_id, t.product_name, t.destination, fmtRp(t.total_amount), t.payment_method_code,
+        t.proof_image_url ? el('a', { href: t.proof_image_url, target: '_blank', rel: 'noopener', text: 'Lihat Bukti' }) : '-',
+        statusPill(t.status),
+        el('div', { class: 'btn-group' }, [
+          el('button', { class: 'btn btn-ok btn-sm', text: 'Verifikasi & Proses H2H', onClick: async () => { try { await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'processing', dispatch_h2h: true, note: 'Pembayaran diverifikasi admin' } }); toast('Pembayaran diverifikasi & dikirim ke H2H'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+          el('button', { class: 'btn btn-danger btn-sm', text: 'Batalkan', onClick: async () => { try { await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'cancelled', note: 'Pembayaran tidak valid' } }); toast('Transaksi dibatalkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+        ]),
+      ])),
+    ]));
+  });
+
+  // 15. Metode Pembayaran
+  registerRenderer('metode_bayar', (ws, d) => {
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try { await api('/admin/payment-methods/save', { method: 'POST', json: formToObj(form) }); toast('Metode pembayaran disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('input', { type: 'hidden', name: 'id', value: '' }),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Kode Metode', 'code', '', 'text', { required: true }),
+        fieldInput('Nama Metode', 'name', '', 'text', { required: true }),
+        fieldSelect('Tipe', 'method_type', [['qris_static', 'QRIS Statis'], ['qris_dynamic', 'QRIS Dinamis'], ['bank_transfer', 'Transfer Bank'], ['ewallet', 'E-Wallet'], ['virtual_account', 'Virtual Account'], ['wallet', 'Saldo Member']], 'qris_static'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('No. Rekening / Akun', 'account_number', ''),
+        fieldInput('Atas Nama', 'account_name', ''),
+        fieldInput('Biaya Admin (Rp)', 'admin_fee', '0', 'number'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Minimal (Rp)', 'min_amount', '10000', 'number'),
+        fieldInput('Maksimal (Rp)', 'max_amount', '10000000', 'number'),
+        fieldInput('URL Gambar QRIS', 'qris_image_url', ''),
+      ]),
+      fieldInput('Instruksi Pembayaran', 'instructions', '', 'textarea'),
+      el('div', { class: 'btn-group' }, [
+        fieldCheck('Untuk Top Up', 'allow_topup', true),
+        fieldCheck('Untuk Checkout', 'allow_checkout', true),
+        fieldCheck('Wajib Upload Bukti', 'requires_proof', true),
+        fieldCheck('Aktif', 'enabled', true),
+      ]),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Metode' }),
+    ]);
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Tambah / Edit Metode Pembayaran' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      makeTable(['Kode', 'Nama', 'Tipe', 'Rekening', 'Biaya', 'Status', 'Aksi'], (d.payment_methods || []).map((pm) => [
+        pm.code, pm.name, pm.method_type, `${pm.account_number || '-'} (${pm.account_name || '-'})`, fmtRp(pm.admin_fee), statusPill(pm.enabled ? 'active' : 'inactive'),
+        el('div', { class: 'btn-group' }, [
+          el('button', {
+            class: 'btn btn-outline btn-sm', text: 'Edit',
+            onClick: () => {
+              form.elements.id.value = pm.id; form.elements.code.value = pm.code; form.elements.name.value = pm.name;
+              form.elements.method_type.value = pm.method_type; form.elements.account_number.value = pm.account_number || '';
+              form.elements.account_name.value = pm.account_name || ''; form.elements.admin_fee.value = pm.admin_fee;
+              form.elements.min_amount.value = pm.min_amount; form.elements.max_amount.value = pm.max_amount;
+              form.elements.qris_image_url.value = pm.qris_image_url || ''; form.elements.instructions.value = pm.instructions || '';
+              form.elements.allow_topup.checked = Boolean(Number(pm.allow_topup));
+              form.elements.allow_checkout.checked = Boolean(Number(pm.allow_checkout));
+              form.elements.requires_proof.checked = Boolean(Number(pm.requires_proof));
+              form.elements.enabled.checked = Boolean(Number(pm.enabled));
+            },
+          }),
+          pm.code !== 'saldo' ? el('button', { class: 'btn btn-danger btn-sm', text: 'Hapus', onClick: async () => { try { await api('/admin/payment-methods/' + pm.id, { method: 'DELETE' }); toast('Metode dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }) : null,
+        ]),
+      ])),
+    ]));
+  });
+
+  // 16. QRIS
+  registerRenderer('qris', (ws, d) => {
+    const qrisMethod = (d.payment_methods || []).find((m) => m.method_type === 'qris_static' || m.code.includes('qris'));
+    const fileInput = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: 'Upload & Atur Gambar QRIS Resmi Skyzz Pedia' })]),
+      el('p', { class: 'muted', text: 'Unggah gambar QRIS merchant (JPG/PNG/WEBP maks 3 MB). Gambar otomatis tersedia untuk halaman QRIS, Top Up, dan Checkout di aplikasi Android.' }),
+      el('div', { class: 'field' }, [el('label', { text: 'Pilih Gambar QRIS' }), fileInput]),
+      el('button', {
+        class: 'btn btn-primary', text: 'Upload & Terapkan ke Metode QRIS',
+        onClick: async () => {
+          if (!fileInput.files || !fileInput.files[0]) return toast('Pilih file gambar QRIS dahulu', 'err');
+          const fd = new FormData();
+          fd.append('image', fileInput.files[0]);
+          try {
+            const up = await api('/admin/payment-methods/upload-qris', { method: 'POST', body: fd });
+            if (qrisMethod) {
+              await api('/admin/payment-methods/save', { method: 'POST', json: Object.assign({}, qrisMethod, { qris_image_url: up.data.qris_image_url }) });
+            }
+            toast('Gambar QRIS berhasil diunggah & diterapkan');
+            await refreshData();
+          } catch (e) { toast(e.message, 'err'); }
+        },
+      }),
+      qrisMethod && qrisMethod.qris_image_url ? el('img', { src: qrisMethod.qris_image_url, alt: 'QRIS Aktif', class: 'preview-thumb' }) : null,
+    ]));
+  });
+
+  // 17. Poin
+  registerRenderer('poin', (ws, d) => {
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Riwayat Poin Loyalitas (${(d.points_logs || []).length})` })]),
+      makeTable(['User', 'Perubahan', 'Sebelum', 'Sesudah', 'Alasan', 'Ref', 'Waktu'], (d.points_logs || []).map((p) => [
+        p.user_name, pill((Number(p.delta) >= 0 ? '+' : '') + p.delta, Number(p.delta) >= 0 ? 'ok' : 'warn'), p.points_before, p.points_after, p.reason, p.reference_id || '-', p.created_at,
+      ])),
+    ]));
+  });
+
+  // 18. Referral
+  registerRenderer('referral', (ws, d) => {
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Riwayat Referral Member (${(d.referrals || []).length})` })]),
+      makeTable(['Pengundang', 'Diundang', 'Bonus Poin', 'Bonus Saldo', 'Status', 'Waktu'], (d.referrals || []).map((r) => [
+        r.referrer_name, r.referred_name, `+${r.bonus_points} pts`, fmtRp(r.bonus_balance), statusPill(r.status), r.created_at,
+      ])),
+    ]));
+  });
+})();

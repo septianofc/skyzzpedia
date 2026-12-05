@@ -2,209 +2,337 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - App Config, Custom Pages, Payment Methods & Notifications Controller (JSON Only)
+ * Skyzz Pedia - App Dynamic Configuration, Health Check, Custom Page Engine & Notifications Controller
+ * Strictly Online-First JSON API. Zero Deep Link / App Link responses.
  */
 class AppController
 {
-    public static function getConfig(PDO $pdo): never
+    /** GET /api/v1/app/health */
+    public static function health(PDO $pdo): never
     {
-        $headers = AuthMiddleware::getAppHeaders();
-        $app = AuthMiddleware::getApplication($pdo);
-        $member = AuthMiddleware::optionalMember($pdo);
-
-        // Cache-ID short-circuit
-        if ($headers['cache_id'] !== '' && $headers['cache_id'] === $app['cache_id']) {
-            Response::ok([
-                'not_modified' => true,
-                'cache_id' => $app['cache_id'],
-            ], 'Konfigurasi tidak berubah');
+        $dbOk = true;
+        try {
+            $pdo->query('SELECT 1')->fetchColumn();
+        } catch (Throwable) {
+            $dbOk = false;
         }
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $h = AuthMiddleware::getAppHeaders();
 
-        $nav = $pdo->query(
-            'SELECT nav_key AS id, label, icon_name, icon_url, active_color, inactive_color,
-                    position, shape, nav_type AS type, target, sort_order, requires_login
-             FROM app_navigation WHERE enabled = 1 ORDER BY sort_order ASC, id ASC'
-        )->fetchAll();
-
-        $deeplinks = $pdo->query(
-            'SELECT name, path_pattern, scheme_url, web_url, target_type, target_value, requires_login, fallback_url
-             FROM app_deeplinks WHERE enabled = 1 ORDER BY id ASC'
-        )->fetchAll();
-
-        $pages = $pdo->query(
-            'SELECT page_id, name, page_type, version, cache_id, requires_login, cache_enabled
-             FROM app_pages WHERE enabled = 1 ORDER BY id ASC'
-        )->fetchAll();
-
-        $verStmt = $pdo->prepare(
-            'SELECT version_name, version_code, min_version_code, download_url, play_store_url,
-                    force_update, message, changelog_json
-             FROM app_versions WHERE app_id = :aid AND is_active = 1
-             ORDER BY version_code DESC LIMIT 1'
-        );
-        $verStmt->execute([':aid' => $app['app_id']]);
-        $latestVer = $verStmt->fetch();
-
-        $updateInfo = [
-            'available' => $latestVer ? ((int)$latestVer['version_code'] > $headers['version_code']) : false,
-            'force' => $latestVer ? ((int)$latestVer['force_update'] === 1 || $headers['version_code'] < (int)$latestVer['min_version_code']) : false,
-            'latest_version' => $latestVer['version_name'] ?? $app['app_version'],
-            'latest_version_code' => (int)($latestVer['version_code'] ?? $app['version_code']),
-            'download_url' => $latestVer['download_url'] ?? '',
-            'play_store_url' => $latestVer['play_store_url'] ?? '',
-            'message' => $latestVer['message'] ?? '',
-            'changelog' => $latestVer ? (json_decode((string)$latestVer['changelog_json'], true) ?: []) : [],
-        ];
-
-        $settings = $app['settings'];
         Response::ok([
-            'app' => [
-                'id' => $app['app_id'],
-                'name' => $app['app_name'],
-                'store_name' => $app['store_name'],
-                'package_name' => $app['package_name'],
-                'version' => $app['app_version'],
-                'version_code' => (int)$app['version_code'],
-                'cache_id' => $app['cache_id'],
-                'logo_url' => $app['logo_url'],
-                'icon_url' => $app['icon_url'],
-                'website_url' => $app['website_url'],
-                'privacy_policy_url' => $app['privacy_policy_url'],
-                'terms_url' => $app['terms_url'],
-                'account_deletion_url' => $app['account_deletion_url'],
-                'admin_whatsapp' => $app['admin_whatsapp'],
-                'admin_email' => $app['admin_email'],
-                'maintenance_mode' => (int)$app['maintenance_mode'] === 1,
-                'maintenance_message' => (string)$app['maintenance_message'],
-            ],
-            'theme' => [
-                'primary' => $app['theme_primary'],
-                'dark' => $app['theme_dark'],
-                'light' => $app['theme_light'],
-                'accent' => $app['theme_accent'],
-            ],
-            'features' => [
-                'require_login' => (bool)($settings['require_login'] ?? false),
-                'guest_mode' => (bool)($settings['guest_mode'] ?? true),
-                'guest_can_transact' => (bool)($settings['guest_can_transact'] ?? true),
-                'google_login' => (bool)($settings['google_login'] ?? true),
-                'email_login' => (bool)($settings['email_login'] ?? true),
-                'phone_login' => (bool)($settings['phone_login'] ?? true),
-                'wallet_enabled' => (bool)($settings['wallet_enabled'] ?? true),
-                'qris_enabled' => (bool)($settings['qris_enabled'] ?? true),
-                'pin_lock_enabled' => (bool)($settings['pin_lock_enabled'] ?? true),
-                'biometric_enabled' => (bool)($settings['biometric_enabled'] ?? true),
-                'show_topup_on_low_balance' => (bool)($settings['show_topup_on_low_balance'] ?? true),
-                'require_topup_proof' => (bool)($settings['require_topup_proof'] ?? true),
-                'point_name' => (string)($settings['point_name'] ?? 'Skyzz Coin'),
-                'point_to_rupiah' => (int)($settings['point_to_rupiah'] ?? 10),
-                'store_open_hours' => (string)($settings['store_open_hours'] ?? '00:00 - 23:59 WIB'),
-            ],
-            'update' => $updateInfo,
-            'navigation' => $nav,
-            'deeplinks' => $deeplinks,
-            'pages_manifest' => $pages,
-            'member_authenticated' => $member !== null,
-        ], 'Konfigurasi aplikasi berhasil dimuat');
+            'status' => $dbOk ? 'ok' : 'degraded',
+            'database' => $dbOk,
+            'maintenance_mode' => (bool)$app['maintenance_mode'],
+            'maintenance_message' => (string)($app['maintenance_message'] ?? ''),
+            'server_time' => gmdate('Y-m-d\TH:i:s\Z'),
+            'app_id' => $app['app_id'],
+            'cache_id' => $app['cache_id'],
+            'client_version_code' => $h['version_code'],
+        ], 'Server Skyzz Pedia online');
     }
 
-    /**
-     * Unified Custom Page Endpoint: returns ONE combined `code` field (HTML + CSS + JS)
-     * plus rendered shortcodes and api_permissions. Enforces Bearer Access Token when required.
-     */
-    public static function getCustomPage(PDO $pdo, string $pageId): never
+    /** GET /api/v1/app/config */
+    public static function config(PDO $pdo): never
     {
-        $app = AuthMiddleware::getApplication($pdo);
-        $settings = $app['settings'];
-        $member = AuthMiddleware::optionalMember($pdo);
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $user = AuthMiddleware::optionalUser($pdo);
+        $h = AuthMiddleware::getAppHeaders();
+        $settings = $app['settings'] ?? [];
 
-        $stmt = $pdo->prepare('SELECT * FROM app_pages WHERE page_id = :pid AND enabled = 1 LIMIT 1');
-        $stmt->execute([':pid' => $pageId]);
+        // Latest version & force-update check
+        $verStmt = $pdo->prepare('SELECT * FROM app_versions WHERE app_id = :aid AND is_active = 1 ORDER BY version_code DESC LIMIT 1');
+        $verStmt->execute([':aid' => $app['app_id']]);
+        $ver = $verStmt->fetch() ?: null;
+        $needsUpdate = false;
+        $forceUpdate = false;
+        if ($ver) {
+            $needsUpdate = $h['version_code'] < (int)$ver['version_code'];
+            $forceUpdate = ((int)$ver['force_update'] === 1 && $needsUpdate)
+                || ($h['version_code'] < (int)$ver['min_version_code']);
+        }
+
+        // Dynamic Bottom Navigation (strictly custom_page or external url — NO deeplinks)
+        $navRows = $pdo->query(
+            'SELECT nav_key, label, icon_name, icon_url, active_color, inactive_color, position, shape, page_type, target, sort_order, requires_login
+             FROM custom_navigation WHERE enabled = 1 ORDER BY sort_order ASC, id ASC'
+        )->fetchAll();
+
+        $navigation = array_map(static fn(array $n): array => [
+            'nav_key' => $n['nav_key'],
+            'label' => $n['label'],
+            'icon_name' => $n['icon_name'],
+            'icon_url' => $n['icon_url'],
+            'active_color' => $n['active_color'],
+            'inactive_color' => $n['inactive_color'],
+            'position' => $n['position'],
+            'shape' => $n['shape'],
+            'page_type' => $n['page_type'],
+            'target' => $n['target'],
+            'sort_order' => (int)$n['sort_order'],
+            'requires_login' => (bool)$n['requires_login'],
+        ], $navRows);
+
+        // Active custom pages metadata index (APK fetches full page code via /pages/{page_id})
+        $pagesMeta = $pdo->query(
+            'SELECT page_id, name, page_type, version, cache_id, requires_login, cache_enabled, updated_at
+             FROM custom_pages WHERE enabled = 1 ORDER BY id ASC'
+        )->fetchAll();
+
+        // Active announcements
+        $announcements = $pdo->query(
+            'SELECT id, title, body, badge, target_page_id, created_at
+             FROM announcements WHERE is_active = 1 ORDER BY id DESC LIMIT 10'
+        )->fetchAll();
+
+        // Unread notification count
+        $unreadNotif = 0;
+        if ($user) {
+            $uStmt = $pdo->prepare(
+                'SELECT COUNT(*) FROM notifications
+                 WHERE is_read = 0 AND (target_type = "all"
+                   OR (target_type = "user" AND target_id = :uid)
+                   OR (target_type = "membership" AND target_id = :mid))'
+            );
+            $uStmt->execute([':uid' => $user['id'], ':mid' => $user['membership_id']]);
+            $unreadNotif = (int)$uStmt->fetchColumn();
+        }
+
+        // Cache optimization hint ONLY when client Cache-ID matches server AND user auth state hasn't changed
+        $cacheEnabled = ($settings['cache_enabled'] ?? '1') === '1';
+        $notModified = $cacheEnabled && $h['cache_id'] !== '' && $h['cache_id'] === $app['cache_id'];
+
+        $baseUrl = rtrim((string)($app['website_url'] ?: Database::config()['base_url']), '/');
+
+        Response::ok([
+            'app' => [
+                'app_id' => $app['app_id'],
+                'app_name' => $app['app_name'],
+                'store_name' => $app['store_name'],
+                'package_name' => $app['package_name'],
+                'app_version' => $app['app_version'],
+                'version_code' => (int)$app['version_code'],
+                'cache_id' => $app['cache_id'],
+                'not_modified' => $notModified,
+                'cache_enabled' => $cacheEnabled,
+                'logo_url' => $app['logo_url'],
+                'icon_url' => $app['icon_url'],
+                'website_url' => $baseUrl,
+                'privacy_policy_url' => $app['privacy_policy_url'] ?: ($baseUrl . '/privacy-policy'),
+                'terms_url' => $app['terms_url'] ?: ($baseUrl . '/kebijakan-layanan'),
+                'account_deletion_url' => $app['account_deletion_url'] ?: ($baseUrl . '/akun/account-deletion'),
+                'admin_whatsapp' => $app['admin_whatsapp'],
+                'admin_email' => $app['admin_email'],
+                'maintenance_mode' => (bool)$app['maintenance_mode'],
+                'maintenance_message' => (string)($app['maintenance_message'] ?? ''),
+            ],
+            'theme' => [
+                'primary' => $app['theme_primary'] ?: '#1B8EF2',
+                'dark' => $app['theme_dark'] ?: '#0B4D8C',
+                'light' => $app['theme_light'] ?: '#E8F4FE',
+                'accent' => $app['theme_accent'] ?: '#FF6B00',
+                'default_mode' => $settings['theme_mode'] ?? 'system',
+            ],
+            'version_control' => $ver ? [
+                'latest_version' => $ver['version_name'],
+                'latest_version_code' => (int)$ver['version_code'],
+                'min_version_code' => (int)$ver['min_version_code'],
+                'needs_update' => $needsUpdate,
+                'force_update' => $forceUpdate,
+                'download_url' => $ver['download_url'],
+                'play_store_url' => $ver['play_store_url'],
+                'message' => $ver['message'],
+                'changelog' => json_decode((string)($ver['changelog_json'] ?? '[]'), true) ?: [],
+            ] : [
+                'latest_version' => $app['app_version'],
+                'latest_version_code' => (int)$app['version_code'],
+                'min_version_code' => 1,
+                'needs_update' => false,
+                'force_update' => false,
+                'download_url' => $baseUrl,
+                'play_store_url' => '',
+                'message' => '',
+                'changelog' => [],
+            ],
+            'features' => [
+                'guest_mode_enabled' => ($settings['guest_mode_enabled'] ?? '1') === '1',
+                'guest_checkout_enabled' => ($settings['guest_checkout_enabled'] ?? '1') === '1',
+                'google_login_enabled' => ($settings['google_login_enabled'] ?? '1') === '1',
+                'pin_app_enabled' => ($settings['pin_app_enabled'] ?? '1') === '1',
+                'pin_trx_enabled' => ($settings['pin_trx_enabled'] ?? '1') === '1',
+                'biometric_enabled' => ($settings['biometric_enabled'] ?? '1') === '1',
+                'firebase_enabled' => ($settings['firebase_enabled'] ?? '0') === '1',
+                'point_name' => $settings['point_name'] ?? 'Skyzz Coin',
+                'store_open_hours' => $settings['store_open_hours'] ?? '00:00 - 23:59 WIB',
+                'home_page_id' => $settings['home_page_id'] ?? 'beranda',
+            ],
+            'navigation' => $navigation,
+            'pages_index' => array_map(static fn(array $p): array => [
+                'page_id' => $p['page_id'],
+                'name' => $p['name'],
+                'version' => (int)$p['version'],
+                'cache_id' => $p['cache_id'],
+                'requires_login' => (bool)$p['requires_login'],
+                'cache_enabled' => (bool)$p['cache_enabled'],
+            ], $pagesMeta),
+            'announcements' => $announcements,
+            'unread_notifications' => $unreadNotif,
+            'user' => $user ? self::formatUserSummary($user) : null,
+        ], 'Konfigurasi aplikasi dimuat');
+    }
+
+    /** GET /api/v1/pages/{page_id} */
+    public static function getPage(PDO $pdo, string $pageId): never
+    {
+        $slug = preg_replace('/[^a-zA-Z0-9_-]/', '', $pageId);
+        if ($slug === '') {
+            Response::error('ID halaman tidak valid', 'INVALID_PAGE_ID', 400);
+        }
+
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $user = AuthMiddleware::optionalUser($pdo);
+
+        $stmt = $pdo->prepare('SELECT * FROM custom_pages WHERE page_id = :pid AND enabled = 1 LIMIT 1');
+        $stmt->execute([':pid' => $slug]);
         $page = $stmt->fetch();
         if (!$page) {
-            Response::error('Halaman kustom tidak ditemukan.', 'PAGE_NOT_FOUND', 404);
+            Response::error('Halaman tidak ditemukan atau dinonaktifkan', 'PAGE_NOT_FOUND', 404);
         }
 
-        $requireToken = ((int)$page['requires_login'] === 1) || !empty($settings['require_token_for_custom_pages']);
-        if ($requireToken && $member === null) {
-            Response::error('Halaman ini memerlukan Access Token member yang valid.', 'TOKEN_REQUIRED', 401);
+        if ((int)$page['requires_login'] === 1 && $user === null) {
+            Response::error('Halaman ini memerlukan login akun Skyzz Pedia', 'LOGIN_REQUIRED', 401, ['redirect_page_id' => 'login']);
         }
 
-        $clientCache = AuthMiddleware::getAppHeaders()['cache_id'];
-        if ((int)$page['cache_enabled'] === 1 && $clientCache !== '' && $clientCache === $page['cache_id'] && $member === null) {
-            Response::ok(['not_modified' => true, 'page_id' => $page['page_id'], 'cache_id' => $page['cache_id']], 'Cache halaman masih terbaru');
+        $extra = [];
+        if (!empty($_GET['product_id'])) {
+            $pStmt = $pdo->prepare('SELECT p.name, p.selling_price, c.name AS cat_name FROM products p INNER JOIN categories c ON c.id = p.category_id WHERE p.id = :id LIMIT 1');
+            $pStmt->execute([':id' => (int)$_GET['product_id']]);
+            if ($prod = $pStmt->fetch()) {
+                $extra['nama_produk'] = $prod['name'];
+                $extra['harga_produk'] = number_format((float)$prod['selling_price'], 0, ',', '.');
+                $extra['nama_kategori'] = $prod['cat_name'];
+            }
         }
 
-        $renderedCode = ShortcodeEngine::render((string)$page['unified_code'], $app, $member);
+        $renderedHtml = ShortcodeEngine::render((string)$page['unified_code'], $app, $user, $extra);
 
         Response::ok([
             'page_id' => $page['page_id'],
             'name' => $page['name'],
-            'type' => $page['page_type'],
+            'page_type' => $page['page_type'],
             'version' => (int)$page['version'],
             'cache_id' => $page['cache_id'],
-            'requires_login' => (int)$page['requires_login'] === 1,
-            'cache_enabled' => (int)$page['cache_enabled'] === 1,
-            'external_url' => $page['external_url'],
-            'code' => $renderedCode,
+            'requires_login' => (bool)$page['requires_login'],
+            'cache_enabled' => (bool)$page['cache_enabled'],
             'api_permissions' => json_decode((string)($page['api_permissions_json'] ?? '[]'), true) ?: [],
+            'rendered_html' => $renderedHtml,
             'updated_at' => $page['updated_at'],
-        ], 'Halaman kustom berhasil dimuat');
+        ], 'Halaman berhasil dimuat');
     }
 
-    public static function getPaymentMethods(PDO $pdo): never
+    /** GET /api/v1/payment-methods */
+    public static function paymentMethods(PDO $pdo): never
     {
-        $member = AuthMiddleware::optionalMember($pdo);
-        $mode = trim((string)($_GET['mode'] ?? 'checkout')); // checkout | topup
-        $sql = 'SELECT code, name, method_type, account_number, account_name, qris_image_url, logo_url,
-                       admin_fee, min_amount, max_amount, requires_login, requires_proof,
-                       auto_confirm, allow_topup, allow_checkout, instructions
-                FROM payment_methods WHERE enabled = 1';
-        if ($mode === 'topup') {
-            $sql .= ' AND allow_topup = 1';
-        } else {
-            $sql .= ' AND allow_checkout = 1';
+        $purpose = $_GET['mode'] ?? $_GET['purpose'] ?? 'all';
+        $where = 'enabled = 1';
+        if ($purpose === 'topup') {
+            $where .= ' AND allow_topup = 1';
+        } elseif ($purpose === 'checkout') {
+            $where .= ' AND allow_checkout = 1';
         }
-        $sql .= ' ORDER BY sort_order ASC, id ASC';
-
-        $rows = $pdo->query($sql)->fetchAll();
-        foreach ($rows as &$r) {
-            $r['admin_fee'] = (int)$r['admin_fee'];
-            $r['min_amount'] = (int)$r['min_amount'];
-            $r['max_amount'] = (int)$r['max_amount'];
-            $r['requires_login'] = (int)$r['requires_login'] === 1;
-            $r['requires_proof'] = (int)$r['requires_proof'] === 1;
-            $r['available_for_current_user'] = !$r['requires_login'] || ($member !== null);
-        }
-        Response::ok($rows, 'Daftar metode pembayaran berhasil dimuat');
+        $rows = $pdo->query("SELECT * FROM payment_methods WHERE {$where} ORDER BY sort_order ASC, id ASC")->fetchAll();
+        Response::ok($rows);
     }
 
-    public static function getNotifications(PDO $pdo): never
+    /** GET /api/v1/notifications */
+    public static function notifications(PDO $pdo): never
     {
-        $member = AuthMiddleware::optionalMember($pdo);
-        if ($member) {
+        $user = AuthMiddleware::optionalUser($pdo);
+        if ($user) {
             $stmt = $pdo->prepare(
-                "SELECT id, title, body, image_url, deeplink, channel_id, is_read, created_at
+                'SELECT id, target_type, title, body, image_url, channel_id, target_page_id, is_read, created_at
                  FROM notifications
-                 WHERE target_type = 'all'
-                    OR (target_type = 'member' AND target_id = :mid)
-                    OR (target_type = 'membership' AND target_id = :lvl)
-                 ORDER BY id DESC LIMIT 50"
+                 WHERE target_type = "all"
+                    OR (target_type = "user" AND target_id = :uid)
+                    OR (target_type = "membership" AND target_id = :mid)
+                 ORDER BY id DESC LIMIT 50'
             );
-            $stmt->execute([':mid' => $member['id'], ':lvl' => $member['membership_level_id']]);
+            $stmt->execute([':uid' => $user['id'], ':mid' => $user['membership_id']]);
+            $rows = $stmt->fetchAll();
         } else {
-            $stmt = $pdo->query(
-                "SELECT id, title, body, image_url, deeplink, channel_id, is_read, created_at
-                 FROM notifications WHERE target_type = 'all' ORDER BY id DESC LIMIT 30"
-            );
+            $rows = $pdo->query(
+                'SELECT id, target_type, title, body, image_url, channel_id, target_page_id, is_read, created_at
+                 FROM notifications WHERE target_type = "all" ORDER BY id DESC LIMIT 25'
+            )->fetchAll();
         }
-        Response::ok($stmt->fetchAll(), 'Notifikasi berhasil dimuat');
+        Response::ok($rows);
     }
 
+    /** POST /api/v1/notifications/{id}/read */
     public static function markNotificationRead(PDO $pdo, int $id): never
     {
-        AuthMiddleware::requireMember($pdo);
-        $pdo->prepare('UPDATE notifications SET is_read = 1 WHERE id = :id')->execute([':id' => $id]);
-        Response::ok(['id' => $id, 'is_read' => true], 'Notifikasi ditandai sudah dibaca');
+        $user = AuthMiddleware::requireUser($pdo);
+        $stmt = $pdo->prepare(
+            'UPDATE notifications SET is_read = 1
+             WHERE id = :id AND (target_type = "user" AND target_id = :uid)'
+        );
+        $stmt->execute([':id' => $id, ':uid' => $user['id']]);
+        Response::ok(['read' => true], 'Notifikasi ditandai sudah dibaca');
+    }
+
+    /** POST /api/v1/device/fcm-token */
+    public static function registerFcmToken(PDO $pdo): never
+    {
+        $user = AuthMiddleware::optionalUser($pdo);
+        $h = AuthMiddleware::getAppHeaders();
+        $body = Response::jsonBody();
+
+        $deviceUuid = trim((string)($body['device_uuid'] ?? $h['device_uuid'] ?? ''));
+        $fcmToken = trim((string)($body['fcm_token'] ?? ''));
+        if ($deviceUuid === '' || $fcmToken === '') {
+            Response::error('device_uuid dan fcm_token wajib diisi', 'MISSING_FCM_PARAMS', 400);
+        }
+
+        $stmt = $pdo->prepare(
+            'INSERT INTO firebase_devices (user_id, device_uuid, fcm_token, notif_trx_enabled, notif_promo_enabled)
+             VALUES (:uid, :dev, :tok, :nt, :np)
+             ON DUPLICATE KEY UPDATE
+               user_id = COALESCE(VALUES(user_id), user_id),
+               fcm_token = VALUES(fcm_token),
+               notif_trx_enabled = VALUES(notif_trx_enabled),
+               notif_promo_enabled = VALUES(notif_promo_enabled)'
+        );
+        $stmt->execute([
+            ':uid' => $user ? $user['id'] : null,
+            ':dev' => mb_substr($deviceUuid, 0, 100),
+            ':tok' => mb_substr($fcmToken, 0, 255),
+            ':nt' => isset($body['notif_trx_enabled']) ? ((int)(bool)$body['notif_trx_enabled']) : 1,
+            ':np' => isset($body['notif_promo_enabled']) ? ((int)(bool)$body['notif_promo_enabled']) : 1,
+        ]);
+
+        Response::ok(['registered' => true], 'Token FCM perangkat tersimpan');
+    }
+
+    public static function formatUserSummary(array $user): array
+    {
+        return [
+            'id' => (int)$user['id'],
+            'full_name' => $user['full_name'],
+            'email' => $user['email'],
+            'phone' => $user['phone'],
+            'photo_url' => $user['photo_url'] ?: '/assets/img/logo.png',
+            'referral_code' => $user['referral_code'],
+            'balance' => (int)$user['balance'],
+            'pending_balance' => (int)($user['pending_balance'] ?? 0),
+            'points' => (int)($user['points'] ?? 0),
+            'membership_id' => (int)$user['membership_id'],
+            'membership_name' => $user['membership_name'],
+            'membership_color' => $user['membership_color'],
+            'discount_percent' => (float)$user['discount_percent'],
+            'cashback_percent' => (float)$user['cashback_percent'],
+            'biometric_enabled' => (bool)$user['biometric_enabled'],
+            'has_app_pin' => (bool)$user['has_app_pin'],
+            'has_trx_pin' => (bool)$user['has_trx_pin'],
+            'status' => $user['status'],
+        ];
     }
 }

@@ -2,268 +2,460 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - Member Auth, Session, PIN, Membership, Referral & Account Deletion Controller
+ * Skyzz Pedia - Authentication, Session Rotation, Google Login, Profile, PIN & Membership Controller
  */
 class AuthController
 {
+    /** POST /api/v1/auth/register */
     public static function register(PDO $pdo): never
     {
-        $app = AuthMiddleware::getApplication($pdo);
-        $settings = $app['settings'];
-        $body = Response::jsonBody();
+        Security::enforceRateLimit($pdo, 'auth_register', 20);
+        $b = Response::jsonBody();
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $settings = $app['settings'] ?? [];
 
-        $fullName = trim((string)($body['full_name'] ?? ''));
-        $email = filter_var(trim((string)($body['email'] ?? '')), FILTER_VALIDATE_EMAIL);
-        $phone = preg_replace('/[^0-9]/', '', (string)($body['phone'] ?? ''));
-        $password = (string)($body['password'] ?? '');
-        $referralInput = strtoupper(trim((string)($body['referral_code'] ?? '')));
-        $deviceUuid = trim((string)($body['device_uuid'] ?? 'android-device'));
-        $fcmToken = trim((string)($body['fcm_token'] ?? ''));
+        $fullName = trim((string)($b['full_name'] ?? ''));
+        $email = strtolower(trim((string)($b['email'] ?? '')));
+        $phone = preg_replace('/[^0-9]/', '', (string)($b['phone'] ?? ''));
+        $password = (string)($b['password'] ?? '');
+        $referralInput = strtoupper(trim((string)($b['referral_code'] ?? '')));
 
-        if ($fullName === '' || !$email || strlen($password) < 6) {
-            Response::error('Nama lengkap, email valid, dan kata sandi minimal 6 karakter wajib diisi.', 'VALIDATION_ERROR', 422);
+        if (mb_strlen($fullName) < 3) {
+            Response::error('Nama lengkap minimal 3 karakter', 'INVALID_NAME', 422);
+        }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            Response::error('Format alamat email tidak valid', 'INVALID_EMAIL', 422);
+        }
+        if (strlen($password) < 6) {
+            Response::error('Password minimal 6 karakter', 'WEAK_PASSWORD', 422);
+        }
+        if ($phone !== '' && strlen($phone) < 9) {
+            Response::error('Nomor telepon tidak valid', 'INVALID_PHONE', 422);
         }
 
-        $exists = $pdo->prepare('SELECT id FROM members WHERE email = :e OR (:p <> "" AND phone = :p2) LIMIT 1');
-        $exists->execute([':e' => $email, ':p' => $phone, ':p2' => $phone]);
-        if ($exists->fetch()) {
-            Response::error('Email atau nomor telepon sudah terdaftar.', 'DUPLICATE_ACCOUNT', 409);
+        $dup = $pdo->prepare('SELECT id FROM users WHERE email = :e OR (:p <> "" AND phone = :p2) LIMIT 1');
+        $dup->execute([':e' => $email, ':p' => $phone, ':p2' => $phone]);
+        if ($dup->fetch()) {
+            Response::error('Email atau nomor telepon sudah terdaftar', 'USER_EXISTS', 409);
         }
 
-        $referredBy = null;
+        $referrerId = null;
         if ($referralInput !== '') {
-            $refStmt = $pdo->prepare('SELECT id FROM members WHERE referral_code = :rc LIMIT 1');
-            $refStmt->execute([':rc' => $referralInput]);
-            $refRow = $refStmt->fetch();
-            if ($refRow) {
-                $referredBy = (int)$refRow['id'];
+            $rStmt = $pdo->prepare('SELECT id FROM users WHERE referral_code = :rc AND status = "active" LIMIT 1');
+            $rStmt->execute([':rc' => $referralInput]);
+            $referrerId = $rStmt->fetchColumn() ?: null;
+        }
+
+        $status = ($settings['registration_moderation'] ?? '0') === '1' ? 'pending_moderation' : 'active';
+        $refCode = Security::generateReferralCode($fullName);
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'INSERT INTO users (full_name, email, phone, password_hash, referral_code, referred_by, membership_id, status)
+                 VALUES (:n, :e, :p, :pw, :rc, :rb, 1, :st)'
+            )->execute([
+                ':n' => $fullName,
+                ':e' => $email,
+                ':p' => $phone !== '' ? $phone : null,
+                ':pw' => Security::hashPassword($password),
+                ':rc' => $refCode,
+                ':rb' => $referrerId,
+                ':st' => $status,
+            ]);
+            $userId = (int)$pdo->lastInsertId();
+            WalletService::ensureWallet($pdo, $userId);
+
+            if ($referrerId) {
+                $bonusPoints = (int)($settings['referral_bonus_points'] ?? 25);
+                $pdo->prepare('INSERT INTO referrals (referrer_user_id, referred_user_id, bonus_points, status) VALUES (:r1, :r2, :bp, "credited")')
+                    ->execute([':r1' => (int)$referrerId, ':r2' => $userId, ':bp' => $bonusPoints]);
+                WalletService::addPoints($pdo, (int)$referrerId, $bonusPoints, 'Bonus Referral ' . $fullName, 'REF-' . $userId);
             }
-        } elseif (!empty($settings['require_referral'])) {
-            Response::error('Kode referral wajib diisi untuk pendaftaran.', 'REFERRAL_REQUIRED', 422);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            Security::logError($pdo, 'auth_register', $e->getMessage());
+            Response::error('Gagal mendaftarkan akun', 'REGISTER_FAILED', 500);
         }
 
-        $bonusPoints = (int)($settings['register_bonus_points'] ?? 50);
-        $status = !empty($settings['manual_member_moderation']) ? 'pending_moderation' : 'active';
-        $myRefCode = Security::generateReferralCode($fullName);
-
-        $ins = $pdo->prepare(
-            'INSERT INTO members (full_name, email, phone, password_hash, referral_code, referred_by, membership_level_id, balance, points, status)
-             VALUES (:fn, :em, :ph, :pw, :rc, :rb, 1, 0, :pts, :st)'
-        );
-        $ins->execute([
-            ':fn' => $fullName,
-            ':em' => $email,
-            ':ph' => $phone !== '' ? $phone : null,
-            ':pw' => Security::hashPassword($password),
-            ':rc' => $myRefCode,
-            ':rb' => $referredBy,
-            ':pts' => $bonusPoints,
-            ':st' => $status,
-        ]);
-        $memberId = (int)$pdo->lastInsertId();
-
-        if ($status !== 'active') {
-            Response::ok(['status' => $status], 'Pendaftaran berhasil. Menunggu verifikasi admin.', 201);
+        if ($status === 'pending_moderation') {
+            Response::ok(['pending_moderation' => true], 'Pendaftaran berhasil dan menunggu persetujuan admin', 201);
         }
 
-        $tokens = self::issueSession($pdo, $memberId, $deviceUuid, $fcmToken);
-        $member = self::fetchMemberProfile($pdo, $memberId);
-        Response::ok(['tokens' => $tokens, 'member' => $member], 'Registrasi berhasil', 201);
+        $session = self::issueSession($pdo, $userId, $b);
+        Response::ok($session, 'Registrasi akun Skyzz Pedia berhasil', 201);
     }
 
+    /** POST /api/v1/auth/login */
     public static function login(PDO $pdo): never
     {
-        $body = Response::jsonBody();
-        $identifier = trim((string)($body['identifier'] ?? $body['email'] ?? ''));
-        $password = (string)($body['password'] ?? '');
-        $deviceUuid = trim((string)($body['device_uuid'] ?? 'android-device'));
-        $fcmToken = trim((string)($body['fcm_token'] ?? ''));
+        Security::enforceRateLimit($pdo, 'auth_login', 30);
+        $b = Response::jsonBody();
+        $identity = strtolower(trim((string)($b['identifier'] ?? $b['email'] ?? $b['identity'] ?? '')));
+        $password = (string)($b['password'] ?? '');
 
-        if ($identifier === '' || $password === '') {
-            Response::error('Email/No HP dan kata sandi wajib diisi.', 'VALIDATION_ERROR', 422);
+        if ($identity === '' || $password === '') {
+            Response::error('Email/HP dan password wajib diisi', 'MISSING_CREDENTIALS', 422);
         }
 
-        $stmt = $pdo->prepare('SELECT * FROM members WHERE email = :id1 OR phone = :id2 LIMIT 1');
-        $stmt->execute([':id1' => $identifier, ':id2' => preg_replace('/[^0-9]/', '', $identifier)]);
-        $row = $stmt->fetch();
+        $phoneClean = preg_replace('/[^0-9]/', '', $identity);
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE email = :e OR (:p <> "" AND phone = :p2) LIMIT 1');
+        $stmt->execute([':e' => $identity, ':p' => $phoneClean, ':p2' => $phoneClean]);
+        $user = $stmt->fetch();
 
-        if (!$row || !Security::verifyPassword($password, $row['password_hash'])) {
-            Response::error('Email/No HP atau kata sandi salah.', 'INVALID_CREDENTIALS', 401);
+        if (!$user || !Security::verifyPassword($password, $user['password_hash'])) {
+            Response::error('Email/nomor HP atau password salah', 'INVALID_CREDENTIALS', 401);
         }
-        if ($row['status'] !== 'active') {
-            Response::error('Akun Anda saat ini berstatus: ' . $row['status'], 'ACCOUNT_INACTIVE', 403);
+        if ($user['status'] === 'pending_moderation') {
+            Response::error('Akun Anda masih menunggu moderasi admin', 'ACCOUNT_PENDING', 403);
+        }
+        if ($user['status'] !== 'active') {
+            Response::error('Akun Anda sedang dinonaktifkan atau dihapus', 'ACCOUNT_SUSPENDED', 403);
         }
 
-        $tokens = self::issueSession($pdo, (int)$row['id'], $deviceUuid, $fcmToken);
-        $member = self::fetchMemberProfile($pdo, (int)$row['id']);
-        Response::ok(['tokens' => $tokens, 'member' => $member], 'Login berhasil');
+        $session = self::issueSession($pdo, (int)$user['id'], $b);
+        Response::ok($session, 'Login berhasil');
     }
 
+    /** POST /api/v1/auth/google — Verifies Google ID Token via Google tokeninfo endpoint */
+    public static function googleLogin(PDO $pdo): never
+    {
+        Security::enforceRateLimit($pdo, 'auth_google', 25);
+        $app = AuthMiddleware::getAppConfig($pdo);
+        if (($app['settings']['google_login_enabled'] ?? '1') !== '1') {
+            Response::error('Login dengan Google sedang dinonaktifkan oleh admin', 'GOOGLE_LOGIN_DISABLED', 403);
+        }
+
+        $b = Response::jsonBody();
+        $idToken = trim((string)($b['id_token'] ?? ''));
+        if ($idToken === '') {
+            Response::error('Google ID Token wajib dikirim', 'MISSING_GOOGLE_TOKEN', 422);
+        }
+
+        $ch = curl_init('https://oauth2.googleapis.com/tokeninfo?id_token=' . urlencode($idToken));
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 12,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+        ]);
+        $resp = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        $info = is_string($resp) ? json_decode($resp, true) : null;
+        if ($code !== 200 || !is_array($info) || empty($info['sub']) || empty($info['email'])) {
+            Response::error('Token Google tidak valid atau kedaluwarsa', 'INVALID_GOOGLE_TOKEN', 401);
+        }
+
+        $expectedClientId = trim((string)($app['settings']['google_web_client_id'] ?? ''));
+        if ($expectedClientId !== '' && ($info['aud'] ?? '') !== $expectedClientId) {
+            Response::error('Audience token Google tidak sesuai konfigurasi server', 'GOOGLE_AUD_MISMATCH', 401);
+        }
+
+        $sub = (string)$info['sub'];
+        $email = strtolower((string)$info['email']);
+        $name = trim((string)($info['name'] ?? explode('@', $email)[0]));
+        $picture = trim((string)($info['picture'] ?? ''));
+
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE google_sub = :sub OR email = :e LIMIT 1');
+        $stmt->execute([':sub' => $sub, ':e' => $email]);
+        $user = $stmt->fetch();
+
+        if ($user) {
+            if ($user['status'] !== 'active') {
+                Response::error('Akun Anda tidak aktif', 'ACCOUNT_INACTIVE', 403);
+            }
+            if (empty($user['google_sub'])) {
+                $pdo->prepare('UPDATE users SET google_sub = :sub, photo_url = COALESCE(photo_url, :pic) WHERE id = :id')
+                    ->execute([':sub' => $sub, ':pic' => $picture ?: null, ':id' => $user['id']]);
+            }
+            $userId = (int)$user['id'];
+        } else {
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare(
+                    'INSERT INTO users (full_name, email, password_hash, photo_url, referral_code, google_sub, membership_id, status)
+                     VALUES (:n, :e, :pw, :pic, :rc, :sub, 1, "active")'
+                )->execute([
+                    ':n' => $name,
+                    ':e' => $email,
+                    ':pw' => Security::hashPassword(Security::generateToken(24)),
+                    ':pic' => $picture ?: null,
+                    ':rc' => Security::generateReferralCode($name),
+                    ':sub' => $sub,
+                ]);
+                $userId = (int)$pdo->lastInsertId();
+                WalletService::ensureWallet($pdo, $userId);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                $pdo->rollBack();
+                Response::error('Gagal membuat akun Google', 'GOOGLE_REGISTER_FAILED', 500);
+            }
+        }
+
+        $session = self::issueSession($pdo, $userId, $b);
+        Response::ok($session, 'Login Google berhasil');
+    }
+
+    /** POST /api/v1/auth/refresh — Rotates access & refresh tokens */
     public static function refresh(PDO $pdo): never
     {
-        $body = Response::jsonBody();
-        $refreshToken = trim((string)($body['refresh_token'] ?? ''));
+        $b = Response::jsonBody();
+        $refreshToken = trim((string)($b['refresh_token'] ?? ''));
         if ($refreshToken === '') {
-            Response::error('Refresh token wajib dikirim.', 'REFRESH_TOKEN_REQUIRED', 400);
+            Response::error('Refresh token wajib diisi', 'REFRESH_REQUIRED', 400);
         }
 
         $hash = Security::hashToken($refreshToken);
         $stmt = $pdo->prepare(
-            'SELECT * FROM member_sessions WHERE refresh_token_hash = :h AND revoked = 0 AND refresh_expires_at > NOW() LIMIT 1'
+            'SELECT * FROM user_sessions WHERE refresh_token_hash = :h AND revoked = 0 AND refresh_expires_at > NOW() LIMIT 1'
         );
         $stmt->execute([':h' => $hash]);
-        $session = $stmt->fetch();
-        if (!$session) {
-            Response::error('Refresh token tidak valid atau kedaluwarsa.', 'INVALID_REFRESH_TOKEN', 401);
+        $sess = $stmt->fetch();
+        if (!$sess) {
+            Response::error('Refresh token tidak valid atau kedaluwarsa', 'REFRESH_INVALID', 401);
         }
 
-        // Rotate session token
-        $pdo->prepare('UPDATE member_sessions SET revoked = 1 WHERE id = :id')->execute([':id' => $session['id']]);
-        $tokens = self::issueSession($pdo, (int)$session['member_id'], (string)$session['device_uuid'], '');
-        $member = self::fetchMemberProfile($pdo, (int)$session['member_id']);
-        Response::ok(['tokens' => $tokens, 'member' => $member], 'Token berhasil diperbarui');
+        $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :id')->execute([':id' => $sess['id']]);
+        $newSession = self::issueSession($pdo, (int)$sess['user_id'], ['device_uuid' => $sess['device_uuid']]);
+        Response::ok($newSession, 'Sesi diperbarui');
     }
 
+    /** POST /api/v1/auth/logout */
     public static function logout(PDO $pdo): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $pdo->prepare('UPDATE member_sessions SET revoked = 1 WHERE id = :sid')->execute([':sid' => $member['session_id']]);
-        Response::ok(['logged_out' => true], 'Logout berhasil');
+        $user = AuthMiddleware::optionalUser($pdo);
+        if ($user) {
+            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :sid')->execute([':sid' => $user['session_id']]);
+        }
+        Response::ok(['logged_out' => true], 'Berhasil keluar dari akun');
     }
 
+    /** GET /api/v1/auth/me */
     public static function me(PDO $pdo): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $profile = self::fetchMemberProfile($pdo, (int)$member['id']);
-        Response::ok($profile, 'Profil member berhasil dimuat');
+        $user = AuthMiddleware::requireUser($pdo);
+        $devStmt = $pdo->prepare('SELECT device_uuid, device_name, app_version, last_ip, last_seen_at FROM user_devices WHERE user_id = :uid ORDER BY last_seen_at DESC LIMIT 10');
+        $devStmt->execute([':uid' => $user['id']]);
+        Response::ok([
+            'user' => AppController::formatUserSummary($user),
+            'devices' => $devStmt->fetchAll(),
+        ]);
     }
 
+    /** POST /api/v1/auth/profile */
+    public static function updateProfile(PDO $pdo): never
+    {
+        $user = AuthMiddleware::requireUser($pdo);
+        $b = Response::jsonBody();
+
+        $fullName = trim((string)($b['full_name'] ?? $user['full_name']));
+        $phone = preg_replace('/[^0-9]/', '', (string)($b['phone'] ?? ($user['phone'] ?? '')));
+        $biometric = isset($b['biometric_enabled']) ? (int)(bool)$b['biometric_enabled'] : (int)$user['biometric_enabled'];
+
+        if (mb_strlen($fullName) < 3) {
+            Response::error('Nama minimal 3 karakter', 'INVALID_NAME', 422);
+        }
+        if ($phone !== '') {
+            $dup = $pdo->prepare('SELECT id FROM users WHERE phone = :p AND id <> :uid LIMIT 1');
+            $dup->execute([':p' => $phone, ':uid' => $user['id']]);
+            if ($dup->fetch()) {
+                Response::error('Nomor HP sudah digunakan akun lain', 'PHONE_USED', 409);
+            }
+        }
+
+        $pdo->prepare('UPDATE users SET full_name = :n, phone = :p, biometric_enabled = :bio WHERE id = :id')
+            ->execute([':n' => $fullName, ':p' => $phone !== '' ? $phone : null, ':bio' => $biometric, ':id' => $user['id']]);
+
+        // Optional password update
+        if (!empty($b['new_password'])) {
+            $curr = (string)($b['current_password'] ?? '');
+            $uPw = $pdo->prepare('SELECT password_hash FROM users WHERE id = :id');
+            $uPw->execute([':id' => $user['id']]);
+            if (!Security::verifyPassword($curr, (string)$uPw->fetchColumn())) {
+                Response::error('Password saat ini salah', 'INVALID_CURRENT_PASSWORD', 403);
+            }
+            if (strlen((string)$b['new_password']) < 6) {
+                Response::error('Password baru minimal 6 karakter', 'WEAK_PASSWORD', 422);
+            }
+            $pdo->prepare('UPDATE users SET password_hash = :pw WHERE id = :id')
+                ->execute([':pw' => Security::hashPassword((string)$b['new_password']), ':id' => $user['id']]);
+        }
+
+        $fresh = self::loadFullUser($pdo, (int)$user['id']);
+        Response::ok(['user' => AppController::formatUserSummary($fresh)], 'Profil berhasil diperbarui');
+    }
+
+    /** POST /api/v1/auth/profile/photo (Multipart upload from Android Photo Picker) */
+    public static function uploadProfilePhoto(PDO $pdo): never
+    {
+        $user = AuthMiddleware::requireUser($pdo);
+        if (empty($_FILES['photo'])) {
+            Response::error('Berkas foto profil wajib dikirim', 'MISSING_PHOTO', 400);
+        }
+        $path = Security::saveUploadedImage($_FILES['photo'], 'avatars');
+        $pdo->prepare('UPDATE users SET photo_url = :p WHERE id = :id')->execute([':p' => $path, ':id' => $user['id']]);
+        Response::ok(['photo_url' => $path], 'Foto profil diperbarui');
+    }
+
+    /** POST /api/v1/auth/pin */
     public static function setPin(PDO $pdo): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $body = Response::jsonBody();
-        $pinType = ($body['pin_type'] ?? 'app') === 'trx' ? 'trx_pin_hash' : 'app_pin_hash';
-        $pin = trim((string)($body['pin'] ?? ''));
-        if (!preg_match('/^\d{6}$/', $pin)) {
-            Response::error('PIN harus terdiri dari 6 digit angka.', 'INVALID_PIN_FORMAT', 422);
+        $user = AuthMiddleware::requireUser($pdo);
+        $b = Response::jsonBody();
+        $pinType = ($b['type'] ?? 'app') === 'trx' ? 'trx_pin_hash' : 'app_pin_hash';
+        $pin = trim((string)($b['pin'] ?? ''));
+
+        if ($pin === '') {
+            $pdo->prepare("UPDATE users SET {$pinType} = NULL WHERE id = :id")->execute([':id' => $user['id']]);
+            Response::ok(['pin_cleared' => true], 'PIN dinonaktifkan');
         }
-        $pdo->prepare("UPDATE members SET {$pinType} = :h WHERE id = :id")
-            ->execute([':h' => Security::hashPassword($pin), ':id' => $member['id']]);
-        Response::ok(['pin_type' => $body['pin_type'] ?? 'app', 'configured' => true], 'PIN berhasil disimpan');
+        if (!preg_match('/^\d{6}$/', $pin)) {
+            Response::error('PIN wajib berupa 6 digit angka', 'INVALID_PIN_FORMAT', 422);
+        }
+
+        $pdo->prepare("UPDATE users SET {$pinType} = :h WHERE id = :id")
+            ->execute([':h' => Security::hashPassword($pin), ':id' => $user['id']]);
+        Response::ok(['pin_set' => true, 'type' => $b['type'] ?? 'app'], 'PIN keamanan tersimpan');
     }
 
+    /** POST /api/v1/auth/verify-pin */
     public static function verifyPin(PDO $pdo): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $body = Response::jsonBody();
-        $pinType = ($body['pin_type'] ?? 'app') === 'trx' ? 'trx_pin_hash' : 'app_pin_hash';
-        $pin = trim((string)($body['pin'] ?? ''));
+        Security::enforceRateLimit($pdo, 'verify_pin', 20);
+        $user = AuthMiddleware::requireUser($pdo);
+        $b = Response::jsonBody();
+        $col = ($b['type'] ?? 'app') === 'trx' ? 'trx_pin_hash' : 'app_pin_hash';
+        $pin = trim((string)($b['pin'] ?? ''));
 
-        $stmt = $pdo->prepare("SELECT {$pinType} AS h FROM members WHERE id = :id LIMIT 1");
-        $stmt->execute([':id' => $member['id']]);
-        $row = $stmt->fetch();
-
-        if (!$row || !Security::verifyPassword($pin, $row['h'])) {
-            Response::error('PIN tidak sesuai.', 'INVALID_PIN', 401);
+        $stmt = $pdo->prepare("SELECT {$col} FROM users WHERE id = :id LIMIT 1");
+        $stmt->execute([':id' => $user['id']]);
+        $hash = $stmt->fetchColumn();
+        if (!$hash || !Security::verifyPassword($pin, (string)$hash)) {
+            Response::error('PIN salah', 'INVALID_PIN', 403);
         }
-        Response::ok(['verified' => true], 'PIN terverifikasi');
+        Response::ok(['verified' => true], 'PIN valid');
     }
 
+    /** POST /api/v1/auth/account-deletion */
     public static function requestAccountDeletion(PDO $pdo): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $body = Response::jsonBody();
-        $reason = trim((string)($body['reason'] ?? 'Permintaan hapus akun dari aplikasi Android'));
+        $user = AuthMiddleware::requireUser($pdo);
+        $b = Response::jsonBody();
+        $reason = trim((string)($b['reason'] ?? 'Permintaan penghapusan akun dari aplikasi'));
 
-        $pdo->prepare('INSERT INTO account_deletion_requests (member_id, email, reason) VALUES (:mid, :em, :rs)')
-            ->execute([':mid' => $member['id'], ':em' => $member['email'], ':rs' => mb_substr($reason, 0, 500)]);
+        $pdo->prepare('INSERT INTO account_deletion_requests (user_id, email, reason, status) VALUES (:uid, :e, :r, "pending")')
+            ->execute([':uid' => $user['id'], ':e' => $user['email'], ':r' => mb_substr($reason, 0, 500)]);
 
-        Response::ok(['status' => 'pending'], 'Permintaan penghapusan akun berhasil diajukan dan akan diproses sesuai kebijakan privasi.');
+        Response::ok(['requested' => true], 'Permintaan penghapusan akun berhasil dicatat. Tim kami akan memproses maksimal 7 hari kerja.');
     }
 
-    public static function getMembershipAndReferral(PDO $pdo): never
+    /** GET /api/v1/membership */
+    public static function membershipInfo(PDO $pdo): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $levels = $pdo->query('SELECT * FROM membership_levels WHERE enabled = 1 ORDER BY min_spend ASC')->fetchAll();
-        $refCountStmt = $pdo->prepare('SELECT COUNT(*) AS cnt FROM members WHERE referred_by = :mid');
-        $refCountStmt->execute([':mid' => $member['id']]);
-        $refCount = (int)$refCountStmt->fetchColumn();
+        $user = AuthMiddleware::requireUser($pdo);
+        $tiers = $pdo->query('SELECT * FROM memberships WHERE enabled = 1 ORDER BY min_transactions ASC, id ASC')->fetchAll();
+        $trxStats = $pdo->prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount),0) AS spend FROM transactions WHERE user_id = :uid AND status = "success"');
+        $trxStats->execute([':uid' => $user['id']]);
+        $st = $trxStats->fetch();
 
         Response::ok([
-            'current_level_id' => (int)$member['membership_level_id'],
-            'current_level_name' => $member['membership_name'],
-            'points' => (int)$member['points'],
-            'referral_code' => $member['referral_code'],
-            'total_referrals' => $refCount,
-            'levels' => $levels,
-        ], 'Data membership dan referral berhasil dimuat');
+            'current_tier' => [
+                'id' => (int)$user['membership_id'],
+                'name' => $user['membership_name'],
+                'badge_color' => $user['membership_color'],
+                'discount_percent' => (float)$user['discount_percent'],
+                'cashback_percent' => (float)$user['cashback_percent'],
+            ],
+            'stats' => ['success_transactions' => (int)$st['cnt'], 'total_spend' => (int)$st['spend']],
+            'tiers' => $tiers,
+        ]);
     }
 
-    private static function issueSession(PDO $pdo, int $memberId, string $deviceUuid, string $fcmToken): array
+    /** GET /api/v1/referral */
+    public static function referralInfo(PDO $pdo): never
     {
-        $cfg = Database::config()['security'];
+        $user = AuthMiddleware::requireUser($pdo);
+        $stmt = $pdo->prepare(
+            'SELECT r.id, r.bonus_points, r.bonus_balance, r.status, r.created_at, u.full_name AS referred_name
+             FROM referrals r INNER JOIN users u ON u.id = r.referred_user_id
+             WHERE r.referrer_user_id = :uid ORDER BY r.id DESC LIMIT 50'
+        );
+        $stmt->execute([':uid' => $user['id']]);
+        $rows = $stmt->fetchAll();
+
+        Response::ok([
+            'referral_code' => $user['referral_code'],
+            'total_invited' => count($rows),
+            'total_bonus_points' => array_sum(array_map(static fn($r) => (int)$r['bonus_points'], $rows)),
+            'referrals' => $rows,
+        ]);
+    }
+
+    private static function issueSession(PDO $pdo, int $userId, array $body): array
+    {
+        $h = AuthMiddleware::getAppHeaders();
+        $deviceUuid = trim((string)($body['device_uuid'] ?? $h['device_uuid'] ?? ('DEV-' . bin2hex(random_bytes(6)))));
+        $deviceName = trim((string)($body['device_name'] ?? 'Android Device'));
+
         $accessToken = Security::generateToken(36);
         $refreshToken = Security::generateToken(48);
-        $accessTtl = (int)($cfg['access_token_ttl'] ?? 3600);
-        $refreshTtl = (int)($cfg['refresh_token_ttl'] ?? 2592000);
+        $cfg = Database::config()['security'];
+        $accessTtl = (int)($cfg['access_ttl_seconds'] ?? 86400);
+        $refreshTtl = (int)($cfg['refresh_ttl_seconds'] ?? 2592000);
 
         $pdo->prepare(
-            'INSERT INTO member_sessions (member_id, device_uuid, access_token_hash, refresh_token_hash, access_expires_at, refresh_expires_at)
-             VALUES (:mid, :du, :ah, :rh, DATE_ADD(NOW(), INTERVAL :at SECOND), DATE_ADD(NOW(), INTERVAL :rt SECOND))'
+            'INSERT INTO user_sessions (user_id, device_uuid, access_token_hash, refresh_token_hash, access_expires_at, refresh_expires_at)
+             VALUES (:uid, :dev, :ah, :rh, DATE_ADD(NOW(), INTERVAL :attl SECOND), DATE_ADD(NOW(), INTERVAL :rttl SECOND))'
         )->execute([
-            ':mid' => $memberId,
-            ':du' => substr($deviceUuid ?: 'android', 0, 100),
+            ':uid' => $userId,
+            ':dev' => mb_substr($deviceUuid, 0, 100),
             ':ah' => Security::hashToken($accessToken),
             ':rh' => Security::hashToken($refreshToken),
-            ':at' => $accessTtl,
-            ':rt' => $refreshTtl,
+            ':attl' => $accessTtl,
+            ':rttl' => $refreshTtl,
         ]);
 
-        $headers = AuthMiddleware::getAppHeaders();
         $pdo->prepare(
-            'INSERT INTO member_devices (member_id, device_uuid, app_version, fcm_token, last_ip)
-             VALUES (:mid, :du, :av, :fcm, :ip)
-             ON DUPLICATE KEY UPDATE app_version = VALUES(app_version), fcm_token = IF(VALUES(fcm_token) <> "", VALUES(fcm_token), fcm_token), last_ip = VALUES(last_ip)'
+            'INSERT INTO user_devices (user_id, device_uuid, device_name, app_version, last_ip)
+             VALUES (:uid, :dev, :dname, :ver, :ip)
+             ON DUPLICATE KEY UPDATE device_name = VALUES(device_name), app_version = VALUES(app_version), last_ip = VALUES(last_ip)'
         )->execute([
-            ':mid' => $memberId,
-            ':du' => substr($deviceUuid ?: 'android', 0, 100),
-            ':av' => $headers['app_version'],
-            ':fcm' => $fcmToken !== '' ? $fcmToken : null,
+            ':uid' => $userId,
+            ':dev' => mb_substr($deviceUuid, 0, 100),
+            ':dname' => mb_substr($deviceName, 0, 120),
+            ':ver' => $h['app_version'],
             ':ip' => Security::clientIp(),
         ]);
 
+        $user = self::loadFullUser($pdo, $userId);
         return [
-            'token_type' => 'Bearer',
             'access_token' => $accessToken,
             'refresh_token' => $refreshToken,
             'expires_in' => $accessTtl,
+            'user' => AppController::formatUserSummary($user),
         ];
     }
 
-    public static function fetchMemberProfile(PDO $pdo, int $memberId): array
+    private static function loadFullUser(PDO $pdo, int $userId): array
     {
         $stmt = $pdo->prepare(
-            'SELECT m.id, m.full_name, m.email, m.phone, m.photo_url, m.referral_code,
-                    m.balance, m.pending_balance, m.points, m.status, m.biometric_enabled,
-                    (m.app_pin_hash IS NOT NULL) AS has_app_pin,
-                    (m.trx_pin_hash IS NOT NULL) AS has_trx_pin,
-                    m.membership_level_id, ml.name AS membership_name, ml.badge_color AS membership_color,
-                    ml.discount_percent, ml.cashback_percent, m.created_at
-             FROM members m
-             INNER JOIN membership_levels ml ON ml.id = m.membership_level_id
-             WHERE m.id = :id LIMIT 1'
+            'SELECT u.id, u.full_name, u.email, u.phone, u.photo_url, u.referral_code,
+                    u.membership_id, u.biometric_enabled, u.status,
+                    (u.app_pin_hash IS NOT NULL) AS has_app_pin,
+                    (u.trx_pin_hash IS NOT NULL) AS has_trx_pin,
+                    COALESCE(w.balance, 0) AS balance, COALESCE(w.pending_balance, 0) AS pending_balance,
+                    COALESCE(w.points, 0) AS points,
+                    m.name AS membership_name, m.badge_color AS membership_color,
+                    m.discount_percent, m.cashback_percent
+             FROM users u
+             LEFT JOIN wallets w ON w.user_id = u.id
+             INNER JOIN memberships m ON m.id = u.membership_id
+             WHERE u.id = :id LIMIT 1'
         );
-        $stmt->execute([':id' => $memberId]);
-        $row = $stmt->fetch() ?: [];
-        if (!empty($row)) {
-            $row['id'] = (int)$row['id'];
-            $row['balance'] = (int)$row['balance'];
-            $row['pending_balance'] = (int)$row['pending_balance'];
-            $row['points'] = (int)$row['points'];
-            $row['has_app_pin'] = (bool)$row['has_app_pin'];
-            $row['has_trx_pin'] = (bool)$row['has_trx_pin'];
-            $row['biometric_enabled'] = (bool)$row['biometric_enabled'];
-        }
-        return $row;
+        $stmt->execute([':id' => $userId]);
+        return $stmt->fetch();
     }
 }

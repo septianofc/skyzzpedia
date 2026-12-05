@@ -2,555 +2,655 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - Web Admin JSON Controller
- * First-run admin setup (no hardcoded default password), Dashboard, Unified Custom Pages,
- * Navigation, Deeplinks, Products & Bulk Import, Topup ACC (+ auto-process linked trx),
- * Members, H2H OkeConnect & Digiflazz, FCM Push, Legal, APK Updates & DB Backup.
+ * Skyzz Pedia - Admin Commerce, Users, Memberships, Catalog, H2H Providers, Transactions, Wallets & Payment Methods Controller
+ * Enforces RBAC + CSRF token on all state-changing operations. Parameterized SQL only.
  */
 class AdminController
 {
-    public static function bootstrapStatus(PDO $pdo): never
-    {
-        $count = (int)$pdo->query('SELECT COUNT(*) FROM admin_users')->fetchColumn();
-        Response::ok(['needs_setup' => $count === 0], 'Status inisialisasi admin');
-    }
-
-    public static function bootstrapCreate(PDO $pdo): never
-    {
-        $count = (int)$pdo->query('SELECT COUNT(*) FROM admin_users')->fetchColumn();
-        if ($count > 0) {
-            Response::error('Akun Super Admin sudah dibuat sebelumnya.', 'ADMIN_ALREADY_INITIALIZED', 409);
-        }
-        $body = Response::jsonBody();
-        $username = trim((string)($body['username'] ?? 'admin'));
-        $email = filter_var(trim((string)($body['email'] ?? '')), FILTER_VALIDATE_EMAIL);
-        $fullName = trim((string)($body['full_name'] ?? 'Super Admin Skyzz Pedia'));
-        $password = (string)($body['password'] ?? '');
-
-        if ($username === '' || !$email || strlen($password) < 8) {
-            Response::error('Username, email valid, dan password minimal 8 karakter wajib diisi.', 'VALIDATION_ERROR', 422);
-        }
-
-        $token = Security::generateToken(40);
-        $pdo->prepare(
-            'INSERT INTO admin_users (username, email, full_name, password_hash, role, api_token_hash, token_expires_at, last_login_at)
-             VALUES (:u, :e, :fn, :ph, "super_admin", :th, DATE_ADD(NOW(), INTERVAL 12 HOUR), NOW())'
-        )->execute([
-            ':u' => $username,
-            ':e' => $email,
-            ':fn' => $fullName,
-            ':ph' => Security::hashPassword($password),
-            ':th' => Security::hashToken($token),
-        ]);
-
-        $adminId = (int)$pdo->lastInsertId();
-        AuthMiddleware::logAdminAction($pdo, $adminId, 'admin_bootstrap', 'Akun Super Admin pertama dibuat');
-
-        Response::ok([
-            'token' => $token,
-            'admin' => ['id' => $adminId, 'username' => $username, 'email' => $email, 'full_name' => $fullName, 'role' => 'super_admin'],
-        ], 'Super Admin berhasil dibuat dan login', 201);
-    }
-
+    /** POST /api/v1/admin/login */
     public static function login(PDO $pdo): never
     {
-        $body = Response::jsonBody();
-        $identity = trim((string)($body['username'] ?? $body['email'] ?? ''));
-        $password = (string)($body['password'] ?? '');
+        Security::enforceRateLimit($pdo, 'admin_login', 15);
+        $b = Response::jsonBody();
+        $identity = strtolower(trim((string)($b['username'] ?? $b['email'] ?? '')));
+        $password = (string)($b['password'] ?? '');
 
-        $stmt = $pdo->prepare('SELECT * FROM admin_users WHERE (username = :u OR email = :e) AND is_active = 1 LIMIT 1');
+        if ($identity === '' || $password === '') {
+            Response::error('Username/Email dan password admin wajib diisi', 'MISSING_ADMIN_CREDS', 422);
+        }
+
+        $stmt = $pdo->prepare(
+            'SELECT a.*, r.role_key AS role, r.display_name AS role_name
+             FROM admins a INNER JOIN admin_roles r ON r.id = a.role_id
+             WHERE (LOWER(a.username) = :u OR LOWER(a.email) = :e) AND a.is_active = 1 LIMIT 1'
+        );
         $stmt->execute([':u' => $identity, ':e' => $identity]);
         $admin = $stmt->fetch();
 
         if (!$admin || !Security::verifyPassword($password, $admin['password_hash'])) {
-            Response::error('Username/Email atau password admin salah.', 'ADMIN_INVALID_CREDENTIALS', 401);
+            AuthMiddleware::logAdmin($pdo, null, 'admin_login_failed', 'Attempt: ' . $identity);
+            Response::error('Kredensial admin salah', 'INVALID_ADMIN_CREDS', 401);
         }
 
-        $token = Security::generateToken(40);
-        $pdo->prepare('UPDATE admin_users SET api_token_hash = :th, token_expires_at = DATE_ADD(NOW(), INTERVAL 12 HOUR), last_login_at = NOW() WHERE id = :id')
-            ->execute([':th' => Security::hashToken($token), ':id' => $admin['id']]);
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'admin_login', 'Login Web Admin');
+        $apiToken = Security::generateToken(40);
+        $csrfToken = Security::generateToken(32);
+        $ttl = (int)(Database::config()['security']['admin_ttl_seconds'] ?? 43200);
 
+        $pdo->prepare(
+            'UPDATE admins SET api_token_hash = :th, csrf_token = :csrf, token_expires_at = DATE_ADD(NOW(), INTERVAL :ttl SECOND), last_login_at = NOW() WHERE id = :id'
+        )->execute([
+            ':th' => Security::hashToken($apiToken),
+            ':csrf' => $csrfToken,
+            ':ttl' => $ttl,
+            ':id' => $admin['id'],
+        ]);
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'admin_login', 'Login dashboard admin berhasil');
         Response::ok([
-            'token' => $token,
+            'token' => $apiToken,
+            'csrf_token' => $csrfToken,
+            'expires_in' => $ttl,
             'admin' => [
                 'id' => (int)$admin['id'],
                 'username' => $admin['username'],
                 'email' => $admin['email'],
                 'full_name' => $admin['full_name'],
                 'role' => $admin['role'],
+                'role_name' => $admin['role_name'],
             ],
         ], 'Login admin berhasil');
     }
 
-    public static function dashboard(PDO $pdo): never
+    /** POST /api/v1/admin/logout */
+    public static function logout(PDO $pdo): never
     {
-        AuthMiddleware::requireAdmin($pdo);
-        $stats = [
-            'total_members' => (int)$pdo->query('SELECT COUNT(*) FROM members')->fetchColumn(),
-            'total_member_balance' => (int)$pdo->query('SELECT COALESCE(SUM(balance),0) FROM members')->fetchColumn(),
-            'today_transactions' => (int)$pdo->query('SELECT COUNT(*) FROM transactions WHERE DATE(created_at)=CURDATE()')->fetchColumn(),
-            'today_revenue' => (int)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM transactions WHERE DATE(created_at)=CURDATE() AND status='success'")->fetchColumn(),
-            'pending_topups' => (int)$pdo->query("SELECT COUNT(*) FROM topups WHERE status IN ('pending','waiting_confirmation')")->fetchColumn(),
-            'pending_trx' => (int)$pdo->query("SELECT COUNT(*) FROM transactions WHERE status IN ('pending','pending_review','waiting_confirmation')")->fetchColumn(),
-            'total_products' => (int)$pdo->query('SELECT COUNT(*) FROM products')->fetchColumn(),
-            'total_custom_pages' => (int)$pdo->query('SELECT COUNT(*) FROM app_pages')->fetchColumn(),
-            'providers' => $pdo->query('SELECT provider_code, display_name, connection_status, last_balance, last_checked_at, sandbox_mode, enabled FROM provider_configs')->fetchAll(),
-            'recent_transactions' => $pdo->query('SELECT id, ref_id, product_name, destination, total_amount, payment_method_code, status, created_at FROM transactions ORDER BY id DESC LIMIT 10')->fetchAll(),
+        $admin = AuthMiddleware::requireAdmin($pdo, [], true);
+        $pdo->prepare('UPDATE admins SET api_token_hash = NULL, csrf_token = NULL, token_expires_at = NULL WHERE id = :id')
+            ->execute([':id' => $admin['id']]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'admin_logout', 'Keluar dashboard admin');
+        Response::ok(['logged_out' => true], 'Logout admin berhasil');
+    }
+
+    /** GET /api/v1/admin/bootstrap */
+    public static function bootstrap(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo);
+        $app = AuthMiddleware::getAppConfig($pdo);
+
+        $stats = $pdo->query(
+            'SELECT
+                (SELECT COUNT(*) FROM users WHERE status = "active") AS active_users,
+                (SELECT COUNT(*) FROM transactions) AS total_transactions,
+                (SELECT COUNT(*) FROM transactions WHERE status = "success") AS success_transactions,
+                (SELECT COUNT(*) FROM transactions WHERE status IN ("pending","processing","pending_review","waiting_confirmation")) AS pending_transactions,
+                (SELECT COALESCE(SUM(total_amount),0) FROM transactions WHERE status = "success") AS total_revenue,
+                (SELECT COALESCE(SUM(selling_price - capital_price - discount_amount),0) FROM transactions WHERE status = "success") AS total_profit,
+                (SELECT COALESCE(SUM(balance),0) FROM wallets) AS total_member_balance,
+                (SELECT COUNT(*) FROM topups WHERE status IN ("pending","waiting_confirmation")) AS pending_topups,
+                (SELECT COUNT(*) FROM products WHERE status = "active") AS active_products,
+                (SELECT COUNT(*) FROM account_deletion_requests WHERE status = "pending") AS pending_deletions'
+        )->fetch();
+
+        $dailyChart = $pdo->query(
+            'SELECT DATE(created_at) AS day, COUNT(*) AS trx_count,
+                    COALESCE(SUM(CASE WHEN status = "success" THEN total_amount ELSE 0 END),0) AS revenue
+             FROM transactions
+             WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 7 DAY)
+             GROUP BY DATE(created_at) ORDER BY day ASC'
+        )->fetchAll();
+
+        $users = $pdo->query(
+            'SELECT u.id, u.full_name, u.email, u.phone, u.photo_url, u.referral_code, u.membership_id, u.status, u.created_at,
+                    m.name AS membership_name, COALESCE(w.balance,0) AS balance, COALESCE(w.points,0) AS points
+             FROM users u
+             INNER JOIN memberships m ON m.id = u.membership_id
+             LEFT JOIN wallets w ON w.user_id = u.id
+             ORDER BY u.id DESC LIMIT 150'
+        )->fetchAll();
+
+        $products = $pdo->query(
+            'SELECT p.*, c.name AS category_name FROM products p INNER JOIN categories c ON c.id = p.category_id ORDER BY p.id DESC LIMIT 300'
+        )->fetchAll();
+
+        $providerProducts = $pdo->query(
+            'SELECT pp.id, pp.provider_id, pr.provider_code, pr.display_name AS provider_name,
+                    pp.provider_sku, pp.product_name, pp.category_label, pp.brand_label, pp.capital_price, pp.seller_status, pp.synced_at
+             FROM provider_products pp INNER JOIN providers pr ON pr.id = pp.provider_id
+             ORDER BY pp.synced_at DESC LIMIT 300'
+        )->fetchAll();
+
+        $transactions = $pdo->query(
+            'SELECT t.*, u.full_name AS user_name, u.email AS user_email
+             FROM transactions t LEFT JOIN users u ON u.id = t.user_id
+             ORDER BY t.id DESC LIMIT 150'
+        )->fetchAll();
+
+        $topups = $pdo->query(
+            'SELECT tp.*, u.full_name AS user_name, u.email AS user_email
+             FROM topups tp INNER JOIN users u ON u.id = tp.user_id
+             ORDER BY tp.id DESC LIMIT 120'
+        )->fetchAll();
+
+        $walletLedgers = $pdo->query(
+            'SELECT wl.*, u.full_name AS user_name FROM wallet_ledgers wl INNER JOIN users u ON u.id = wl.user_id ORDER BY wl.id DESC LIMIT 100'
+        )->fetchAll();
+
+        $pointsRows = $pdo->query(
+            'SELECT p.*, u.full_name AS user_name FROM points p INNER JOIN users u ON u.id = p.user_id ORDER BY p.id DESC LIMIT 100'
+        )->fetchAll();
+
+        $referrals = $pdo->query(
+            'SELECT r.*, u1.full_name AS referrer_name, u2.full_name AS referred_name
+             FROM referrals r
+             INNER JOIN users u1 ON u1.id = r.referrer_user_id
+             INNER JOIN users u2 ON u2.id = r.referred_user_id
+             ORDER BY r.id DESC LIMIT 100'
+        )->fetchAll();
+
+        $adminsList = $pdo->query(
+            'SELECT a.id, a.role_id, a.username, a.email, a.full_name, a.is_active, a.last_login_at, r.role_key, r.display_name AS role_name
+             FROM admins a INNER JOIN admin_roles r ON r.id = a.role_id ORDER BY a.id ASC'
+        )->fetchAll();
+
+        Response::ok([
+            'admin' => $admin,
+            'csrf_token' => $admin['csrf_token'],
+            'stats' => $stats,
+            'daily_chart' => $dailyChart,
+            'app_config' => $app,
+            'app_versions' => $pdo->query('SELECT * FROM app_versions ORDER BY version_code DESC LIMIT 20')->fetchAll(),
+            'users' => $users,
+            'memberships' => $pdo->query('SELECT * FROM memberships ORDER BY id ASC')->fetchAll(),
+            'categories' => $pdo->query('SELECT * FROM categories ORDER BY sort_order ASC, id ASC')->fetchAll(),
+            'products' => $products,
+            'provider_products' => $providerProducts,
+            'providers' => $pdo->query('SELECT id, provider_code, display_name, base_url, auth_mode, member_id, username, sandbox_mode, last_balance, connection_status, last_checked_at, enabled FROM providers ORDER BY id ASC')->fetchAll(),
+            'transactions' => $transactions,
+            'topups' => $topups,
+            'wallet_ledgers' => $walletLedgers,
+            'payment_methods' => $pdo->query('SELECT * FROM payment_methods ORDER BY sort_order ASC, id ASC')->fetchAll(),
+            'points_logs' => $pointsRows,
+            'referrals' => $referrals,
+            'custom_pages' => $pdo->query('SELECT * FROM custom_pages ORDER BY id ASC')->fetchAll(),
+            'custom_navigation' => $pdo->query('SELECT * FROM custom_navigation ORDER BY sort_order ASC, id ASC')->fetchAll(),
+            'announcements' => $pdo->query('SELECT * FROM announcements ORDER BY id DESC LIMIT 50')->fetchAll(),
+            'notifications' => $pdo->query('SELECT * FROM notifications ORDER BY id DESC LIMIT 60')->fetchAll(),
+            'notification_logs' => $pdo->query('SELECT * FROM notification_logs ORDER BY id DESC LIMIT 60')->fetchAll(),
+            'account_deletions' => $pdo->query('SELECT * FROM account_deletion_requests ORDER BY id DESC LIMIT 60')->fetchAll(),
+            'admins' => $adminsList,
+            'admin_roles' => $pdo->query('SELECT * FROM admin_roles ORDER BY id ASC')->fetchAll(),
+            'admin_logs' => $pdo->query('SELECT l.*, a.username FROM admin_logs l LEFT JOIN admins a ON a.id = l.admin_id ORDER BY l.id DESC LIMIT 100')->fetchAll(),
+            'api_logs' => $pdo->query('SELECT * FROM api_logs ORDER BY id DESC LIMIT 100')->fetchAll(),
+            'error_logs' => $pdo->query('SELECT * FROM error_logs ORDER BY id DESC LIMIT 100')->fetchAll(),
+            'cron_logs' => $pdo->query('SELECT * FROM cron_job_logs ORDER BY id DESC LIMIT 30')->fetchAll(),
             'shortcodes' => ShortcodeEngine::availableCatalog(),
+        ]);
+    }
+
+    /** POST /api/v1/admin/users/save */
+    public static function saveUser(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin', 'cs'], true);
+        $b = Response::jsonBody();
+        $id = (int)($b['id'] ?? 0);
+        $fullName = trim((string)($b['full_name'] ?? ''));
+        $email = strtolower(trim((string)($b['email'] ?? '')));
+        $phone = preg_replace('/[^0-9]/', '', (string)($b['phone'] ?? ''));
+        $membershipId = max(1, (int)($b['membership_id'] ?? 1));
+        $status = in_array($b['status'] ?? 'active', ['active', 'pending_moderation', 'suspended', 'deleted'], true) ? $b['status'] : 'active';
+
+        if ($id > 0) {
+            $pdo->prepare('UPDATE users SET full_name = :n, phone = :p, membership_id = :mid, status = :st WHERE id = :id')
+                ->execute([':n' => $fullName, ':p' => $phone ?: null, ':mid' => $membershipId, ':st' => $status, ':id' => $id]);
+            if (!empty($b['password'])) {
+                $pdo->prepare('UPDATE users SET password_hash = :pw WHERE id = :id')
+                    ->execute([':pw' => Security::hashPassword((string)$b['password']), ':id' => $id]);
+            }
+            AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'user_update', "Update user #{$id} ({$status})");
+            Response::ok(['id' => $id], 'Data pengguna diperbarui');
+        }
+
+        if ($fullName === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen((string)($b['password'] ?? '')) < 6) {
+            Response::error('Nama, email valid, dan password minimal 6 karakter wajib diisi', 'INVALID_USER_INPUT', 422);
+        }
+        $pdo->prepare(
+            'INSERT INTO users (full_name, email, phone, password_hash, referral_code, membership_id, status)
+             VALUES (:n, :e, :p, :pw, :rc, :mid, :st)'
+        )->execute([
+            ':n' => $fullName, ':e' => $email, ':p' => $phone ?: null,
+            ':pw' => Security::hashPassword((string)$b['password']),
+            ':rc' => Security::generateReferralCode($fullName),
+            ':mid' => $membershipId, ':st' => $status,
+        ]);
+        $newId = (int)$pdo->lastInsertId();
+        WalletService::ensureWallet($pdo, $newId);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'user_create', "Tambah user #{$newId} ({$email})");
+        Response::ok(['id' => $newId], 'Pengguna baru berhasil ditambahkan', 201);
+    }
+
+    /** POST /api/v1/admin/wallets/adjust */
+    public static function adjustWallet(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'admin'], true);
+        $b = Response::jsonBody();
+        $userId = (int)($b['user_id'] ?? 0);
+        $direction = ($b['direction'] ?? 'credit') === 'debit' ? -1 : 1;
+        $amount = abs((int)($b['amount'] ?? 0));
+        $note = trim((string)($b['note'] ?? 'Penyesuaian saldo oleh admin'));
+
+        if ($userId <= 0 || $amount <= 0) {
+            Response::error('User ID dan nominal wajib lebih dari 0', 'INVALID_WALLET_INPUT', 422);
+        }
+        try {
+            $res = WalletService::mutate(
+                $pdo,
+                $userId,
+                $direction * $amount,
+                $direction > 0 ? 'admin_credit' : 'admin_debit',
+                'ADM-' . Security::generateRefId('WAL'),
+                $note,
+                null,
+                'admin:' . $admin['username']
+            );
+            AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'wallet_adjust', "User #{$userId} " . ($direction > 0 ? '+' : '-') . $amount . " ({$note})");
+            Response::ok($res, 'Saldo pengguna berhasil diperbarui');
+        } catch (RuntimeException $e) {
+            Response::error($e->getMessage() === 'SALDO_TIDAK_CUKUP' ? 'Saldo pengguna tidak cukup untuk didebit' : $e->getMessage(), 'WALLET_ADJUST_FAILED', 400);
+        }
+    }
+
+    /** POST /api/v1/admin/memberships/save */
+    public static function saveMembership(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $b = Response::jsonBody();
+        $id = (int)($b['id'] ?? 0);
+        $params = [
+            ':n' => trim((string)($b['name'] ?? '')),
+            ':bc' => trim((string)($b['badge_color'] ?? '#1B8EF2')),
+            ':mt' => max(0, (int)($b['min_transactions'] ?? 0)),
+            ':ms' => max(0, (int)($b['min_spend'] ?? 0)),
+            ':up' => max(0, (int)($b['upgrade_price'] ?? 0)),
+            ':dp' => (float)($b['discount_percent'] ?? 0),
+            ':cp' => (float)($b['cashback_percent'] ?? 0),
+            ':cm' => (float)($b['commission_percent'] ?? 0),
+            ':pm' => max(1.0, (float)($b['points_multiplier'] ?? 1.0)),
+            ':en' => isset($b['enabled']) ? (int)(bool)$b['enabled'] : 1,
         ];
-        Response::ok($stats, 'Dashboard statistik berhasil dimuat');
-    }
-
-    public static function saveAppSettings(PDO $pdo): never
-    {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin']);
-        $body = Response::jsonBody();
-        $app = AuthMiddleware::getApplication($pdo);
-        $newCacheId = 'skyzz-' . date('ymdHis');
-
-        $mergedSettings = array_merge($app['settings'], is_array($body['settings'] ?? null) ? $body['settings'] : []);
-
-        $pdo->prepare(
-            'UPDATE applications SET
-                app_name = :an, store_name = :sn, app_version = :av, version_code = :vc,
-                cache_id = :cid, theme_primary = :tp, theme_dark = :td, theme_light = :tl, theme_accent = :ta,
-                website_url = :wu, privacy_policy_url = :pp, terms_url = :tu, account_deletion_url = :ad,
-                admin_whatsapp = :wa, admin_email = :em, maintenance_mode = :mm, maintenance_message = :msg,
-                settings_json = :sj
-             WHERE id = :id'
-        )->execute([
-            ':an' => trim((string)($body['app_name'] ?? $app['app_name'])),
-            ':sn' => trim((string)($body['store_name'] ?? $app['store_name'])),
-            ':av' => trim((string)($body['app_version'] ?? $app['app_version'])),
-            ':vc' => (int)($body['version_code'] ?? $app['version_code']),
-            ':cid' => $newCacheId,
-            ':tp' => trim((string)($body['theme_primary'] ?? $app['theme_primary'])),
-            ':td' => trim((string)($body['theme_dark'] ?? $app['theme_dark'])),
-            ':tl' => trim((string)($body['theme_light'] ?? $app['theme_light'])),
-            ':ta' => trim((string)($body['theme_accent'] ?? $app['theme_accent'])),
-            ':wu' => trim((string)($body['website_url'] ?? $app['website_url'])),
-            ':pp' => trim((string)($body['privacy_policy_url'] ?? $app['privacy_policy_url'])),
-            ':tu' => trim((string)($body['terms_url'] ?? $app['terms_url'])),
-            ':ad' => trim((string)($body['account_deletion_url'] ?? $app['account_deletion_url'])),
-            ':wa' => trim((string)($body['admin_whatsapp'] ?? $app['admin_whatsapp'])),
-            ':em' => trim((string)($body['admin_email'] ?? $app['admin_email'])),
-            ':mm' => !empty($body['maintenance_mode']) ? 1 : 0,
-            ':msg' => trim((string)($body['maintenance_message'] ?? '')),
-            ':sj' => json_encode($mergedSettings, JSON_UNESCAPED_UNICODE),
-            ':id' => $app['id'],
-        ]);
-
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'update_app_settings', 'Cache-ID baru: ' . $newCacheId);
-        Response::ok(['cache_id' => $newCacheId], 'Pengaturan aplikasi & Cache-ID berhasil diperbarui');
-    }
-
-    // Unified Custom Pages (Single Code Field for HTML + CSS + JS)
-    public static function listPages(PDO $pdo): never
-    {
-        AuthMiddleware::requireAdmin($pdo);
-        $pages = $pdo->query('SELECT * FROM app_pages ORDER BY id DESC')->fetchAll();
-        Response::ok($pages, 'Daftar halaman kustom');
-    }
-
-    public static function savePage(PDO $pdo): never
-    {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin']);
-        $body = Response::jsonBody();
-        $pageId = preg_replace('/[^a-zA-Z0-9_\-]/', '', trim((string)($body['page_id'] ?? '')));
-        $name = trim((string)($body['name'] ?? ''));
-        $unifiedCode = (string)($body['unified_code'] ?? $body['code'] ?? '');
-        $pageType = trim((string)($body['page_type'] ?? 'unified_code'));
-        $requiresLogin = !empty($body['requires_login']) ? 1 : 0;
-        $cacheEnabled = isset($body['cache_enabled']) ? (!empty($body['cache_enabled']) ? 1 : 0) : 1;
-        $enabled = isset($body['enabled']) ? (!empty($body['enabled']) ? 1 : 0) : 1;
-        $apiPerms = json_encode($body['api_permissions'] ?? ['categories.read', 'products.read']);
-
-        if ($pageId === '' || $name === '') {
-            Response::error('Page ID dan Nama Halaman wajib diisi.', 'VALIDATION_ERROR', 422);
+        if ($params[':n'] === '') {
+            Response::error('Nama membership wajib diisi', 'MISSING_NAME', 422);
         }
-
-        $existsStmt = $pdo->prepare('SELECT * FROM app_pages WHERE page_id = :pid LIMIT 1');
-        $existsStmt->execute([':pid' => $pageId]);
-        $existing = $existsStmt->fetch();
-
-        if ($existing) {
-            $newVer = (int)$existing['version'] + 1;
-            $newCacheId = "page-{$pageId}-v{$newVer}-" . substr(md5($unifiedCode), 0, 6);
-            $pdo->prepare('INSERT INTO app_page_versions (page_id, version, unified_code, changed_by) VALUES (:pid, :v, :c, :aid)')
-                ->execute([':pid' => $pageId, ':v' => $existing['version'], ':c' => $existing['unified_code'], ':aid' => $admin['id']]);
-
-            $pdo->prepare(
-                'UPDATE app_pages SET name = :n, page_type = :pt, unified_code = :uc, version = :v, cache_id = :cid,
-                        requires_login = :rl, cache_enabled = :ce, api_permissions_json = :ap, enabled = :en
-                 WHERE page_id = :pid'
-            )->execute([
-                ':n' => $name, ':pt' => $pageType, ':uc' => $unifiedCode, ':v' => $newVer, ':cid' => $newCacheId,
-                ':rl' => $requiresLogin, ':ce' => $cacheEnabled, ':ap' => $apiPerms, ':en' => $enabled, ':pid' => $pageId,
-            ]);
+        if ($id > 0) {
+            $params[':id'] = $id;
+            $pdo->prepare('UPDATE memberships SET name=:n, badge_color=:bc, min_transactions=:mt, min_spend=:ms, upgrade_price=:up, discount_percent=:dp, cashback_percent=:cp, commission_percent=:cm, points_multiplier=:pm, enabled=:en WHERE id=:id')->execute($params);
         } else {
-            $newVer = 1;
-            $newCacheId = "page-{$pageId}-v1-" . substr(md5($unifiedCode), 0, 6);
-            $pdo->prepare(
-                'INSERT INTO app_pages (page_id, name, page_type, unified_code, version, cache_id, requires_login, cache_enabled, api_permissions_json, enabled)
-                 VALUES (:pid, :n, :pt, :uc, 1, :cid, :rl, :ce, :ap, :en)'
-            )->execute([
-                ':pid' => $pageId, ':n' => $name, ':pt' => $pageType, ':uc' => $unifiedCode, ':cid' => $newCacheId,
-                ':rl' => $requiresLogin, ':ce' => $cacheEnabled, ':ap' => $apiPerms, ':en' => $enabled,
-            ]);
+            $pdo->prepare('INSERT INTO memberships (name,badge_color,min_transactions,min_spend,upgrade_price,discount_percent,cashback_percent,commission_percent,points_multiplier,enabled) VALUES (:n,:bc,:mt,:ms,:up,:dp,:cp,:cm,:pm,:en)')->execute($params);
+            $id = (int)$pdo->lastInsertId();
         }
-
-        // Bump global app cache_id so APK knows custom pages changed
-        $pdo->prepare('UPDATE applications SET cache_id = :cid')->execute([':cid' => 'skyzz-' . date('ymdHis')]);
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'save_custom_page', "Page: {$pageId} v{$newVer}");
-
-        Response::ok(['page_id' => $pageId, 'version' => $newVer, 'cache_id' => $newCacheId], 'Halaman kustom tersimpan dalam satu blok kode');
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'membership_save', "Simpan membership {$params[':n']}");
+        Response::ok(['id' => $id], 'Tier membership tersimpan');
     }
 
-    public static function listNavigation(PDO $pdo): never
+    /** POST /api/v1/admin/categories/save */
+    public static function saveCategory(PDO $pdo): never
     {
-        AuthMiddleware::requireAdmin($pdo);
-        Response::ok($pdo->query('SELECT * FROM app_navigation ORDER BY sort_order ASC, id ASC')->fetchAll(), 'Daftar navigasi');
-    }
-
-    public static function saveNavigation(PDO $pdo): never
-    {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin']);
+        $admin = AuthMiddleware::requireAdmin($pdo, ['operator', 'admin'], true);
         $b = Response::jsonBody();
-        $navKey = preg_replace('/[^a-zA-Z0-9_\-]/', '', trim((string)($b['nav_key'] ?? 'nav_' . time())));
-        $pdo->prepare(
-            'INSERT INTO app_navigation (nav_key, label, icon_name, icon_url, position, shape, nav_type, target, sort_order, requires_login, enabled)
-             VALUES (:k, :l, :in, :iu, :pos, :sh, :nt, :tg, :so, :rl, :en)
-             ON DUPLICATE KEY UPDATE label=VALUES(label), icon_name=VALUES(icon_name), icon_url=VALUES(icon_url),
-             position=VALUES(position), shape=VALUES(shape), nav_type=VALUES(nav_type), target=VALUES(target),
-             sort_order=VALUES(sort_order), requires_login=VALUES(requires_login), enabled=VALUES(enabled)'
-        )->execute([
-            ':k' => $navKey,
-            ':l' => trim((string)($b['label'] ?? 'Menu')),
-            ':in' => trim((string)($b['icon_name'] ?? 'apps')),
+        $id = (int)($b['id'] ?? 0);
+        $name = trim((string)($b['name'] ?? ''));
+        $slug = strtolower(preg_replace('/[^a-z0-9-]+/', '-', trim((string)($b['slug'] ?? $name))));
+        if ($name === '' || $slug === '') {
+            Response::error('Nama & slug kategori wajib diisi', 'INVALID_CATEGORY', 422);
+        }
+        $params = [
+            ':n' => $name, ':s' => $slug,
+            ':in' => trim((string)($b['icon_name'] ?? 'fa-mobile-screen')),
             ':iu' => trim((string)($b['icon_url'] ?? '')) ?: null,
-            ':pos' => ($b['position'] ?? 'normal') === 'center' ? 'center' : 'normal',
-            ':sh' => ($b['shape'] ?? 'default') === 'circle_elevated' ? 'circle_elevated' : 'default',
-            ':nt' => trim((string)($b['nav_type'] ?? 'native')),
-            ':tg' => trim((string)($b['target'] ?? 'home')),
-            ':so' => (int)($b['sort_order'] ?? 1),
-            ':rl' => !empty($b['requires_login']) ? 1 : 0,
-            ':en' => isset($b['enabled']) ? (!empty($b['enabled']) ? 1 : 0) : 1,
-        ]);
-        $pdo->prepare('UPDATE applications SET cache_id = :cid')->execute([':cid' => 'skyzz-' . date('ymdHis')]);
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'save_navigation', $navKey);
-        Response::ok(['nav_key' => $navKey], 'Menu navigasi berhasil disimpan');
-    }
-
-    public static function saveDeeplink(PDO $pdo): never
-    {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin']);
-        $b = Response::jsonBody();
-        $pattern = trim((string)($b['path_pattern'] ?? ''));
-        if ($pattern === '') {
-            Response::error('Path pattern deeplink wajib diisi.', 'VALIDATION_ERROR', 422);
+            ':it' => trim((string)($b['input_type'] ?? 'phone')),
+            ':il' => trim((string)($b['input_label'] ?? 'Nomor Tujuan')),
+            ':so' => (int)($b['sort_order'] ?? 0),
+            ':en' => isset($b['enabled']) ? (int)(bool)$b['enabled'] : 1,
+        ];
+        if ($id > 0) {
+            $params[':id'] = $id;
+            $pdo->prepare('UPDATE categories SET name=:n, slug=:s, icon_name=:in, icon_url=:iu, input_type=:it, input_label=:il, sort_order=:so, enabled=:en WHERE id=:id')->execute($params);
+        } else {
+            $pdo->prepare('INSERT INTO categories (name,slug,icon_name,icon_url,input_type,input_label,sort_order,enabled) VALUES (:n,:s,:in,:iu,:it,:il,:so,:en)')->execute($params);
+            $id = (int)$pdo->lastInsertId();
         }
-        $pdo->prepare(
-            'INSERT INTO app_deeplinks (name, path_pattern, scheme_url, web_url, target_type, target_value, requires_login, enabled)
-             VALUES (:n, :pp, :su, :wu, :tt, :tv, :rl, :en)
-             ON DUPLICATE KEY UPDATE name=VALUES(name), scheme_url=VALUES(scheme_url), web_url=VALUES(web_url),
-             target_type=VALUES(target_type), target_value=VALUES(target_value), requires_login=VALUES(requires_login), enabled=VALUES(enabled)'
-        )->execute([
-            ':n' => trim((string)($b['name'] ?? $pattern)),
-            ':pp' => $pattern,
-            ':su' => trim((string)($b['scheme_url'] ?? ('skyzzpedia://' . $pattern))),
-            ':wu' => trim((string)($b['web_url'] ?? ('https://app.septianfr.web.id/open/' . $pattern))),
-            ':tt' => trim((string)($b['target_type'] ?? 'custom_page')),
-            ':tv' => trim((string)($b['target_value'] ?? $pattern)),
-            ':rl' => !empty($b['requires_login']) ? 1 : 0,
-            ':en' => isset($b['enabled']) ? (!empty($b['enabled']) ? 1 : 0) : 1,
-        ]);
-        $pdo->prepare('UPDATE applications SET cache_id = :cid')->execute([':cid' => 'skyzz-' . date('ymdHis')]);
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'save_deeplink', $pattern);
-        Response::ok(['path_pattern' => $pattern], 'Deeplink berhasil disimpan');
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'category_save', "Simpan kategori {$name}");
+        Response::ok(['id' => $id], 'Kategori produk tersimpan');
     }
 
-    public static function listProductsAdmin(PDO $pdo): never
+    /** DELETE /api/v1/admin/categories/{id} */
+    public static function deleteCategory(PDO $pdo, int $id): never
     {
-        AuthMiddleware::requireAdmin($pdo);
-        $prods = $pdo->query('SELECT p.*, c.name AS category_name FROM products p INNER JOIN categories c ON c.id = p.category_id ORDER BY p.id DESC LIMIT 300')->fetchAll();
-        $cats = $pdo->query('SELECT * FROM categories ORDER BY sort_order ASC')->fetchAll();
-        Response::ok(['products' => $prods, 'categories' => $cats], 'Data produk dan kategori');
+        $admin = AuthMiddleware::requireAdmin($pdo, ['operator', 'admin'], true);
+        $pdo->prepare('DELETE FROM categories WHERE id = :id')->execute([':id' => $id]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'category_delete', "Hapus kategori #{$id}");
+        Response::ok(['deleted' => true], 'Kategori dihapus');
     }
 
+    /** POST /api/v1/admin/products/save */
     public static function saveProduct(PDO $pdo): never
     {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin', 'operator']);
+        $admin = AuthMiddleware::requireAdmin($pdo, ['operator', 'admin'], true);
         $b = Response::jsonBody();
+        $id = (int)($b['id'] ?? 0);
         $code = strtoupper(trim((string)($b['code'] ?? '')));
-        if ($code === '' || empty($b['name'])) {
-            Response::error('Kode dan nama produk wajib diisi.', 'VALIDATION_ERROR', 422);
+        $name = trim((string)($b['name'] ?? ''));
+        if ($code === '' || $name === '') {
+            Response::error('Kode dan nama produk wajib diisi', 'INVALID_PRODUCT', 422);
         }
-        $pdo->prepare(
-            'INSERT INTO products (category_id, code, name, description, provider, provider_product_code, capital_price, selling_price, commission, stock, is_popular, status)
-             VALUES (:cid, :code, :name, :desc, :prov, :pcode, :cap, :sell, :comm, :stk, :pop, :st)
-             ON DUPLICATE KEY UPDATE category_id=VALUES(category_id), name=VALUES(name), description=VALUES(description),
-             provider=VALUES(provider), provider_product_code=VALUES(provider_product_code), capital_price=VALUES(capital_price),
-             selling_price=VALUES(selling_price), commission=VALUES(commission), stock=VALUES(stock), is_popular=VALUES(is_popular), status=VALUES(status)'
-        )->execute([
-            ':cid' => (int)($b['category_id'] ?? 1),
-            ':code' => $code,
-            ':name' => trim((string)$b['name']),
-            ':desc' => trim((string)($b['description'] ?? '')),
-            ':prov' => trim((string)($b['provider'] ?? 'okeconnect')),
-            ':pcode' => trim((string)($b['provider_product_code'] ?? $code)),
-            ':cap' => (int)($b['capital_price'] ?? 0),
-            ':sell' => (int)($b['selling_price'] ?? 0),
-            ':comm' => (int)($b['commission'] ?? 0),
-            ':stk' => (int)($b['stock'] ?? 9999),
+        $provCode = trim((string)($b['provider_code'] ?? 'okeconnect'));
+        $provIdStmt = $pdo->prepare('SELECT id FROM providers WHERE provider_code = :pc LIMIT 1');
+        $provIdStmt->execute([':pc' => $provCode]);
+        $provId = $provIdStmt->fetchColumn() ?: null;
+
+        $params = [
+            ':cid' => max(1, (int)($b['category_id'] ?? 1)),
+            ':pid' => $provId,
+            ':c' => $code,
+            ':n' => $name,
+            ':d' => trim((string)($b['description'] ?? '')),
+            ':img' => trim((string)($b['image_url'] ?? '')) ?: null,
+            ':pc' => $provCode,
+            ':sku' => trim((string)($b['provider_sku'] ?? $code)),
+            ':cap' => max(0, (int)($b['capital_price'] ?? 0)),
+            ':sell' => max(1, (int)($b['selling_price'] ?? 0)),
+            ':com' => max(0, (int)($b['commission'] ?? 0)),
+            ':stk' => max(0, (int)($b['stock'] ?? 9999)),
             ':pop' => !empty($b['is_popular']) ? 1 : 0,
             ':st' => in_array($b['status'] ?? 'active', ['active', 'inactive', 'empty'], true) ? $b['status'] : 'active',
-        ]);
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'save_product', $code);
-        Response::ok(['code' => $code], 'Produk berhasil disimpan');
+        ];
+        if ($id > 0) {
+            $params[':id'] = $id;
+            $pdo->prepare('UPDATE products SET category_id=:cid, provider_id=:pid, code=:c, name=:n, description=:d, image_url=:img, provider_code=:pc, provider_sku=:sku, capital_price=:cap, selling_price=:sell, commission=:com, stock=:stk, is_popular=:pop, status=:st WHERE id=:id')->execute($params);
+        } else {
+            $pdo->prepare('INSERT INTO products (category_id,provider_id,code,name,description,image_url,provider_code,provider_sku,capital_price,selling_price,commission,stock,is_popular,status) VALUES (:cid,:pid,:c,:n,:d,:img,:pc,:sku,:cap,:sell,:com,:stk,:pop,:st)')->execute($params);
+            $id = (int)$pdo->lastInsertId();
+        }
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'product_save', "Simpan produk {$code}");
+        Response::ok(['id' => $id], 'Produk berhasil disimpan');
     }
 
-    public static function bulkImportProducts(PDO $pdo): never
+    /** DELETE /api/v1/admin/products/{id} */
+    public static function deleteProduct(PDO $pdo, int $id): never
     {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin']);
+        $admin = AuthMiddleware::requireAdmin($pdo, ['operator', 'admin'], true);
+        $pdo->prepare('DELETE FROM products WHERE id = :id')->execute([':id' => $id]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'product_delete', "Hapus produk #{$id}");
+        Response::ok(['deleted' => true], 'Produk dihapus');
+    }
+
+    /** POST /api/v1/admin/products/bulk-add — Bulk import selected provider_products into products with markup */
+    public static function bulkAddProviderProducts(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['operator', 'admin'], true);
         $b = Response::jsonBody();
-        $items = $b['items'] ?? [];
-        if (!is_array($items) || empty($items)) {
-            Response::error('Daftar produk bulk import kosong.', 'VALIDATION_ERROR', 422);
+        $ids = array_values(array_filter(array_map('intval', is_array($b['provider_product_ids'] ?? null) ? $b['provider_product_ids'] : [])));
+        $categoryId = max(1, (int)($b['category_id'] ?? 1));
+        $markupType = ($b['markup_type'] ?? 'fixed') === 'percent' ? 'percent' : 'fixed';
+        $markupValue = max(0, (float)($b['markup_value'] ?? 500));
+
+        if (empty($ids)) {
+            Response::error('Pilih minimal satu produk provider untuk ditambahkan massal', 'EMPTY_SELECTION', 422);
         }
 
-        $imported = 0;
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $stmt = $pdo->prepare(
-            'INSERT INTO products (category_id, code, name, description, provider, provider_product_code, capital_price, selling_price, commission, status)
-             VALUES (:cid, :code, :name, :desc, :prov, :pcode, :cap, :sell, :comm, "active")
-             ON DUPLICATE KEY UPDATE name=VALUES(name), provider=VALUES(provider), provider_product_code=VALUES(provider_product_code),
-             capital_price=VALUES(capital_price), selling_price=VALUES(selling_price), commission=VALUES(commission)'
+            "SELECT pp.*, pr.provider_code FROM provider_products pp
+             INNER JOIN providers pr ON pr.id = pp.provider_id
+             WHERE pp.id IN ({$placeholders})"
         );
-        foreach ($items as $item) {
-            if (empty($item['code']) || empty($item['name'])) {
-                continue;
-            }
-            $stmt->execute([
-                ':cid' => (int)($item['category_id'] ?? 1),
-                ':code' => strtoupper(trim((string)$item['code'])),
-                ':name' => trim((string)$item['name']),
-                ':desc' => trim((string)($item['description'] ?? '')),
-                ':prov' => trim((string)($item['provider'] ?? 'okeconnect')),
-                ':pcode' => trim((string)($item['provider_product_code'] ?? $item['code'])),
-                ':cap' => (int)($item['capital_price'] ?? 0),
-                ':sell' => (int)($item['selling_price'] ?? 0),
-                ':comm' => (int)($item['commission'] ?? 0),
+        $stmt->execute($ids);
+        $rows = $stmt->fetchAll();
+
+        $ins = $pdo->prepare(
+            'INSERT INTO products (category_id, provider_id, code, name, description, provider_code, provider_sku, capital_price, selling_price, status)
+             VALUES (:cid, :pid, :code, :name, :desc, :pcode, :sku, :cap, :sell, :st)
+             ON DUPLICATE KEY UPDATE capital_price = VALUES(capital_price), selling_price = VALUES(selling_price), status = VALUES(status)'
+        );
+
+        $imported = 0;
+        foreach ($rows as $r) {
+            $cap = (int)$r['capital_price'];
+            $sell = $markupType === 'percent' ? (int)ceil($cap + ($cap * $markupValue / 100)) : ($cap + (int)$markupValue);
+            $code = strtoupper(preg_replace('/[^A-Za-z0-9_-]/', '', $r['provider_code'] . '_' . $r['provider_sku']));
+            $ins->execute([
+                ':cid' => $categoryId,
+                ':pid' => $r['provider_id'],
+                ':code' => mb_substr($code, 0, 64),
+                ':name' => $r['product_name'],
+                ':desc' => trim(($r['brand_label'] ?? '') . ' - ' . ($r['category_label'] ?? '')),
+                ':pcode' => $r['provider_code'],
+                ':sku' => $r['provider_sku'],
+                ':cap' => $cap,
+                ':sell' => max($cap + 100, $sell),
+                ':st' => $r['seller_status'] === 'active' ? 'active' : 'empty',
             ]);
             $imported++;
         }
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'bulk_import_products', "Total: {$imported}");
-        Response::ok(['imported' => $imported], "{$imported} produk berhasil diimpor secara massal.");
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'products_bulk_add', "Bulk import {$imported} produk ke kategori #{$categoryId}");
+        Response::ok(['imported' => $imported], "{$imported} produk berhasil diimpor dari provider H2H");
     }
 
-    public static function listTopups(PDO $pdo): never
+    /** POST /api/v1/admin/providers/save */
+    public static function saveProvider(PDO $pdo): never
     {
-        AuthMiddleware::requireAdmin($pdo);
-        $rows = $pdo->query(
-            'SELECT t.*, m.full_name, m.email FROM topups t
-             INNER JOIN members m ON m.id = t.member_id ORDER BY t.id DESC LIMIT 100'
-        )->fetchAll();
-        Response::ok($rows, 'Daftar top up member');
-    }
-
-    /**
-     * Approve Top Up: credits wallet atomically AND if linked_transaction_ref exists
-     * (insufficient balance auto-topup flow), automatically debits & dispatches the transaction!
-     */
-    public static function decideTopup(PDO $pdo, int $topupId): never
-    {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin', 'finance']);
+        $admin = AuthMiddleware::requireAdmin($pdo, ['operator', 'admin'], true);
         $b = Response::jsonBody();
-        $action = strtolower(trim((string)($b['action'] ?? ''))); // approve | reject
-        $note = trim((string)($b['note'] ?? ''));
-
-        $stmt = $pdo->prepare('SELECT * FROM topups WHERE id = :id LIMIT 1');
-        $stmt->execute([':id' => $topupId]);
-        $topup = $stmt->fetch();
-        if (!$topup) {
-            Response::error('Top Up tidak ditemukan.', 'TOPUP_NOT_FOUND', 404);
-        }
-        if ($topup['status'] === 'approved' || $topup['status'] === 'rejected') {
-            Response::error('Top Up sudah diputuskan sebelumnya.', 'TOPUP_ALREADY_DECIDED', 409);
-        }
-
-        if ($action === 'reject') {
-            $pdo->prepare("UPDATE topups SET status = 'rejected', admin_note = :n, approved_by = :aid, approved_at = NOW() WHERE id = :id")
-                ->execute([':n' => $note ?: 'Ditolak oleh admin', ':aid' => $admin['id'], ':id' => $topupId]);
-            AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'reject_topup', $topup['topup_code']);
-            Response::ok(['id' => $topupId, 'status' => 'rejected'], 'Top Up ditolak');
-        }
-
-        if ($action !== 'approve') {
-            Response::error('Aksi harus approve atau reject.', 'INVALID_ACTION', 422);
-        }
-
-        // Credit member wallet atomically
-        $wallet = WalletService::mutate(
-            $pdo,
-            (int)$topup['member_id'],
-            (int)$topup['amount'],
-            'topup',
-            'TOPUP-ACC-' . $topup['topup_code'],
-            "Top Up Saldo disetujui ({$topup['topup_code']})",
-            $topup['topup_code'],
-            'admin:' . $admin['id']
-        );
-
-        $pdo->prepare("UPDATE topups SET status = 'approved', admin_note = :n, approved_by = :aid, approved_at = NOW() WHERE id = :id")
-            ->execute([':n' => $note ?: 'Disetujui admin', ':aid' => $admin['id'], ':id' => $topupId]);
-
-        $autoProcessedTrx = null;
-        if (!empty($topup['linked_transaction_ref'])) {
-            $tStmt = $pdo->prepare("SELECT * FROM transactions WHERE ref_id = :ref AND status = 'waiting_payment' LIMIT 1");
-            $tStmt->execute([':ref' => $topup['linked_transaction_ref']]);
-            $linked = $tStmt->fetch();
-            if ($linked && $wallet['balance_after'] >= (int)$linked['total_amount']) {
-                WalletService::mutate(
-                    $pdo,
-                    (int)$topup['member_id'],
-                    -(int)$linked['total_amount'],
-                    'debit_trx',
-                    'TRX-AUTO-DEBIT-' . $linked['ref_id'],
-                    "Auto-proses transaksi tertunda {$linked['ref_id']} setelah Top Up ACC",
-                    $linked['ref_id'],
-                    'auto_topup_link'
-                );
-                $pdo->prepare("UPDATE transactions SET payment_status = 'paid', status = 'processing' WHERE id = :id")
-                    ->execute([':id' => $linked['id']]);
-                $autoProcessedTrx = TransactionController::dispatchToProvider($pdo, (int)$linked['id']);
-            }
-        }
-
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'approve_topup', $topup['topup_code']);
-        Response::ok([
-            'id' => $topupId,
-            'status' => 'approved',
-            'balance_after' => $wallet['balance_after'],
-            'auto_processed_transaction' => $autoProcessedTrx,
-        ], $autoProcessedTrx ? 'Top Up disetujui & transaksi tertunda diproses otomatis!' : 'Top Up berhasil disetujui');
-    }
-
-    public static function listMembers(PDO $pdo): never
-    {
-        AuthMiddleware::requireAdmin($pdo);
-        $rows = $pdo->query(
-            'SELECT m.id, m.full_name, m.email, m.phone, m.balance, m.points, m.status, m.referral_code,
-                    ml.name AS membership_name, m.created_at
-             FROM members m INNER JOIN membership_levels ml ON ml.id = m.membership_level_id
-             ORDER BY m.id DESC LIMIT 200'
-        )->fetchAll();
-        Response::ok($rows, 'Daftar member');
-    }
-
-    public static function adjustMemberWallet(PDO $pdo, int $memberId): never
-    {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin', 'finance']);
-        $b = Response::jsonBody();
-        $amount = (int)($b['amount'] ?? 0);
-        $note = trim((string)($b['note'] ?? 'Penyesuaian saldo oleh admin'));
-        if ($amount === 0) {
-            Response::error('Nominal tidak boleh 0.', 'VALIDATION_ERROR', 422);
-        }
-        $type = $amount > 0 ? 'admin_credit' : 'admin_debit';
-        $res = WalletService::mutate($pdo, $memberId, $amount, $type, 'ADM-ADJ-' . $memberId . '-' . time() . '-' . random_int(10, 99), $note, null, 'admin:' . $admin['id']);
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'adjust_member_wallet', "Member #{$memberId}: {$amount}");
-        Response::ok($res, 'Saldo member berhasil diperbarui');
-    }
-
-    public static function listTransactionsAdmin(PDO $pdo): never
-    {
-        AuthMiddleware::requireAdmin($pdo);
-        $rows = $pdo->query('SELECT * FROM transactions ORDER BY id DESC LIMIT 150')->fetchAll();
-        Response::ok($rows, 'Daftar semua transaksi');
-    }
-
-    public static function saveProviderConfig(PDO $pdo): never
-    {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin']);
-        $b = Response::jsonBody();
-        $code = strtolower(trim((string)($b['provider_code'] ?? '')));
+        $code = trim((string)($b['provider_code'] ?? ''));
         if (!in_array($code, ['okeconnect', 'digiflazz'], true)) {
-            Response::error('Provider tidak dikenali.', 'INVALID_PROVIDER', 422);
+            Response::error('Provider tidak didukung', 'INVALID_PROVIDER', 422);
         }
-        $pdo->prepare(
-            'UPDATE provider_configs SET
-                base_url = :bu, auth_mode = :am, member_id = :mid, username = :un,
-                api_key_or_sign = IF(:ak <> "", :ak2, api_key_or_sign),
-                pin = IF(:pin <> "", :pin2, pin),
-                password_val = IF(:pw <> "", :pw2, password_val),
-                webhook_secret = IF(:ws <> "", :ws2, webhook_secret),
-                sandbox_mode = :sb, enabled = :en
-             WHERE provider_code = :code'
-        )->execute([
+
+        $sets = [
+            'display_name = :dn', 'base_url = :bu', 'auth_mode = :am',
+            'member_id = :mid', 'username = :un', 'sandbox_mode = :sb', 'enabled = :en',
+        ];
+        $params = [
+            ':dn' => trim((string)($b['display_name'] ?? ucfirst($code))),
             ':bu' => trim((string)($b['base_url'] ?? '')),
             ':am' => trim((string)($b['auth_mode'] ?? 'sign')),
             ':mid' => trim((string)($b['member_id'] ?? '')),
             ':un' => trim((string)($b['username'] ?? '')),
-            ':ak' => trim((string)($b['api_key_or_sign'] ?? '')),
-            ':ak2' => trim((string)($b['api_key_or_sign'] ?? '')),
-            ':pin' => trim((string)($b['pin'] ?? '')),
-            ':pin2' => trim((string)($b['pin'] ?? '')),
-            ':pw' => trim((string)($b['password_val'] ?? '')),
-            ':pw2' => trim((string)($b['password_val'] ?? '')),
-            ':ws' => trim((string)($b['webhook_secret'] ?? '')),
-            ':ws2' => trim((string)($b['webhook_secret'] ?? '')),
             ':sb' => !empty($b['sandbox_mode']) ? 1 : 0,
-            ':en' => isset($b['enabled']) ? (!empty($b['enabled']) ? 1 : 0) : 1,
-            ':code' => $code,
-        ]);
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'update_provider', $code);
-        Response::ok(['provider_code' => $code], 'Konfigurasi provider berhasil disimpan');
+            ':en' => !empty($b['enabled']) ? 1 : 0,
+            ':pc' => $code,
+        ];
+        // Update sensitive secrets only if non-empty in payload
+        foreach (['api_key_or_sign' => ':ak', 'pin' => ':pin', 'password_val' => ':pw', 'webhook_secret' => ':ws'] as $col => $ph) {
+            if (isset($b[$col]) && trim((string)$b[$col]) !== '') {
+                $sets[] = "{$col} = {$ph}";
+                $params[$ph] = trim((string)$b[$col]);
+            }
+        }
+        $pdo->prepare('UPDATE providers SET ' . implode(', ', $sets) . ' WHERE provider_code = :pc')->execute($params);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'provider_save', "Update konfigurasi provider {$code}");
+        Response::ok(['provider_code' => $code], 'Konfigurasi provider H2H disimpan');
     }
 
-    public static function testProvider(PDO $pdo, string $providerCode): never
+    /** POST /api/v1/admin/providers/{code}/test */
+    public static function testProvider(PDO $pdo, string $code): never
     {
-        AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin']);
-        if ($providerCode === 'okeconnect') {
-            Response::ok(OkeConnectService::checkBalance($pdo), 'Hasil tes koneksi OkeConnect');
+        $admin = AuthMiddleware::requireAdmin($pdo, ['operator', 'admin'], true);
+        $cfg = $code === 'digiflazz' ? DigiflazzService::getConfig($pdo) : OkeConnectService::getConfig($pdo);
+        if (!$cfg) {
+            Response::error('Provider tidak ditemukan', 'PROVIDER_NOT_FOUND', 404);
         }
-        if ($providerCode === 'digiflazz') {
-            Response::ok(DigiflazzService::checkBalance($pdo), 'Hasil tes koneksi Digiflazz');
-        }
-        Response::error('Provider tidak dikenali.', 'INVALID_PROVIDER', 404);
+        $res = $code === 'digiflazz' ? DigiflazzService::checkBalance($pdo, $cfg) : OkeConnectService::checkBalance($pdo, $cfg);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'provider_test', "Test {$code}: " . ($res['ok'] ? 'OK' : 'FAIL'));
+        Response::ok($res, $res['message']);
     }
 
-    public static function sendNotification(PDO $pdo): never
+    /** POST /api/v1/admin/providers/{code}/sync */
+    public static function syncProviderProducts(PDO $pdo, string $code): never
     {
-        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin', 'cs']);
+        $admin = AuthMiddleware::requireAdmin($pdo, ['operator', 'admin'], true);
+        $cfg = $code === 'digiflazz' ? DigiflazzService::getConfig($pdo) : OkeConnectService::getConfig($pdo);
+        if (!$cfg) {
+            Response::error('Provider tidak ditemukan', 'PROVIDER_NOT_FOUND', 404);
+        }
+        $res = $code === 'digiflazz' ? DigiflazzService::fetchProducts($pdo, $cfg) : OkeConnectService::fetchProducts($pdo, $cfg);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'provider_sync', "Sync {$code}: " . $res['synced'] . ' produk');
+        Response::ok($res, $res['message']);
+    }
+
+    /** POST /api/v1/admin/transactions/{id}/status */
+    public static function updateTransactionStatus(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'operator', 'admin'], true);
         $b = Response::jsonBody();
-        $title = trim((string)($b['title'] ?? ''));
-        $body = trim((string)($b['body'] ?? ''));
-        if ($title === '' || $body === '') {
-            Response::error('Judul dan isi notifikasi wajib diisi.', 'VALIDATION_ERROR', 422);
+        $newStatus = trim((string)($b['status'] ?? ''));
+        $allowed = ['waiting_payment', 'waiting_confirmation', 'processing', 'pending', 'pending_review', 'success', 'failed', 'cancelled', 'refunded'];
+        if (!in_array($newStatus, $allowed, true)) {
+            Response::error('Status transaksi tidak valid', 'INVALID_STATUS', 422);
         }
 
-        $pdo->prepare(
-            'INSERT INTO notifications (target_type, target_id, title, body, image_url, sound, importance, channel_id, deeplink, fcm_status)
-             VALUES (:tt, :tid, :ti, :bd, :img, :snd, :imp, :ch, :dl, "queued")'
-        )->execute([
-            ':tt' => in_array($b['target_type'] ?? 'all', ['all', 'member', 'membership'], true) ? $b['target_type'] : 'all',
-            ':tid' => !empty($b['target_id']) ? (int)$b['target_id'] : null,
-            ':ti' => $title,
-            ':bd' => $body,
-            ':img' => trim((string)($b['image_url'] ?? '')) ?: null,
-            ':snd' => trim((string)($b['sound'] ?? 'default')),
-            ':imp' => in_array($b['importance'] ?? 'high', ['low', 'default', 'high'], true) ? $b['importance'] : 'high',
-            ':ch' => trim((string)($b['channel_id'] ?? 'general')),
-            ':dl' => trim((string)($b['deeplink'] ?? 'skyzzpedia://home')),
-        ]);
-        $nid = (int)$pdo->lastInsertId();
-        $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
-        $nStmt->execute([':id' => $nid]);
-        $notifRow = $nStmt->fetch();
-        $fcmRes = FcmService::sendNotification($pdo, $notifRow);
-        $pdo->prepare('UPDATE notifications SET fcm_status = :st WHERE id = :id')->execute([':st' => $fcmRes['status'], ':id' => $nid]);
+        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        $trx = $stmt->fetch();
+        if (!$trx) {
+            Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
+        }
 
-        AuthMiddleware::logAdminAction($pdo, (int)$admin['id'], 'send_notification', $title);
-        Response::ok(['id' => $nid, 'fcm' => $fcmRes], $fcmRes['message'], 201);
+        $sn = trim((string)($b['serial_number'] ?? ($trx['serial_number'] ?? '')));
+        $note = trim((string)($b['note'] ?? 'Update status oleh admin'));
+
+        if ($newStatus === 'refunded' && !empty($trx['user_id']) && $trx['status'] !== 'refunded') {
+            WalletService::mutate($pdo, (int)$trx['user_id'], (int)$trx['total_amount'], 'refund', 'ADMREF-' . $trx['ref_id'], 'Refund admin ' . $trx['ref_id'], $trx['ref_id'], 'admin:' . $admin['username']);
+        }
+
+        $payStatus = $newStatus === 'refunded' ? 'refunded' : ($newStatus === 'success' || $newStatus === 'processing' ? 'paid' : $trx['payment_status']);
+        $pdo->prepare('UPDATE transactions SET status = :st, payment_status = :ps, serial_number = :sn, customer_message = :msg WHERE id = :id')
+            ->execute([':st' => $newStatus, ':ps' => $payStatus, ':sn' => $sn ?: null, ':msg' => $note, ':id' => $id]);
+        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, :a)')
+            ->execute([':tid' => $id, ':sf' => $trx['status'], ':st' => $newStatus, ':n' => $note, ':a' => 'admin:' . $admin['username']]);
+
+        // If admin approves manual non-wallet payment (dispatch_h2h = true), forward to H2H immediately
+        if (!empty($b['dispatch_h2h']) && $newStatus === 'processing') {
+            $pStmt = $pdo->prepare('SELECT * FROM products WHERE id = :pid LIMIT 1');
+            $pStmt->execute([':pid' => $trx['product_id']]);
+            if ($prod = $pStmt->fetch()) {
+                TransactionController::dispatchToProvider($pdo, $id, $prod, $trx['ref_id'], $trx['destination'], null);
+            }
+        }
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'trx_status', "TRX {$trx['ref_id']} -> {$newStatus}");
+        Response::ok(['id' => $id, 'status' => $newStatus], 'Status transaksi berhasil diperbarui');
+    }
+
+    /** POST /api/v1/admin/topups/{id}/process */
+    public static function processTopup(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'admin'], true);
+        $b = Response::jsonBody();
+        $action = ($b['action'] ?? '') === 'approve' ? 'approved' : 'rejected';
+        $note = trim((string)($b['admin_note'] ?? ''));
+
+        $stmt = $pdo->prepare('SELECT * FROM topups WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        $topup = $stmt->fetch();
+        if (!$topup) {
+            Response::error('Data top up tidak ditemukan', 'TOPUP_NOT_FOUND', 404);
+        }
+        if ($topup['status'] === 'approved') {
+            Response::error('Top up ini sudah disetujui sebelumnya', 'ALREADY_APPROVED', 409);
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare('UPDATE topups SET status = :st, admin_note = :n, approved_by = :aid, approved_at = NOW() WHERE id = :id')
+                ->execute([':st' => $action, ':n' => $note, ':aid' => $admin['id'], ':id' => $id]);
+
+            if ($action === 'approved') {
+                WalletService::mutate(
+                    $pdo,
+                    (int)$topup['user_id'],
+                    (int)$topup['amount'],
+                    'topup',
+                    'TOPUP-' . $topup['topup_code'],
+                    'Top Up Saldo ' . $topup['topup_code'],
+                    $topup['topup_code'],
+                    'admin:' . $admin['username']
+                );
+                $pdo->prepare(
+                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
+                     VALUES ("user", :uid, "Top Up Berhasil", :body, "transactions", "beranda", "queued")'
+                )->execute([
+                    ':uid' => $topup['user_id'],
+                    ':body' => 'Saldo Rp ' . number_format((float)$topup['amount'], 0, ',', '.') . ' telah masuk ke dompet Skyzz Pedia Anda.',
+                ]);
+            }
+            $pdo->commit();
+            AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'topup_' . $action, "Topup {$topup['topup_code']} Rp {$topup['amount']}");
+            Response::ok(['status' => $action], $action === 'approved' ? 'Top up disetujui dan saldo otomatis masuk' : 'Top up ditolak');
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            Response::error('Gagal memproses top up', 'TOPUP_PROCESS_FAILED', 500);
+        }
+    }
+
+    /** POST /api/v1/admin/payment-methods/save */
+    public static function savePaymentMethod(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'admin'], true);
+        $b = Response::jsonBody();
+        $id = (int)($b['id'] ?? 0);
+        $code = strtolower(preg_replace('/[^a-z0-9_]/', '_', trim((string)($b['code'] ?? ''))));
+        $name = trim((string)($b['name'] ?? ''));
+        if ($code === '' || $name === '') {
+            Response::error('Kode dan nama metode pembayaran wajib diisi', 'INVALID_PM', 422);
+        }
+        $params = [
+            ':c' => $code, ':n' => $name,
+            ':mt' => trim((string)($b['method_type'] ?? 'qris_static')),
+            ':an' => trim((string)($b['account_number'] ?? '')) ?: null,
+            ':nm' => trim((string)($b['account_name'] ?? '')) ?: null,
+            ':qr' => trim((string)($b['qris_image_url'] ?? '')) ?: null,
+            ':lg' => trim((string)($b['logo_url'] ?? '')) ?: null,
+            ':af' => max(0, (int)($b['admin_fee'] ?? 0)),
+            ':mn' => max(1000, (int)($b['min_amount'] ?? 10000)),
+            ':mx' => max(10000, (int)($b['max_amount'] ?? 10000000)),
+            ':rl' => !empty($b['requires_login']) ? 1 : 0,
+            ':rp' => !empty($b['requires_proof']) ? 1 : 0,
+            ':at' => !empty($b['allow_topup']) ? 1 : 0,
+            ':ac' => !empty($b['allow_checkout']) ? 1 : 0,
+            ':ins' => trim((string)($b['instructions'] ?? '')),
+            ':so' => (int)($b['sort_order'] ?? 0),
+            ':en' => isset($b['enabled']) ? (int)(bool)$b['enabled'] : 1,
+        ];
+        if ($id > 0) {
+            $params[':id'] = $id;
+            $pdo->prepare('UPDATE payment_methods SET code=:c,name=:n,method_type=:mt,account_number=:an,account_name=:nm,qris_image_url=:qr,logo_url=:lg,admin_fee=:af,min_amount=:mn,max_amount=:mx,requires_login=:rl,requires_proof=:rp,allow_topup=:at,allow_checkout=:ac,instructions=:ins,sort_order=:so,enabled=:en WHERE id=:id')->execute($params);
+        } else {
+            $pdo->prepare('INSERT INTO payment_methods (code,name,method_type,account_number,account_name,qris_image_url,logo_url,admin_fee,min_amount,max_amount,requires_login,requires_proof,allow_topup,allow_checkout,instructions,sort_order,enabled) VALUES (:c,:n,:mt,:an,:nm,:qr,:lg,:af,:mn,:mx,:rl,:rp,:at,:ac,:ins,:so,:en)')->execute($params);
+            $id = (int)$pdo->lastInsertId();
+        }
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'payment_method_save', "Simpan metode {$code}");
+        Response::ok(['id' => $id], 'Metode pembayaran tersimpan');
+    }
+
+    /** POST /api/v1/admin/payment-methods/upload-qris */
+    public static function uploadQrisImage(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'admin'], true);
+        if (empty($_FILES['image'])) {
+            Response::error('File gambar QRIS wajib diunggah', 'MISSING_IMAGE', 400);
+        }
+        $url = Security::saveUploadedImage($_FILES['image'], 'qris');
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'qris_upload', "Upload QRIS {$url}");
+        Response::ok(['qris_image_url' => $url], 'Gambar QRIS berhasil diunggah');
+    }
+
+    /** DELETE /api/v1/admin/payment-methods/{id} */
+    public static function deletePaymentMethod(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'admin'], true);
+        $pdo->prepare('DELETE FROM payment_methods WHERE id = :id AND code <> "saldo"')->execute([':id' => $id]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'payment_method_delete', "Hapus metode #{$id}");
+        Response::ok(['deleted' => true], 'Metode pembayaran dihapus');
     }
 }

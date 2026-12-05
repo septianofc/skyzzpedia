@@ -1,23 +1,39 @@
-# Skyzz Pedia — Struktur Proyek Android & Shared Hosting
+# Skyzz Pedia — Panduan Konfigurasi & Build Android (APK & AAB Play Store)
 
-Proyek ini berisi dua komponen lengkap dalam satu repositori GitHub siap pakai:
+## 1. Konfigurasi Aplikasi (`app/build.gradle.kts`)
+Identitas dan alamat server ditanam langsung di `BuildConfig` agar tidak dapat diubah oleh member di sisi aplikasi:
+- `applicationId`: `com.skyzzpediapay.app.id`
+- `versionName`: `v1.0.0.0` (`versionCode = 1`)
+- `SKYZZ_APP_NAME`: `Skyzz Pedia`
+- `SKYZZ_APP_ID`: `APP-SKYZZ-001`
+- `SKYZZ_API_BASE_URL`: `https://app.septianfr.web.id/api/v1`
+- `SKYZZ_WEB_BASE_URL`: `https://app.septianfr.web.id`
 
-## 1. Aplikasi Android Produksi (`/app`)
-- **Nama Aplikasi**: Skyzz Pedia
-- **Package Name (`applicationId`)**: `com.skyzzpediapay.app.id`
-- **Versi Awal**: `v1.0.0.0` (`versionCode = 1`)
-- **Teknologi**: Kotlin + Jetpack Compose (Material Design 3), Room Cache, Retrofit + OkHttp + Moshi JSON Client, Android Photo Picker (tanpa izin penyimpanan luas), Biometric/PIN Lock, WebView Custom Page Engine dengan JS Bridge terbatas.
-- **Lokasi Source**: `/app/src/main/java/com/example/` (direktori Gradle standar agar langsung bisa dikompilasi oleh AI Studio maupun GitHub Actions tanpa konfigurasi tambahan).
-- **Build Produksi Otomatis (APK + AAB)**:
-  Workflow `/.github/workflows/build-release.yml` otomatis membangun **Release APK** dan **Play Store AAB** tertandatangani (`upload` alias, mode produksi, bukan debug) setiap kali push ke branch `main` atau membuat tag `v*`.
-  - Untuk update berkelanjutan di Google Play Console, tambahkan GitHub Repository Secrets:
-    - `ANDROID_KEYSTORE_BASE64` (base64 dari file `my-upload-key.jks`)
-    - `KEYSTORE_STORE_PASSWORD`
-    - `KEYSTORE_KEY_PASSWORD`
-  - Jika secret belum diisi, workflow akan otomatis membuat keystore produksi baru dan menampilkan SHA-256 fingerprint untuk disalin ke `hosting/.well-known/assetlinks.json`.
+## 2. Arsitektur Ringan & Mode Online Ketat
+- Menggunakan **Kotlin + Jetpack Compose + Material 3 + OkHttp + org.json + WebView + BiometricPrompt + Android Photo Picker** (tanpa Room/Retrofit/Coil/material-icons-extended agar ukuran APK sangat ringan).
+- **R8 Minification & Resource Shrinking** aktif di build `release`.
+- **Mode Online Ketat**: saat dibuka, APK selalu memeriksa koneksi internet → `/app/health` → `/app/config` dengan exponential backoff retry. Jika offline atau server bermasalah, aplikasi menampilkan layar error profesional dengan tombol **Coba Lagi** (tidak pernah diam-diam membuka halaman palsu/offline).
+- **Navigasi Internal Murni**: tidak menggunakan Deep Link, Android App Links, atau `assetlinks.json`.
+- **Tema Otomatis**: mengikuti Mode Gelap / Terang sistem perangkat (`isSystemInDarkTheme()`) dan warna dinamis dari server.
 
-## 2. Backend JSON API & Web Admin Shared Hosting (`/hosting`)
-- **100% Pure PHP 8.2+, MySQL/MariaDB, HTML5, CSS3, ES6 JavaScript** — tanpa file `.ts`, `.tsx`, Node.js, atau build frontend.
-- Semua komunikasi ke APK menggunakan **strict JSON REST API** (`/api/v1/...`).
-- Siap langsung di-upload ke `public_html/` pada cPanel / Shared Hosting.
-- Lihat `/hosting/docs/README.md` dan `/hosting/docs/API_DOCS.md` untuk panduan instalasi & dokumentasi API lengkap.
+## 3. Build Otomatis Release APK & Play Store AAB (GitHub Actions)
+Workflow `/.github/workflows/build-release.yml` otomatis menandatangani dan membangun:
+1. **Release Signed APK** (`app-release.apk`) untuk distribusi langsung.
+2. **Release Signed AAB** (`app-release.aab`) siap unggah ke Google Play Console.
+
+### Cara Menyiapkan GitHub Secrets (Opsional untuk Keystore Sendiri):
+Jika ingin menggunakan upload keystore milik Anda sendiri di GitHub Repository → **Settings → Secrets and variables → Actions**:
+- `KEYSTORE_BASE64`: isi file `.jks` dalam format base64
+- `STORE_PASSWORD`: password keystore
+- `KEY_PASSWORD`: password key alias `upload`
+
+Jika secret tidak diisi, workflow secara otomatis membuat keystore produksi sementara untuk proses build & signing otomatis.
+
+## 4. Build Manual Lokal
+```bash
+# Build Release Signed APK
+gradle :app:assembleRelease
+
+# Build Play Store Signed AAB
+gradle :app:bundleRelease
+```

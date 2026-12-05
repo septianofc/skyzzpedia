@@ -2,55 +2,73 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - Firebase Cloud Messaging HTTP v1 Sender (Pure PHP, Shared Hosting Compatible)
- * Uses Service Account JSON + OpenSSL RS256 JWT OAuth2 token exchange.
+ * Skyzz Pedia - Firebase Cloud Messaging HTTP v1 Dispatcher (PHP 8.2+ cPanel Compatible)
+ * Uses pure OpenSSL RSA JWT signing for OAuth2 Service Account tokens.
+ * Passes internal target_page_id only (ZERO Android Deep Links).
  */
 class FcmService
 {
-    public static function sendNotification(PDO $pdo, array $notif): array
+    public static function sendNotification(PDO $pdo, array $notifRow): array
     {
-        $fcmCfg = Database::config()['fcm'] ?? [];
-        $projectId = trim((string)($fcmCfg['project_id'] ?? ''));
-        $saPath = trim((string)($fcmCfg['service_account_path'] ?? ''));
-
-        // Gather target device tokens
-        $tokens = self::resolveTokens($pdo, (string)$notif['target_type'], $notif['target_id'] ? (int)$notif['target_id'] : null);
-        if (empty($tokens)) {
-            return ['sent' => 0, 'status' => 'stored_in_app_only', 'message' => 'Notifikasi tersimpan di inbox aplikasi (belum ada token FCM perangkat).'];
+        $settings = [];
+        foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings WHERE setting_group = "firebase"')->fetchAll() as $r) {
+            $settings[$r['setting_key']] = $r['setting_value'];
         }
 
-        if ($projectId === '' || $saPath === '' || !is_readable($saPath)) {
-            return ['sent' => 0, 'status' => 'fcm_not_configured', 'message' => 'Notifikasi tersimpan di inbox aplikasi. Atur FCM Service Account di config.php untuk push live.'];
+        if (($settings['firebase_enabled'] ?? '0') !== '1') {
+            $pdo->prepare('UPDATE notifications SET fcm_status = "stored_only" WHERE id = :id')->execute([':id' => $notifRow['id']]);
+            return ['sent' => 0, 'failed' => 0, 'mode' => 'in_app_only'];
         }
 
-        $accessToken = self::fetchOAuthAccessToken($saPath);
-        if (!$accessToken) {
-            return ['sent' => 0, 'status' => 'oauth_failed', 'message' => 'Gagal mendapatkan token OAuth2 FCM.'];
+        $serviceJsonRaw = trim((string)($settings['fcm_service_account_json'] ?? ''));
+        $projectId = trim((string)($settings['fcm_project_id'] ?? ''));
+        $sa = json_decode($serviceJsonRaw, true);
+        if (!is_array($sa) || empty($sa['client_email']) || empty($sa['private_key'])) {
+            $pdo->prepare('UPDATE notifications SET fcm_status = "unconfigured" WHERE id = :id')->execute([':id' => $notifRow['id']]);
+            return ['sent' => 0, 'failed' => 0, 'mode' => 'unconfigured'];
+        }
+        if ($projectId === '') {
+            $projectId = (string)($sa['project_id'] ?? '');
+        }
+        if ($projectId === '') {
+            return ['sent' => 0, 'failed' => 0, 'mode' => 'missing_project_id'];
         }
 
-        $endpoint = "https://fcm.googleapis.com/v1/projects/{$projectId}/messages:send";
+        $accessToken = self::fetchOAuthToken($sa);
+        if ($accessToken === null) {
+            Security::logError($pdo, 'fcm_oauth', 'Gagal mendapatkan OAuth2 access token Firebase');
+            $pdo->prepare('UPDATE notifications SET fcm_status = "oauth_failed" WHERE id = :id')->execute([':id' => $notifRow['id']]);
+            return ['sent' => 0, 'failed' => 0, 'mode' => 'oauth_failed'];
+        }
+
+        $devices = self::resolveTargetDevices($pdo, $notifRow);
         $sent = 0;
+        $failed = 0;
+        $endpoint = "https://fcm.googleapis.com/v1/projects/{$projectId}/messages:send";
+        $logStmt = $pdo->prepare(
+            'INSERT INTO notification_logs (notification_id, device_uuid, http_code, response_body) VALUES (:nid, :dev, :code, :body)'
+        );
 
-        foreach ($tokens as $token) {
+        foreach ($devices as $dev) {
             $payload = [
                 'message' => [
-                    'token' => $token,
+                    'token' => $dev['fcm_token'],
                     'notification' => array_filter([
-                        'title' => (string)$notif['title'],
-                        'body' => (string)$notif['body'],
-                        'image' => !empty($notif['image_url']) ? (string)$notif['image_url'] : null,
-                    ]),
+                        'title' => (string)$notifRow['title'],
+                        'body' => (string)$notifRow['body'],
+                        'image' => !empty($notifRow['image_url']) ? (string)$notifRow['image_url'] : null,
+                    ], static fn($v) => $v !== null && $v !== ''),
                     'android' => [
-                        'priority' => ($notif['importance'] ?? 'high') === 'high' ? 'HIGH' : 'NORMAL',
+                        'priority' => ($notifRow['importance'] ?? 'high') === 'low' ? 'NORMAL' : 'HIGH',
                         'notification' => [
-                            'channel_id' => (string)($notif['channel_id'] ?? 'general'),
-                            'sound' => (string)($notif['sound'] ?? 'default'),
+                            'channel_id' => (string)($notifRow['channel_id'] ?? 'transactions'),
+                            'sound' => (string)($notifRow['sound'] ?? 'default'),
                         ],
                     ],
                     'data' => [
-                        'deeplink' => (string)($notif['deeplink'] ?? 'skyzzpedia://home'),
-                        'actions' => (string)($notif['actions_json'] ?? '[]'),
-                        'notification_id' => (string)($notif['id'] ?? ''),
+                        'notification_id' => (string)$notifRow['id'],
+                        'target_page_id' => (string)($notifRow['target_page_id'] ?? 'beranda'),
+                        'channel_id' => (string)($notifRow['channel_id'] ?? 'transactions'),
                     ],
                 ],
             ];
@@ -66,48 +84,63 @@ class FcmService
                 ],
                 CURLOPT_TIMEOUT => 12,
                 CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_SSL_VERIFYHOST => 2,
             ]);
-            curl_exec($ch);
-            $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $body = curl_exec($ch);
+            $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
             curl_close($ch);
-            if ($httpCode === 200) {
+
+            $logStmt->execute([
+                ':nid' => $notifRow['id'],
+                ':dev' => $dev['device_uuid'],
+                ':code' => $code,
+                ':body' => mb_substr(is_string($body) ? $body : '', 0, 500),
+            ]);
+
+            if ($code >= 200 && $code < 300) {
                 $sent++;
+            } else {
+                $failed++;
             }
         }
 
-        return ['sent' => $sent, 'status' => $sent > 0 ? 'sent' : 'failed', 'message' => "Push FCM terkirim ke {$sent} perangkat."];
+        $status = $sent > 0 ? 'sent' : ($failed > 0 ? 'failed' : 'no_devices');
+        $pdo->prepare('UPDATE notifications SET fcm_status = :st WHERE id = :id')
+            ->execute([':st' => $status, ':id' => $notifRow['id']]);
+
+        return ['sent' => $sent, 'failed' => $failed, 'mode' => 'fcm_v1'];
     }
 
-    private static function resolveTokens(PDO $pdo, string $targetType, ?int $targetId): array
+    private static function resolveTargetDevices(PDO $pdo, array $notifRow): array
     {
-        if ($targetType === 'member' && $targetId !== null) {
-            $stmt = $pdo->prepare('SELECT fcm_token FROM member_devices WHERE member_id = :mid AND fcm_token IS NOT NULL AND fcm_token <> ""');
-            $stmt->execute([':mid' => $targetId]);
-            return array_column($stmt->fetchAll(), 'fcm_token');
+        $type = $notifRow['target_type'] ?? 'all';
+        $targetId = $notifRow['target_id'] ?? null;
+        $isPromo = ($notifRow['channel_id'] ?? '') === 'promos';
+
+        if ($type === 'user' && $targetId) {
+            $stmt = $pdo->prepare('SELECT device_uuid, fcm_token FROM firebase_devices WHERE user_id = :uid AND fcm_token <> ""');
+            $stmt->execute([':uid' => (int)$targetId]);
+            return $stmt->fetchAll();
         }
-        if ($targetType === 'membership' && $targetId !== null) {
+        if ($type === 'membership' && $targetId) {
             $stmt = $pdo->prepare(
-                'SELECT d.fcm_token FROM member_devices d
-                 INNER JOIN members m ON m.id = d.member_id
-                 WHERE m.membership_level_id = :lvl AND d.fcm_token IS NOT NULL AND d.fcm_token <> ""'
+                'SELECT fd.device_uuid, fd.fcm_token
+                 FROM firebase_devices fd
+                 INNER JOIN users u ON u.id = fd.user_id
+                 WHERE u.membership_id = :mid AND fd.fcm_token <> ""'
             );
-            $stmt->execute([':lvl' => $targetId]);
-            return array_column($stmt->fetchAll(), 'fcm_token');
+            $stmt->execute([':mid' => (int)$targetId]);
+            return $stmt->fetchAll();
         }
-        $stmt = $pdo->query('SELECT DISTINCT fcm_token FROM member_devices WHERE fcm_token IS NOT NULL AND fcm_token <> "" LIMIT 500');
-        return array_column($stmt->fetchAll(), 'fcm_token');
+        $col = $isPromo ? 'notif_promo_enabled' : 'notif_trx_enabled';
+        return $pdo->query("SELECT device_uuid, fcm_token FROM firebase_devices WHERE {$col} = 1 AND fcm_token <> '' LIMIT 500")->fetchAll();
     }
 
-    private static function fetchOAuthAccessToken(string $saPath): ?string
+    private static function fetchOAuthToken(array $sa): ?string
     {
-        $sa = json_decode((string)file_get_contents($saPath), true);
-        if (!is_array($sa) || empty($sa['client_email']) || empty($sa['private_key'])) {
-            return null;
-        }
         $now = time();
-        $b64 = static fn(string $s): string => rtrim(strtr(base64_encode($s), '+/', '-_'), '=');
-        $header = $b64(json_encode(['alg' => 'RS256', 'typ' => 'JWT']));
-        $claims = $b64(json_encode([
+        $header = self::b64url(json_encode(['alg' => 'RS256', 'typ' => 'JWT']));
+        $claims = self::b64url(json_encode([
             'iss' => $sa['client_email'],
             'scope' => 'https://www.googleapis.com/auth/firebase.messaging',
             'aud' => 'https://oauth2.googleapis.com/token',
@@ -115,11 +148,11 @@ class FcmService
             'exp' => $now + 3600,
         ]));
         $unsigned = $header . '.' . $claims;
-        $signature = '';
-        if (!openssl_sign($unsigned, $signature, $sa['private_key'], OPENSSL_ALGO_SHA256)) {
+        $sig = '';
+        if (!openssl_sign($unsigned, $sig, (string)$sa['private_key'], OPENSSL_ALGO_SHA256)) {
             return null;
         }
-        $jwt = $unsigned . '.' . $b64($signature);
+        $jwt = $unsigned . '.' . self::b64url($sig);
 
         $ch = curl_init('https://oauth2.googleapis.com/token');
         curl_setopt_array($ch, [
@@ -131,10 +164,16 @@ class FcmService
             ]),
             CURLOPT_TIMEOUT => 12,
             CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
         ]);
         $resp = curl_exec($ch);
         curl_close($ch);
-        $data = json_decode((string)$resp, true);
-        return is_array($data) && !empty($data['access_token']) ? (string)$data['access_token'] : null;
+        $decoded = is_string($resp) ? json_decode($resp, true) : null;
+        return is_array($decoded) && !empty($decoded['access_token']) ? (string)$decoded['access_token'] : null;
+    }
+
+    private static function b64url(string $data): string
+    {
+        return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
     }
 }

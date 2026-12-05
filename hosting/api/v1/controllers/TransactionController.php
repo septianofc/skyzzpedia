@@ -2,348 +2,368 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - Categories, Products, Checkout/Transactions, Wallet & Top Up Controller
+ * Skyzz Pedia - Catalog, Checkout, H2H Dispatch, Wallet Ledger, Topup, Points & Callbacks Controller
+ * Zero client-trusted pricing or balances. Strict server-side calculation & idempotency.
  */
 class TransactionController
 {
-    public static function getCategories(PDO $pdo): never
+    /** GET /api/v1/categories */
+    public static function categories(PDO $pdo): never
     {
         $rows = $pdo->query(
-            'SELECT id, name, slug, icon_name, icon_url, input_type, input_label, sort_order
-             FROM categories WHERE enabled = 1 ORDER BY sort_order ASC, id ASC'
+            'SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.status = "active") AS product_count
+             FROM categories c WHERE c.enabled = 1 ORDER BY c.sort_order ASC, c.id ASC'
         )->fetchAll();
-        foreach ($rows as &$r) {
-            $r['id'] = (int)$r['id'];
-            $r['sort_order'] = (int)$r['sort_order'];
-        }
-        Response::ok($rows, 'Kategori berhasil dimuat');
+        Response::ok($rows);
     }
 
-    public static function getProducts(PDO $pdo, ?int $categoryId = null): never
+    /** GET /api/v1/products & GET /api/v1/categories/{id}/products */
+    public static function products(PDO $pdo, ?int $categoryId = null): never
     {
-        $search = trim((string)($_GET['q'] ?? ''));
-        $popular = isset($_GET['popular']) ? (int)$_GET['popular'] : 0;
+        $user = AuthMiddleware::optionalUser($pdo);
+        $discountPct = $user ? (float)$user['discount_percent'] : 0.0;
 
-        $sql = 'SELECT p.id, p.category_id, c.name AS category_name, p.code, p.name, p.description,
-                       p.image_url, p.selling_price, p.commission, p.stock, p.is_popular, p.status
+        $catId = $categoryId ?? (isset($_GET['category_id']) ? (int)$_GET['category_id'] : 0);
+        $search = trim((string)($_GET['q'] ?? ''));
+        $popular = isset($_GET['popular']) && $_GET['popular'] === '1';
+
+        $sql = 'SELECT p.id, p.category_id, c.name AS category_name, c.slug AS category_slug, c.input_type, c.input_label,
+                       p.code, p.name, p.description, p.image_url, p.selling_price, p.stock, p.is_popular, p.status
                 FROM products p
                 INNER JOIN categories c ON c.id = p.category_id
                 WHERE p.status = "active" AND c.enabled = 1';
         $params = [];
-
-        if ($categoryId !== null && $categoryId > 0) {
+        if ($catId > 0) {
             $sql .= ' AND p.category_id = :cid';
-            $params[':cid'] = $categoryId;
+            $params[':cid'] = $catId;
         }
-        if ($popular === 1) {
+        if ($popular) {
             $sql .= ' AND p.is_popular = 1';
         }
         if ($search !== '') {
-            $sql .= ' AND (p.name LIKE :q1 OR p.code LIKE :q2 OR p.description LIKE :q3)';
-            $like = '%' . $search . '%';
-            $params[':q1'] = $like;
-            $params[':q2'] = $like;
-            $params[':q3'] = $like;
+            $sql .= ' AND (p.name LIKE :q OR p.code LIKE :q2)';
+            $params[':q'] = '%' . $search . '%';
+            $params[':q2'] = '%' . $search . '%';
         }
         $sql .= ' ORDER BY p.is_popular DESC, p.selling_price ASC LIMIT 200';
 
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
-        $rows = $stmt->fetchAll();
-        foreach ($rows as &$r) {
-            $r['id'] = (int)$r['id'];
-            $r['category_id'] = (int)$r['category_id'];
-            $r['selling_price'] = (int)$r['selling_price'];
-            $r['commission'] = (int)$r['commission'];
-            $r['stock'] = (int)$r['stock'];
-            $r['is_popular'] = (int)$r['is_popular'] === 1;
+        $items = [];
+        foreach ($stmt->fetchAll() as $p) {
+            $price = (int)$p['selling_price'];
+            $disc = (int)floor($price * ($discountPct / 100));
+            $p['selling_price'] = $price;
+            $p['member_discount'] = $disc;
+            $p['final_price'] = max(1, $price - $disc);
+            $items[] = $p;
         }
-        Response::ok($rows, 'Daftar produk berhasil dimuat');
+        Response::ok($items);
     }
 
+    /** GET /api/v1/products/{id} */
+    public static function productDetail(PDO $pdo, int $id): never
+    {
+        $user = AuthMiddleware::optionalUser($pdo);
+        $stmt = $pdo->prepare(
+            'SELECT p.*, c.name AS category_name, c.input_type, c.input_label
+             FROM products p INNER JOIN categories c ON c.id = p.category_id
+             WHERE p.id = :id AND p.status = "active" LIMIT 1'
+        );
+        $stmt->execute([':id' => $id]);
+        $p = $stmt->fetch();
+        if (!$p) {
+            Response::error('Produk tidak ditemukan', 'PRODUCT_NOT_FOUND', 404);
+        }
+        $disc = $user ? (int)floor((int)$p['selling_price'] * ((float)$user['discount_percent'] / 100)) : 0;
+        unset($p['capital_price'], $p['provider_sku']);
+        $p['member_discount'] = $disc;
+        $p['final_price'] = max(1, (int)$p['selling_price'] - $disc);
+        Response::ok(['product' => $p]);
+    }
+
+    /** POST /api/v1/transactions */
     public static function createTransaction(PDO $pdo): never
     {
-        $app = AuthMiddleware::getApplication($pdo);
-        $settings = $app['settings'];
-        $member = AuthMiddleware::optionalMember($pdo);
-        $body = Response::jsonBody();
+        Security::enforceRateLimit($pdo, 'create_trx', 30);
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $user = AuthMiddleware::optionalUser($pdo);
+        $h = AuthMiddleware::getAppHeaders();
+        $b = Response::jsonBody();
 
-        $productId = (int)($body['product_id'] ?? 0);
-        $destination = trim((string)($body['destination'] ?? ''));
-        $paymentCode = strtoupper(trim((string)($body['payment_method_code'] ?? 'SALDO')));
-        $guestToken = trim((string)($body['guest_token'] ?? ''));
-        $deviceUuid = trim((string)($body['device_uuid'] ?? 'android'));
-        $idempotencyKey = trim((string)($_SERVER['HTTP_X_IDEMPOTENCY_KEY'] ?? ($body['idempotency_key'] ?? '')));
+        $productId = (int)($b['product_id'] ?? 0);
+        $destination = trim((string)($b['destination'] ?? ''));
+        $payCode = trim((string)($b['payment_method_code'] ?? 'saldo'));
+        $trxPin = trim((string)($b['trx_pin'] ?? ''));
+        $guestToken = trim((string)($b['guest_token'] ?? ''));
+        $idempotencyKey = trim((string)($_SERVER['HTTP_X_IDEMPOTENCY_KEY'] ?? ($b['idempotency_key'] ?? '')));
 
-        if ($productId <= 0 || $destination === '') {
-            Response::error('Produk dan nomor tujuan wajib diisi.', 'VALIDATION_ERROR', 422);
+        if ($productId <= 0 || mb_strlen($destination) < 4 || mb_strlen($destination) > 80) {
+            Response::error('Produk dan nomor tujuan wajib diisi dengan benar', 'INVALID_ORDER_INPUT', 422);
         }
 
-        if ($member === null && empty($settings['guest_can_transact'])) {
-            Response::error('Silakan login terlebih dahulu untuk bertransaksi.', 'LOGIN_REQUIRED', 401);
-        }
-
-        if ($paymentCode === 'SALDO' && $member === null) {
-            Response::error('Mode tamu tidak dapat menggunakan saldo member. Silakan login atau pilih QRIS/Transfer.', 'GUEST_WALLET_BLOCKED', 403);
-        }
-
+        // Idempotency return if already created
         if ($idempotencyKey !== '') {
-            $existingStmt = $pdo->prepare('SELECT * FROM transactions WHERE idempotency_key = :ik LIMIT 1');
-            $existingStmt->execute([':ik' => $idempotencyKey]);
-            if ($existing = $existingStmt->fetch()) {
-                Response::ok($existing, 'Transaksi idempoten ditemukan');
+            $ex = $pdo->prepare('SELECT * FROM transactions WHERE idempotency_key = :k LIMIT 1');
+            $ex->execute([':k' => $idempotencyKey]);
+            if ($row = $ex->fetch()) {
+                Response::ok(['transaction' => $row, 'idempotent' => true], 'Transaksi sudah diproses');
             }
         }
 
-        $pStmt = $pdo->prepare('SELECT * FROM products WHERE id = :id AND status = "active" LIMIT 1');
+        // Load payment method
+        $pmStmt = $pdo->prepare('SELECT * FROM payment_methods WHERE code = :c AND enabled = 1 AND allow_checkout = 1 LIMIT 1');
+        $pmStmt->execute([':c' => $payCode]);
+        $pm = $pmStmt->fetch();
+        if (!$pm) {
+            Response::error('Metode pembayaran tidak tersedia', 'INVALID_PAYMENT_METHOD', 400);
+        }
+
+        if ($user === null) {
+            if (($app['settings']['guest_checkout_enabled'] ?? '1') !== '1') {
+                Response::error('Silakan login terlebih dahulu untuk bertransaksi', 'LOGIN_REQUIRED', 401);
+            }
+            if ((int)$pm['requires_login'] === 1 || $pm['method_type'] === 'wallet') {
+                Response::error('Pembayaran dengan Saldo wajib login akun', 'WALLET_REQUIRES_LOGIN', 401);
+            }
+            if ($guestToken === '') {
+                $guestToken = 'GST-' . bin2hex(random_bytes(8));
+            }
+        } elseif ($pm['method_type'] === 'wallet' && (bool)$user['has_trx_pin'] && ($app['settings']['pin_trx_enabled'] ?? '1') === '1') {
+            $pinStmt = $pdo->prepare('SELECT trx_pin_hash FROM users WHERE id = :id LIMIT 1');
+            $pinStmt->execute([':id' => $user['id']]);
+            if ($trxPin === '' || !Security::verifyPassword($trxPin, (string)$pinStmt->fetchColumn())) {
+                Response::error('PIN Transaksi wajib diisi dengan benar', 'INVALID_TRX_PIN', 403);
+            }
+        }
+
+        // Load product strictly from DB (never trust client price)
+        $pStmt = $pdo->prepare('SELECT * FROM products WHERE id = :id AND status = "active" AND stock > 0 LIMIT 1');
         $pStmt->execute([':id' => $productId]);
         $product = $pStmt->fetch();
         if (!$product) {
-            Response::error('Produk tidak tersedia atau sedang gangguan.', 'PRODUCT_UNAVAILABLE', 404);
+            Response::error('Produk tidak tersedia atau stok habis', 'PRODUCT_UNAVAILABLE', 404);
         }
 
-        $pmStmt = $pdo->prepare('SELECT * FROM payment_methods WHERE code = :c AND enabled = 1 AND allow_checkout = 1 LIMIT 1');
-        $pmStmt->execute([':c' => $paymentCode]);
-        $pm = $pmStmt->fetch();
-        if (!$pm) {
-            Response::error('Metode pembayaran tidak tersedia.', 'PAYMENT_METHOD_INVALID', 400);
-        }
-
-        $sellingPrice = (int)$product['selling_price'];
-        $discount = 0;
-        if ($member !== null && (float)$member['discount_percent'] > 0) {
-            $discount = (int)floor($sellingPrice * ((float)$member['discount_percent'] / 100));
-        }
+        $selling = (int)$product['selling_price'];
+        $discount = $user ? (int)floor($selling * ((float)$user['discount_percent'] / 100)) : 0;
         $adminFee = (int)$pm['admin_fee'];
-        $uniqueCode = ($paymentCode !== 'SALDO' && !empty($settings['unique_order_code'])) ? random_int(11, 299) : 0;
-        $totalAmount = max(100, $sellingPrice - $discount + $adminFee + $uniqueCode);
+        $uniqueCode = in_array($pm['method_type'], ['qris_static', 'bank_transfer', 'ewallet'], true) ? random_int(11, 499) : 0;
+        $totalAmount = max(1, $selling - $discount + $adminFee + $uniqueCode);
         $refId = Security::generateRefId('TRX');
 
-        // Wallet payment check: if insufficient balance, return structured topup prompt payload
-        if ($paymentCode === 'SALDO') {
-            $currentBalance = (int)$member['balance'];
-            if ($currentBalance < $totalAmount) {
-                $shortfall = $totalAmount - $currentBalance;
-                // Create waiting_payment transaction so user can link a topup to auto-process it!
-                $ins = $pdo->prepare(
-                    'INSERT INTO transactions (ref_id, idempotency_key, member_id, device_uuid, product_id, product_code, product_name, destination, capital_price, selling_price, discount_amount, admin_fee, unique_code, total_amount, payment_method_code, payment_status, provider, status, customer_message, expires_at)
-                     VALUES (:ref, :ik, :mid, :du, :pid, :pcode, :pname, :dest, :cap, :sell, :disc, :fee, 0, :tot, "SALDO", "unpaid", :prov, "waiting_payment", "Menunggu Top Up saldo untuk diproses otomatis.", DATE_ADD(NOW(), INTERVAL 30 MINUTE))'
-                );
-                $ins->execute([
-                    ':ref' => $refId,
-                    ':ik' => $idempotencyKey !== '' ? $idempotencyKey : null,
-                    ':mid' => $member['id'],
-                    ':du' => $deviceUuid,
-                    ':pid' => $product['id'],
-                    ':pcode' => $product['code'],
-                    ':pname' => $product['name'],
-                    ':dest' => $destination,
-                    ':cap' => (int)$product['capital_price'],
-                    ':sell' => $sellingPrice,
-                    ':disc' => $discount,
-                    ':fee' => $adminFee,
-                    ':tot' => $totalAmount,
-                    ':prov' => $product['provider'],
-                ]);
+        $isWallet = $pm['method_type'] === 'wallet';
+        $initialStatus = $isWallet ? 'processing' : 'waiting_payment';
+        $payStatus = $isWallet ? 'paid' : 'unpaid';
 
-                Response::ok([
-                    'insufficient_balance' => true,
-                    'current_balance' => $currentBalance,
-                    'required_amount' => $totalAmount,
-                    'shortfall' => $shortfall,
-                    'linked_transaction_ref' => $refId,
-                    'message' => 'Saldo tidak mencukupi. Top Up minimal Rp ' . number_format($shortfall, 0, ',', '.') . ' agar transaksi ini diproses otomatis saat ACC.',
-                ], 'Saldo tidak mencukupi', 200);
+        $pdo->beginTransaction();
+        try {
+            if ($isWallet) {
+                WalletService::mutate(
+                    $pdo,
+                    (int)$user['id'],
+                    -$totalAmount,
+                    'debit_trx',
+                    'DEBIT-' . $refId,
+                    'Pembelian ' . $product['name'] . ' (' . $destination . ')',
+                    $refId,
+                    'user:' . $user['id']
+                );
             }
 
-            // Deduct atomically and dispatch to H2H provider
             $pdo->prepare(
-                'INSERT INTO transactions (ref_id, idempotency_key, member_id, device_uuid, product_id, product_code, product_name, destination, capital_price, selling_price, discount_amount, admin_fee, unique_code, total_amount, payment_method_code, payment_status, provider, status, customer_message)
-                 VALUES (:ref, :ik, :mid, :du, :pid, :pcode, :pname, :dest, :cap, :sell, :disc, :fee, 0, :tot, "SALDO", "paid", :prov, "processing", "Memproses ke provider...")'
+                'INSERT INTO transactions (
+                    ref_id, idempotency_key, user_id, guest_token, device_uuid, category_id, product_id, product_code,
+                    product_name, destination, capital_price, selling_price, discount_amount, admin_fee, unique_code,
+                    total_amount, payment_method_code, payment_status, provider_code, status, expires_at
+                 ) VALUES (
+                    :ref, :ikey, :uid, :gtok, :dev, :cid, :pid, :pcode,
+                    :pname, :dest, :cap, :sell, :disc, :fee, :uniq,
+                    :tot, :pm, :pst, :prov, :st, DATE_ADD(NOW(), INTERVAL 30 MINUTE)
+                 )'
             )->execute([
                 ':ref' => $refId,
-                ':ik' => $idempotencyKey !== '' ? $idempotencyKey : null,
-                ':mid' => $member['id'],
-                ':du' => $deviceUuid,
+                ':ikey' => $idempotencyKey !== '' ? $idempotencyKey : null,
+                ':uid' => $user ? $user['id'] : null,
+                ':gtok' => $user ? null : $guestToken,
+                ':dev' => $h['device_uuid'] ?: null,
+                ':cid' => $product['category_id'],
                 ':pid' => $product['id'],
                 ':pcode' => $product['code'],
                 ':pname' => $product['name'],
                 ':dest' => $destination,
                 ':cap' => (int)$product['capital_price'],
-                ':sell' => $sellingPrice,
+                ':sell' => $selling,
                 ':disc' => $discount,
                 ':fee' => $adminFee,
+                ':uniq' => $uniqueCode,
                 ':tot' => $totalAmount,
-                ':prov' => $product['provider'],
+                ':pm' => $pm['code'],
+                ':pst' => $payStatus,
+                ':prov' => $product['provider_code'],
+                ':st' => $initialStatus,
             ]);
             $trxId = (int)$pdo->lastInsertId();
 
-            WalletService::mutate(
-                $pdo,
-                (int)$member['id'],
-                -$totalAmount,
-                'debit_trx',
-                'TRX-DEBIT-' . $refId,
-                "Pembelian {$product['name']} ({$destination})",
-                $refId,
-                'member:' . $member['id']
-            );
+            $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, NULL, :st, :n, :a)')
+                ->execute([':tid' => $trxId, ':st' => $initialStatus, ':n' => 'Transaksi dibuat via ' . $pm['name'], ':a' => $user ? ('user:' . $user['id']) : 'guest']);
 
-            $finalTrx = self::dispatchToProvider($pdo, $trxId);
-            Response::ok($finalTrx, 'Transaksi diproses', 201);
+            $pdo->commit();
+        } catch (RuntimeException $e) {
+            $pdo->rollBack();
+            if ($e->getMessage() === 'SALDO_TIDAK_CUKUP') {
+                $shortfall = max(1000, $totalAmount - (int)($user['balance'] ?? 0));
+                Response::ok([
+                    'insufficient_balance' => true,
+                    'shortfall' => $shortfall,
+                    'linked_transaction_ref' => $refId,
+                ], 'Saldo tidak mencukupi. Silakan Top Up kekurangan Rp ' . number_format((float)$shortfall, 0, ',', '.'));
+            }
+            Response::error('Gagal memproses transaksi', 'TRX_FAILED', 500);
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            Security::logError($pdo, 'create_trx', $e->getMessage());
+            Response::error('Terjadi kesalahan sistem saat membuat transaksi', 'TRX_ERROR', 500);
         }
 
-        // Manual / QRIS / Bank Transfer checkout (also available for Guests)
-        $autoCancel = max(10, (int)($settings['auto_cancel_minutes'] ?? 30));
-        $pdo->prepare(
-            'INSERT INTO transactions (ref_id, idempotency_key, member_id, guest_token, device_uuid, product_id, product_code, product_name, destination, capital_price, selling_price, discount_amount, admin_fee, unique_code, total_amount, payment_method_code, payment_status, provider, status, customer_message, expires_at)
-             VALUES (:ref, :ik, :mid, :gt, :du, :pid, :pcode, :pname, :dest, :cap, :sell, :disc, :fee, :uc, :tot, :pm, "unpaid", :prov, "waiting_payment", "Silakan lakukan pembayaran sesuai nominal lalu unggah bukti bayar.", DATE_ADD(NOW(), INTERVAL :mins MINUTE))'
-        )->execute([
-            ':ref' => $refId,
-            ':ik' => $idempotencyKey !== '' ? $idempotencyKey : null,
-            ':mid' => $member ? $member['id'] : null,
-            ':gt' => $member === null ? ($guestToken ?: Security::generateToken(16)) : null,
-            ':du' => $deviceUuid,
-            ':pid' => $product['id'],
-            ':pcode' => $product['code'],
-            ':pname' => $product['name'],
-            ':dest' => $destination,
-            ':cap' => (int)$product['capital_price'],
-            ':sell' => $sellingPrice,
-            ':disc' => $discount,
-            ':fee' => $adminFee,
-            ':uc' => $uniqueCode,
-            ':tot' => $totalAmount,
-            ':pm' => $paymentCode,
-            ':prov' => $product['provider'],
-            ':mins' => $autoCancel,
-        ]);
-        $trxId = (int)$pdo->lastInsertId();
-        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id');
-        $stmt->execute([':id' => $trxId]);
-        $trx = $stmt->fetch();
-        $trx['payment_info'] = $pm;
+        // If paid immediately with wallet, dispatch to H2H provider right away
+        if ($isWallet) {
+            self::dispatchToProvider($pdo, $trxId, $product, $refId, $destination, $user);
+        }
 
-        Response::ok($trx, 'Invoice transaksi berhasil dibuat', 201);
+        $tStmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id LIMIT 1');
+        $tStmt->execute([':id' => $trxId]);
+        $trx = $tStmt->fetch();
+
+        Response::ok(array_merge($trx ?: [], [
+            'transaction' => $trx,
+            'payment_method' => $pm,
+            'guest_token' => $user ? null : $guestToken,
+        ]), $isWallet ? 'Transaksi sedang diproses' : 'Silakan selesaikan pembayaran', 201);
     }
 
-    public static function dispatchToProvider(PDO $pdo, int $trxId): array
+    /** POST /api/v1/transactions/{ref_id}/proof — Upload manual payment proof for non-wallet checkout */
+    public static function uploadTransactionProof(PDO $pdo, string $refId): never
     {
-        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id LIMIT 1');
-        $stmt->execute([':id' => $trxId]);
+        $user = AuthMiddleware::optionalUser($pdo);
+        $guestToken = trim((string)($_POST['guest_token'] ?? $_GET['guest_token'] ?? ''));
+
+        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r LIMIT 1');
+        $stmt->execute([':r' => $refId]);
         $trx = $stmt->fetch();
         if (!$trx) {
-            throw new RuntimeException('Transaksi tidak ditemukan');
+            Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
         }
-        $pStmt = $pdo->prepare('SELECT * FROM products WHERE id = :pid LIMIT 1');
-        $pStmt->execute([':pid' => $trx['product_id']]);
-        $product = $pStmt->fetch();
-
-        $provider = strtolower((string)$trx['provider']);
-        if ($provider === 'okeconnect') {
-            $res = OkeConnectService::sendTransaction($pdo, $trx, $product);
-        } elseif ($provider === 'digiflazz') {
-            $res = DigiflazzService::sendTransaction($pdo, $trx, $product);
-        } else {
-            $res = [
-                'status' => 'pending',
-                'provider_status' => 'manual_queue',
-                'serial_number' => null,
-                'customer_message' => 'Pesanan masuk antrean proses manual admin.',
-                'raw' => 'manual',
-            ];
+        $authorized = ($user && (int)$trx['user_id'] === (int)$user['id'])
+            || ($guestToken !== '' && $trx['guest_token'] === $guestToken);
+        if (!$authorized) {
+            Response::error('Akses transaksi ditolak', 'FORBIDDEN', 403);
+        }
+        if (empty($_FILES['proof'])) {
+            Response::error('Foto bukti pembayaran wajib dipilih', 'MISSING_PROOF', 400);
         }
 
-        $pdo->prepare(
-            'UPDATE transactions
-             SET status = :st, provider_status = :pst, serial_number = :sn,
-                 customer_message = :cm, provider_raw_response = :raw
-             WHERE id = :id'
-        )->execute([
-            ':st' => $res['status'],
-            ':pst' => $res['provider_status'],
-            ':sn' => $res['serial_number'],
-            ':cm' => $res['customer_message'],
-            ':raw' => mb_substr((string)$res['raw'], 0, 4000),
-            ':id' => $trxId,
-        ]);
+        $path = Security::saveUploadedImage($_FILES['proof'], 'trx_proofs');
+        $pdo->prepare('UPDATE transactions SET proof_image_url = :p, status = "waiting_confirmation", payment_status = "waiting_confirmation" WHERE id = :id')
+            ->execute([':p' => $path, ':id' => $trx['id']]);
+        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, "waiting_confirmation", "Bukti bayar diunggah", :a)')
+            ->execute([':tid' => $trx['id'], ':sf' => $trx['status'], ':a' => $user ? ('user:' . $user['id']) : 'guest']);
 
-        // Auto-refund ONLY on definitive FAILED status (never on pending_review!)
-        if ($res['status'] === 'failed' && !empty($trx['member_id']) && $trx['payment_status'] === 'paid') {
-            WalletService::mutate(
-                $pdo,
-                (int)$trx['member_id'],
-                (int)$trx['total_amount'],
-                'refund',
-                'TRX-REFUND-' . $trx['ref_id'],
-                "Refund otomatis transaksi gagal {$trx['ref_id']}",
-                $trx['ref_id'],
-                'provider_auto_refund'
-            );
-            $pdo->prepare("UPDATE transactions SET status = 'refunded', payment_status = 'refunded' WHERE id = :id")
-                ->execute([':id' => $trxId]);
-        }
-
-        // Reward points on success
-        if ($res['status'] === 'success' && !empty($trx['member_id'])) {
-            $earnedPts = max(1, (int)floor((int)$trx['total_amount'] / 10000) * 5);
-            WalletService::addPoints($pdo, (int)$trx['member_id'], $earnedPts, "Bonus transaksi {$trx['ref_id']}", $trx['ref_id']);
-        }
-
-        $finalStmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id LIMIT 1');
-        $finalStmt->execute([':id' => $trxId]);
-        return $finalStmt->fetch() ?: $trx;
+        Response::ok(['proof_image_url' => $path, 'status' => 'waiting_confirmation'], 'Bukti pembayaran berhasil diunggah. Menunggu verifikasi admin.');
     }
 
-    public static function getHistory(PDO $pdo): never
+    /** GET /api/v1/transactions (supports ?status=&category_id=&date_from=&date_to=&guest_token=) */
+    public static function transactions(PDO $pdo): never
     {
-        $member = AuthMiddleware::optionalMember($pdo);
+        $user = AuthMiddleware::optionalUser($pdo);
         $guestToken = trim((string)($_GET['guest_token'] ?? ''));
-        $status = trim((string)($_GET['status'] ?? ''));
-
-        if ($member) {
-            $sql = 'SELECT * FROM transactions WHERE member_id = :mid';
-            $params = [':mid' => $member['id']];
-        } elseif ($guestToken !== '') {
-            $sql = 'SELECT * FROM transactions WHERE guest_token = :gt';
-            $params = [':gt' => $guestToken];
-        } else {
-            Response::ok([], 'Riwayat transaksi kosong');
+        if (!$user && $guestToken === '') {
+            Response::ok([]);
         }
 
-        if ($status !== '' && $status !== 'all') {
-            $sql .= ' AND status = :st';
-            $params[':st'] = $status;
+        $sql = 'SELECT t.id, t.ref_id, t.category_id, c.name AS category_name, t.product_name, t.destination,
+                       t.total_amount, t.payment_method_code, t.payment_status, t.status, t.serial_number,
+                       t.customer_message, t.proof_image_url, t.created_at
+                FROM transactions t
+                LEFT JOIN categories c ON c.id = t.category_id
+                WHERE ' . ($user ? 't.user_id = :owner' : 't.guest_token = :owner');
+        $params = [':owner' => $user ? $user['id'] : $guestToken];
+
+        if (!empty($_GET['status'])) {
+            $sql .= ' AND t.status = :st';
+            $params[':st'] = trim((string)$_GET['status']);
         }
-        $sql .= ' ORDER BY id DESC LIMIT 100';
+        if (!empty($_GET['category_id'])) {
+            $sql .= ' AND t.category_id = :cid';
+            $params[':cid'] = (int)$_GET['category_id'];
+        }
+        if (!empty($_GET['date_from'])) {
+            $sql .= ' AND DATE(t.created_at) >= :df';
+            $params[':df'] = trim((string)$_GET['date_from']);
+        }
+        if (!empty($_GET['date_to'])) {
+            $sql .= ' AND DATE(t.created_at) <= :dt';
+            $params[':dt'] = trim((string)$_GET['date_to']);
+        }
+        $sql .= ' ORDER BY t.id DESC LIMIT 100';
 
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
-        Response::ok($stmt->fetchAll(), 'Riwayat transaksi berhasil dimuat');
+        Response::ok($stmt->fetchAll());
     }
 
-    public static function getRecap(PDO $pdo): never
+    /** GET /api/v1/transactions/{ref_id} */
+    public static function transactionDetail(PDO $pdo, string $refId): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $period = trim((string)($_GET['period'] ?? 'month')); // today | month | all
-        $dateClause = '';
-        if ($period === 'today') {
-            $dateClause = ' AND DATE(created_at) = CURDATE()';
-        } elseif ($period === 'month') {
-            $dateClause = ' AND YEAR(created_at) = YEAR(CURDATE()) AND MONTH(created_at) = MONTH(CURDATE())';
+        $user = AuthMiddleware::optionalUser($pdo);
+        $guestToken = trim((string)($_GET['guest_token'] ?? ''));
+        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r LIMIT 1');
+        $stmt->execute([':r' => $refId]);
+        $trx = $stmt->fetch();
+        if (!$trx) {
+            Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
         }
+        $ok = ($user && (int)$trx['user_id'] === (int)$user['id'])
+            || ($guestToken !== '' && $trx['guest_token'] === $guestToken);
+        if (!$ok) {
+            Response::error('Anda tidak memiliki akses ke transaksi ini', 'FORBIDDEN', 403);
+        }
+        unset($trx['capital_price'], $trx['provider_raw_response']);
+        Response::ok(['transaction' => $trx]);
+    }
+
+    /** GET /api/v1/recap */
+    public static function recap(PDO $pdo): never
+    {
+        $user = AuthMiddleware::requireUser($pdo);
+        $period = $_GET['period'] ?? 'month';
+        $dateFilter = match ($period) {
+            'today' => 'AND DATE(created_at) = CURDATE()',
+            'all' => '',
+            default => 'AND YEAR(created_at) = YEAR(CURDATE()) AND MONTH(created_at) = MONTH(CURDATE())',
+        };
 
         $stmt = $pdo->prepare(
             "SELECT
                 COUNT(*) AS total_count,
                 SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success_count,
-                SUM(CASE WHEN status IN ('pending','processing','waiting_payment','waiting_confirmation','pending_review') THEN 1 ELSE 0 END) AS pending_count,
+                SUM(CASE WHEN status IN ('pending','processing','pending_review','waiting_payment','waiting_confirmation') THEN 1 ELSE 0 END) AS pending_count,
                 SUM(CASE WHEN status IN ('failed','cancelled','refunded') THEN 1 ELSE 0 END) AS failed_count,
-                COALESCE(SUM(CASE WHEN status = 'success' THEN total_amount ELSE 0 END), 0) AS total_spent
-             FROM transactions WHERE member_id = :mid {$dateClause}"
+                COALESCE(SUM(CASE WHEN status = 'success' THEN total_amount ELSE 0 END), 0) AS total_spend,
+                COALESCE(SUM(CASE WHEN status = 'success' THEN discount_amount ELSE 0 END), 0) AS total_savings
+             FROM transactions
+             WHERE user_id = :uid {$dateFilter}"
         );
-        $stmt->execute([':mid' => $member['id']]);
+        $stmt->execute([':uid' => $user['id']]);
         $summary = $stmt->fetch();
+
+        $catStmt = $pdo->prepare(
+            "SELECT c.name AS category_name, COUNT(*) AS count, COALESCE(SUM(t.total_amount),0) AS amount
+             FROM transactions t INNER JOIN categories c ON c.id = t.category_id
+             WHERE t.user_id = :uid AND t.status = 'success' {$dateFilter}
+             GROUP BY t.category_id, c.name ORDER BY amount DESC"
+        );
+        $catStmt->execute([':uid' => $user['id']]);
 
         Response::ok([
             'period' => $period,
@@ -351,133 +371,241 @@ class TransactionController
             'success_count' => (int)$summary['success_count'],
             'pending_count' => (int)$summary['pending_count'],
             'failed_count' => (int)$summary['failed_count'],
-            'total_spent' => (int)$summary['total_spent'],
-            'current_balance' => (int)$member['balance'],
-            'points' => (int)$member['points'],
-        ], 'Rekap transaksi berhasil dimuat');
+            'total_spent' => (int)$summary['total_spend'],
+            'total_savings' => (int)$summary['total_savings'],
+            'summary' => [
+                'total_count' => (int)$summary['total_count'],
+                'success_count' => (int)$summary['success_count'],
+                'pending_count' => (int)$summary['pending_count'],
+                'failed_count' => (int)$summary['failed_count'],
+                'total_spend' => (int)$summary['total_spend'],
+                'total_savings' => (int)$summary['total_savings'],
+            ],
+            'by_category' => $catStmt->fetchAll(),
+            'wallet' => [
+                'balance' => (int)$user['balance'],
+                'points' => (int)$user['points'],
+            ],
+        ]);
     }
 
+    /** GET /api/v1/wallet/history */
+    public static function walletHistory(PDO $pdo): never
+    {
+        $user = AuthMiddleware::requireUser($pdo);
+        $stmt = $pdo->prepare('SELECT id, type, amount, balance_before, balance_after, reference_id, description, created_at FROM wallet_ledgers WHERE user_id = :uid ORDER BY id DESC LIMIT 100');
+        $stmt->execute([':uid' => $user['id']]);
+        $topups = $pdo->prepare('SELECT id, topup_code, payment_method_code, amount, admin_fee, unique_code, total_pay, status, proof_image_url, created_at FROM topups WHERE user_id = :uid ORDER BY id DESC LIMIT 30');
+        $topups->execute([':uid' => $user['id']]);
+
+        Response::ok([
+            'balance' => (int)$user['balance'],
+            'points' => (int)$user['points'],
+            'ledgers' => $stmt->fetchAll(),
+            'topups' => $topups->fetchAll(),
+        ]);
+    }
+
+    /** POST /api/v1/wallet/topup */
     public static function createTopup(PDO $pdo): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $app = AuthMiddleware::getApplication($pdo);
-        $settings = $app['settings'];
-        $body = Response::jsonBody();
+        Security::enforceRateLimit($pdo, 'create_topup', 20);
+        $user = AuthMiddleware::requireUser($pdo);
+        $b = Response::jsonBody();
 
-        $amount = (int)($body['amount'] ?? 0);
-        $paymentCode = strtoupper(trim((string)($body['payment_method_code'] ?? 'QRIS')));
-        $linkedRef = trim((string)($body['linked_transaction_ref'] ?? ''));
-
+        $amount = (int)($b['amount'] ?? 0);
+        $payCode = trim((string)($b['payment_method_code'] ?? 'qris_skyzz'));
         $pmStmt = $pdo->prepare('SELECT * FROM payment_methods WHERE code = :c AND enabled = 1 AND allow_topup = 1 LIMIT 1');
-        $pmStmt->execute([':c' => $paymentCode]);
+        $pmStmt->execute([':c' => $payCode]);
         $pm = $pmStmt->fetch();
         if (!$pm) {
-            Response::error('Metode Top Up tidak valid.', 'INVALID_TOPUP_METHOD', 400);
+            Response::error('Metode top up tidak tersedia', 'INVALID_TOPUP_METHOD', 400);
         }
         if ($amount < (int)$pm['min_amount'] || $amount > (int)$pm['max_amount']) {
-            Response::error('Nominal top up di luar batas ketentuan (Rp ' . number_format((float)$pm['min_amount']) . ' - Rp ' . number_format((float)$pm['max_amount']) . ').', 'INVALID_AMOUNT', 422);
+            Response::error('Nominal top up di luar batas yang diizinkan (Rp ' . number_format((float)$pm['min_amount'], 0, ',', '.') . ' - Rp ' . number_format((float)$pm['max_amount'], 0, ',', '.') . ')', 'INVALID_TOPUP_AMOUNT', 422);
         }
 
-        if (!empty($settings['prevent_double_topup'])) {
-            $dup = $pdo->prepare("SELECT id FROM topups WHERE member_id = :mid AND status IN ('pending','waiting_confirmation') AND created_at > DATE_SUB(NOW(), INTERVAL 2 MINUTE) LIMIT 1");
-            $dup->execute([':mid' => $member['id']]);
-            if ($dup->fetch()) {
-                Response::error('Anda masih memiliki permintaan top up aktif. Mohon selesaikan atau tunggu 2 menit.', 'DOUBLE_TOPUP_PREVENTED', 429);
-            }
-        }
-
-        $adminFee = (int)$pm['admin_fee'];
-        $uniqueCode = random_int(11, 499);
-        $totalPay = $amount + $adminFee + $uniqueCode;
+        $fee = (int)$pm['admin_fee'];
+        $unique = random_int(11, 499);
+        $totalPay = $amount + $fee + $unique;
         $code = Security::generateRefId('TOP');
 
+        $linkedRef = trim((string)($b['linked_transaction_ref'] ?? ''));
         $pdo->prepare(
-            'INSERT INTO topups (topup_code, member_id, payment_method_code, amount, admin_fee, unique_code, total_pay, status, linked_transaction_ref, expires_at)
-             VALUES (:code, :mid, :pm, :amt, :fee, :uc, :tot, "pending", :lref, DATE_ADD(NOW(), INTERVAL 60 MINUTE))'
+            'INSERT INTO topups (topup_code, user_id, payment_method_code, amount, admin_fee, unique_code, total_pay, linked_transaction_ref, status, expires_at)
+             VALUES (:c, :uid, :pm, :amt, :fee, :uniq, :tot, :lref, "pending", DATE_ADD(NOW(), INTERVAL 2 HOUR))'
         )->execute([
-            ':code' => $code,
-            ':mid' => $member['id'],
-            ':pm' => $paymentCode,
+            ':c' => $code,
+            ':uid' => $user['id'],
+            ':pm' => $pm['code'],
             ':amt' => $amount,
-            ':fee' => $adminFee,
-            ':uc' => $uniqueCode,
+            ':fee' => $fee,
+            ':uniq' => $unique,
             ':tot' => $totalPay,
             ':lref' => $linkedRef !== '' ? $linkedRef : null,
         ]);
-
-        $id = (int)$pdo->lastInsertId();
-        $stmt = $pdo->prepare('SELECT * FROM topups WHERE id = :id');
-        $stmt->execute([':id' => $id]);
-        $row = $stmt->fetch();
-        $row['payment_info'] = $pm;
-
-        Response::ok($row, 'Permintaan Top Up berhasil dibuat', 201);
-    }
-
-    public static function uploadTopupProof(PDO $pdo, int $topupId): never
-    {
-        $member = AuthMiddleware::requireMember($pdo);
-        $stmt = $pdo->prepare('SELECT * FROM topups WHERE id = :id AND member_id = :mid LIMIT 1');
-        $stmt->execute([':id' => $topupId, ':mid' => $member['id']]);
-        $topup = $stmt->fetch();
-        if (!$topup) {
-            Response::error('Data Top Up tidak ditemukan.', 'TOPUP_NOT_FOUND', 404);
-        }
-        if (empty($_FILES['proof'])) {
-            Response::error('File bukti transfer (field: proof) wajib diunggah.', 'PROOF_REQUIRED', 422);
-        }
-
-        $savedPath = Security::saveUploadedImage($_FILES['proof'], 'proofs');
-        $pdo->prepare("UPDATE topups SET proof_image_url = :url, status = 'waiting_confirmation' WHERE id = :id")
-            ->execute([':url' => $savedPath, ':id' => $topupId]);
+        $topupId = (int)$pdo->lastInsertId();
 
         Response::ok([
             'id' => $topupId,
-            'proof_image_url' => $savedPath,
-            'status' => 'waiting_confirmation',
-        ], 'Bukti transfer berhasil diunggah dan menunggu konfirmasi admin.');
+            'topup_code' => $code,
+            'amount' => $amount,
+            'admin_fee' => $fee,
+            'unique_code' => $unique,
+            'total_pay' => $totalPay,
+            'status' => 'pending',
+            'payment_method' => $pm,
+        ], 'Permintaan top up berhasil dibuat', 201);
     }
 
-    public static function getWalletHistory(PDO $pdo): never
+    /** POST /api/v1/wallet/topup/{idOrCode}/proof */
+    public static function uploadTopupProof(PDO $pdo, string $topupCode): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $ledger = $pdo->prepare('SELECT * FROM wallet_transactions WHERE member_id = :mid ORDER BY id DESC LIMIT 100');
-        $ledger->execute([':mid' => $member['id']]);
-        $topups = $pdo->prepare('SELECT * FROM topups WHERE member_id = :mid ORDER BY id DESC LIMIT 50');
-        $topups->execute([':mid' => $member['id']]);
+        $user = AuthMiddleware::requireUser($pdo);
+        $stmt = ctype_digit($topupCode)
+            ? $pdo->prepare('SELECT * FROM topups WHERE id = :c AND user_id = :uid LIMIT 1')
+            : $pdo->prepare('SELECT * FROM topups WHERE topup_code = :c AND user_id = :uid LIMIT 1');
+        $stmt->execute([':c' => ctype_digit($topupCode) ? (int)$topupCode : $topupCode, ':uid' => $user['id']]);
+        $topup = $stmt->fetch();
+        if (!$topup) {
+            Response::error('Data top up tidak ditemukan', 'TOPUP_NOT_FOUND', 404);
+        }
+        if (empty($_FILES['proof'])) {
+            Response::error('Foto bukti transfer wajib dipilih', 'MISSING_PROOF', 400);
+        }
+        $path = Security::saveUploadedImage($_FILES['proof'], 'topups');
+        $pdo->prepare('UPDATE topups SET proof_image_url = :p, status = "waiting_confirmation" WHERE id = :id')
+            ->execute([':p' => $path, ':id' => $topup['id']]);
 
-        Response::ok([
-            'balance' => (int)$member['balance'],
-            'points' => (int)$member['points'],
-            'ledger' => $ledger->fetchAll(),
-            'topups' => $topups->fetchAll(),
-        ], 'Mutasi saldo berhasil dimuat');
+        Response::ok(['proof_image_url' => $path, 'status' => 'waiting_confirmation'], 'Bukti top up berhasil diunggah');
     }
 
+    /** POST /api/v1/points/convert */
     public static function convertPoints(PDO $pdo): never
     {
-        $member = AuthMiddleware::requireMember($pdo);
-        $app = AuthMiddleware::getApplication($pdo);
-        $rate = max(1, (int)($app['settings']['point_to_rupiah'] ?? 10));
-        $body = Response::jsonBody();
-        $pointsToConvert = (int)($body['points'] ?? 0);
+        $user = AuthMiddleware::requireUser($pdo);
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $rate = max(1, (int)($app['settings']['point_to_idr_rate'] ?? 10));
+        $b = Response::jsonBody();
+        $pts = (int)($b['points'] ?? 0);
 
-        if ($pointsToConvert < 10 || $pointsToConvert > (int)$member['points']) {
-            Response::error('Minimal penukaran 10 poin dan tidak boleh melebihi poin Anda.', 'INVALID_POINTS', 422);
+        if ($pts < 100) {
+            Response::error('Minimal penukaran 100 poin', 'MIN_POINTS', 422);
+        }
+        if ($pts > (int)$user['points']) {
+            Response::error('Jumlah poin tidak mencukupi', 'INSUFFICIENT_POINTS', 400);
         }
 
-        $rupiah = $pointsToConvert * $rate;
+        $idrValue = $pts * $rate;
         $ref = Security::generateRefId('PTS');
-
         $pdo->beginTransaction();
         try {
-            $remaining = WalletService::addPoints($pdo, (int)$member['id'], -$pointsToConvert, "Tukar {$pointsToConvert} poin ke saldo", $ref);
-            $wallet = WalletService::mutate($pdo, (int)$member['id'], $rupiah, 'point_convert', 'PTS-CVT-' . $ref, "Konversi {$pointsToConvert} poin menjadi Rp " . number_format($rupiah), $ref, 'member:' . $member['id']);
+            WalletService::addPoints($pdo, (int)$user['id'], -$pts, 'Tukar poin ke saldo Rp ' . number_format((float)$idrValue, 0, ',', '.'), $ref);
+            $res = WalletService::mutate($pdo, (int)$user['id'], $idrValue, 'point_convert', 'PTSCONV-' . $ref, "Konversi {$pts} poin ke saldo", $ref, 'user:' . $user['id']);
             $pdo->commit();
-            Response::ok(['balance' => $wallet['balance_after'], 'points' => $remaining, 'converted_rupiah' => $rupiah], 'Poin berhasil ditukar ke saldo!');
+            Response::ok(['converted_idr' => $idrValue, 'balance_after' => $res['balance_after']], 'Poin berhasil ditukar menjadi saldo');
         } catch (Throwable $e) {
             $pdo->rollBack();
-            Response::error('Gagal menukar poin: ' . $e->getMessage(), 'POINT_CONVERT_FAILED', 500);
+            Response::error('Gagal menukar poin', 'POINT_CONVERT_FAILED', 500);
+        }
+    }
+
+    /** Dispatch a paid transaction to OkeConnect or Digiflazz H2H */
+    public static function dispatchToProvider(PDO $pdo, int $trxId, array $product, string $refId, string $destination, ?array $user): void
+    {
+        $provCode = $product['provider_code'] ?? 'okeconnect';
+        $cfg = $provCode === 'digiflazz' ? DigiflazzService::getConfig($pdo) : OkeConnectService::getConfig($pdo);
+        if (!$cfg) {
+            return;
+        }
+        $res = $provCode === 'digiflazz'
+            ? DigiflazzService::createOrder($pdo, $cfg, $refId, (string)$product['provider_sku'], $destination)
+            : OkeConnectService::createOrder($pdo, $cfg, $refId, (string)$product['provider_sku'], $destination);
+
+        $pdo->prepare(
+            'UPDATE transactions SET status = :st, provider_trx_id = :ptid, provider_status = :pst,
+             serial_number = :sn, customer_message = :msg, provider_raw_response = :raw WHERE id = :id'
+        )->execute([
+            ':st' => $res['status'],
+            ':ptid' => $res['provider_trx_id'],
+            ':pst' => $res['status'],
+            ':sn' => $res['serial_number'],
+            ':msg' => $res['message'],
+            ':raw' => $res['raw'],
+            ':id' => $trxId,
+        ]);
+        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, "processing", :st, :n, "h2h")')
+            ->execute([':tid' => $trxId, ':st' => $res['status'], ':n' => $res['message']]);
+
+        // If H2H failed immediately, auto-refund member wallet
+        if ($res['status'] === 'failed' && $user) {
+            $tStmt = $pdo->prepare('SELECT total_amount, payment_method_code FROM transactions WHERE id = :id');
+            $tStmt->execute([':id' => $trxId]);
+            $tRow = $tStmt->fetch();
+            if ($tRow && $tRow['payment_method_code'] === 'saldo') {
+                WalletService::mutate($pdo, (int)$user['id'], (int)$tRow['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund otomatis transaksi gagal ' . $refId, $refId, 'system');
+                $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded" WHERE id = :id')->execute([':id' => $trxId]);
+            }
+        } elseif ($res['status'] === 'success' && $user) {
+            $pts = max(1, (int)floor((int)$product['selling_price'] / 5000) * (int)round((float)($user['points_multiplier'] ?? 1)));
+            WalletService::addPoints($pdo, (int)$user['id'], $pts, 'Reward transaksi ' . $refId, $refId);
+        }
+    }
+
+    /** POST /api/v1/callbacks/digiflazz */
+    public static function digiflazzCallback(PDO $pdo): never
+    {
+        $raw = file_get_contents('php://input') ?: '';
+        $cfg = DigiflazzService::getConfig($pdo);
+        $sig = $_SERVER['HTTP_X_HUB_SIGNATURE'] ?? '';
+        if (!$cfg || !DigiflazzService::verifyWebhookSignature($raw, (string)$cfg['webhook_secret'], $sig)) {
+            Response::error('Invalid webhook signature', 'INVALID_SIGNATURE', 401);
+        }
+        $decoded = json_decode($raw, true);
+        $data = $decoded['data'] ?? [];
+        $refId = trim((string)($data['ref_id'] ?? ''));
+        if ($refId !== '') {
+            self::applyProviderCallback($pdo, $refId, strtolower((string)($data['status'] ?? '')), (string)($data['sn'] ?? ''), (string)($data['message'] ?? ''), $raw);
+        }
+        Response::ok(['received' => true]);
+    }
+
+    /** GET/POST /api/v1/callbacks/okeconnect */
+    public static function okeconnectCallback(PDO $pdo): never
+    {
+        $cfg = OkeConnectService::getConfig($pdo);
+        $secret = trim((string)($_GET['secret'] ?? $_POST['secret'] ?? ''));
+        if (!$cfg || trim((string)$cfg['webhook_secret']) === '' || !hash_equals((string)$cfg['webhook_secret'], $secret)) {
+            Response::error('Invalid callback secret', 'INVALID_SECRET', 401);
+        }
+        $msg = trim((string)($_GET['message'] ?? $_POST['message'] ?? ''));
+        $refId = trim((string)($_GET['refid'] ?? $_POST['refid'] ?? ''));
+        if ($refId !== '') {
+            $lower = strtolower($msg);
+            $st = str_contains($lower, 'sukses') ? 'sukses' : (str_contains($lower, 'gagal') ? 'gagal' : 'pending');
+            $sn = preg_match('/SN[:\s]*([^\s,.;]+)/i', $msg, $m) ? $m[1] : '';
+            self::applyProviderCallback($pdo, $refId, $st, $sn, $msg, $msg);
+        }
+        Response::ok(['received' => true]);
+    }
+
+    private static function applyProviderCallback(PDO $pdo, string $refId, string $rawStatus, string $sn, string $msg, string $rawBody): void
+    {
+        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r LIMIT 1');
+        $stmt->execute([':r' => $refId]);
+        $trx = $stmt->fetch();
+        if (!$trx || in_array($trx['status'], ['success', 'refunded'], true)) {
+            return;
+        }
+        $newStatus = $rawStatus === 'sukses' ? 'success' : ($rawStatus === 'gagal' ? 'failed' : 'pending');
+        $pdo->prepare('UPDATE transactions SET status = :st, provider_status = :pst, serial_number = COALESCE(NULLIF(:sn,""), serial_number), customer_message = :msg, provider_raw_response = :raw WHERE id = :id')
+            ->execute([':st' => $newStatus, ':pst' => $rawStatus, ':sn' => $sn, ':msg' => mb_substr($msg, 0, 240), ':raw' => mb_substr($rawBody, 0, 1000), ':id' => $trx['id']]);
+        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, "webhook")')
+            ->execute([':tid' => $trx['id'], ':sf' => $trx['status'], ':st' => $newStatus, ':n' => $msg]);
+
+        if ($newStatus === 'failed' && !empty($trx['user_id']) && $trx['payment_method_code'] === 'saldo') {
+            WalletService::mutate($pdo, (int)$trx['user_id'], (int)$trx['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund webhook gagal ' . $refId, $refId, 'webhook');
+            $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded" WHERE id = :id')->execute([':id' => $trx['id']]);
         }
     }
 }

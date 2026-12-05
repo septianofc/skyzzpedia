@@ -1,11 +1,16 @@
 package com.example
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -15,320 +20,644 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import com.example.core.CustomPageDoc
-import com.example.core.DefaultCustomPages
-import com.example.core.SkyzzConfig
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.core.AppBootstrapConfig
+import com.example.core.ConnectionError
+import com.example.core.EngineResult
+import com.example.core.RenderedPage
 import com.example.core.SkyzzEngine
-import com.example.ui.AppPinLockScreen
+import com.example.ui.AccountDeletionDialog
+import com.example.ui.BootSkeletonScreen
+import com.example.ui.ConnectionErrorScreen
+import com.example.ui.DynamicBottomBar
+import com.example.ui.ForceUpdateScreen
 import com.example.ui.FullCustomWebView
-import com.example.ui.LightweightBottomNavBar
-import com.example.ui.PinSecurityDialog
-import com.example.ui.ServerConfigDialog
-import com.example.ui.SkyzzBridgeCallbacks
+import com.example.ui.MaintenanceScreen
+import com.example.ui.PinLockScreen
+import com.example.ui.PinSetupDialog
+import com.example.ui.SkyzzJsBridgeActions
+import com.example.ui.TrxPinDialog
 import com.example.ui.theme.SkyzzPediaTheme
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private data class PageEntry(val pageId: String, val paramsJson: String = "{}")
+private data class PageEntry(
+    val pageId: String,
+    val paramsJson: String = "{}"
+)
+
+private sealed class BootState {
+    data class Loading(val statusMessage: String) : BootState()
+    data class Error(val error: ConnectionError) : BootState()
+    data class Ready(val config: AppBootstrapConfig) : BootState()
+}
+
+private enum class PickerMode { PROOF, PROFILE_PHOTO }
 
 class MainActivity : ComponentActivity() {
-    private var pendingDeeplink by mutableStateOf<Uri?>(null)
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        pendingDeeplink = intent?.data
-
         val engine = SkyzzEngine(applicationContext)
         setContent {
-            SkyzzFullCustomShell(
-                engine = engine,
-                incomingDeeplink = pendingDeeplink,
-                onDeeplinkConsumed = { pendingDeeplink = null }
-            )
+            SkyzzPediaApp(engine = engine, activity = this)
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        pendingDeeplink = intent.data
     }
 }
 
 @Composable
-private fun SkyzzFullCustomShell(
-    engine: SkyzzEngine,
-    incomingDeeplink: Uri?,
-    onDeeplinkConsumed: () -> Unit
-) {
+private fun SkyzzPediaApp(engine: SkyzzEngine, activity: ComponentActivity) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var config by remember { mutableStateOf(SkyzzConfig()) }
-    var isLocked by remember { mutableStateOf(engine.hasAppPin) }
-    var pageStack by remember { mutableStateOf(listOf(PageEntry("beranda"))) }
-    var currentDoc by remember { mutableStateOf(DefaultCustomPages.renderLocal("beranda", engine)) }
+    var bootState by remember { mutableStateOf<BootState>(BootState.Loading("Memeriksa koneksi internet...")) }
+    var isRetrying by remember { mutableStateOf(false) }
+    var appUnlocked by remember { mutableStateOf(!engine.hasLocalAppPin()) }
+    var pinLockError by remember { mutableStateOf<String?>(null) }
+
+    // Internal navigation state (ZERO Deep Links)
+    val pageStack = remember { mutableStateListOf<PageEntry>() }
+    var activeNavKey by remember { mutableStateOf("") }
+    var activePage by remember { mutableStateOf<RenderedPage?>(null) }
+    var pageLoading by remember { mutableStateOf(false) }
+    var pageError by remember { mutableStateOf<ConnectionError?>(null) }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
 
-    var showServerDialog by remember { mutableStateOf(false) }
-    var showPinDialog by remember { mutableStateOf(false) }
-    var pendingProofUpload by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    // Dialog states
+    var showPinSetup by remember { mutableStateOf(false) }
+    var pendingTrxPinCallback by remember { mutableStateOf<String?>(null) }
+    var showAccountDeletion by remember { mutableStateOf(false) }
 
-    val currentEntry = pageStack.last()
+    // Android Photo Picker state (Zero Storage Permissions)
+    var pickerMode by remember { mutableStateOf(PickerMode.PROOF) }
+    var pendingUploadTarget by remember { mutableStateOf("") }
+    var pendingUploadCallback by remember { mutableStateOf("") }
 
-    fun loadPage(pageId: String, forceRefresh: Boolean = false) {
-        scope.launch {
-            currentDoc = engine.fetchCustomPage(pageId, forceRefresh)
-        }
-    }
-
-    fun pushPage(pageId: String, paramsJson: String = "{}") {
-        pageStack = pageStack + PageEntry(pageId, paramsJson)
-        loadPage(pageId)
-    }
-
-    fun switchRootTab(target: String) {
-        val pageId = when (target) {
-            "home" -> "beranda"
-            "history" -> "riwayat"
-            "recap" -> "rekap"
-            "profile" -> "profil"
-            else -> target
-        }
-        pageStack = listOf(PageEntry(pageId))
-        loadPage(pageId)
-    }
-
-    fun handleDeeplinkUri(uri: Uri) {
-        val scheme = uri.scheme?.lowercase() ?: return
-        val host = uri.host?.lowercase() ?: ""
-        val segs = uri.pathSegments.orEmpty()
-        when {
-            scheme == "skyzzpedia" && host == "custom" -> segs.firstOrNull()?.let { pushPage(it) }
-            scheme == "skyzzpedia" && host == "category" -> segs.firstOrNull()?.toIntOrNull()?.let {
-                pushPage("produk", """{"category_id":$it}""")
-            }
-            scheme == "skyzzpedia" && host in listOf("home", "beranda", "riwayat", "history", "qris", "rekap", "recap", "profil", "profile") ->
-                switchRootTab(host)
-            scheme == "skyzzpedia" && host.isNotBlank() -> pushPage(host)
-            scheme == "https" && segs.firstOrNull() == "kustom" -> segs.getOrNull(1)?.let { pushPage(it) }
-            scheme == "https" && segs.firstOrNull() == "open" -> segs.getOrNull(1)?.let { switchRootTab(it) }
-        }
-    }
-
-    fun dispatchJsCallback(callbackName: String, jsonResult: String) {
-        if (callbackName.isBlank()) return
-        val safeName = callbackName.replace(Regex("[^a-zA-Z0-9_.]"), "")
-        val quoted = JSONObject.quote(jsonResult)
-        activeWebView?.post {
-            activeWebView?.evaluateJavascript("if(window['$safeName']){window['$safeName']($quoted);}", null)
-        }
-    }
-
-    // Zero-permission Android Photo Picker for Top Up / QRIS proof upload
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        val pending = pendingProofUpload ?: return@rememberLauncherForActivityResult
-        pendingProofUpload = null
-        if (uri != null) {
-            scope.launch {
-                val res = engine.uploadTopupProof(pending.first, uri)
-                dispatchJsCallback(pending.second, res)
-            }
-        }
-    }
-
+    // Android 13+ POST_NOTIFICATIONS runtime permission request
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
-        config = engine.fetchConfig()
-        loadPage(currentEntry.pageId)
-    }
-
-    LaunchedEffect(incomingDeeplink) {
-        if (incomingDeeplink != null) {
-            handleDeeplinkUri(incomingDeeplink)
-            onDeeplinkConsumed()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
-    BackHandler(enabled = pageStack.size > 1 || (activeWebView?.canGoBack() == true)) {
-        val wv = activeWebView
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
-        } else if (pageStack.size > 1) {
-            pageStack = pageStack.dropLast(1)
-            loadPage(pageStack.last().pageId)
+    fun deliverJsCallback(callbackName: String, payloadJson: String) {
+        if (callbackName.isBlank()) return
+        val safeCb = callbackName.replace(Regex("[^a-zA-Z0-9_.]"), "")
+        if (safeCb.isBlank()) return
+        val quoted = JSONObject.quote(payloadJson)
+        activeWebView?.post {
+            activeWebView?.evaluateJavascript("if(window.$safeCb){window.$safeCb($quoted);}", null)
         }
     }
 
-    val bridgeCallbacks = remember(config, activeWebView) {
-        object : SkyzzBridgeCallbacks {
-            override fun onOpenPage(pageId: String, paramsJson: String) = pushPage(pageId, paramsJson)
-            override fun onSwitchTab(tabTarget: String) = switchRootTab(tabTarget)
-            override fun onGoBack() {
-                if (pageStack.size > 1) {
-                    pageStack = pageStack.dropLast(1)
-                    loadPage(pageStack.last().pageId)
+    val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            Toast.makeText(context, "Mengunggah gambar...", Toast.LENGTH_SHORT).show()
+            val (code, body) = when (pickerMode) {
+                PickerMode.PROOF -> {
+                    val endpoint = if (pendingUploadTarget.startsWith("TRX")) {
+                        "/transactions/$pendingUploadTarget/proof"
+                    } else {
+                        "/wallet/topup/$pendingUploadTarget/proof"
+                    }
+                    engine.uploadImageUri(
+                        endpointPath = endpoint,
+                        fieldName = "proof",
+                        uri = uri,
+                        extraFields = mapOf("guest_token" to engine.getGuestToken())
+                    )
+                }
+                PickerMode.PROFILE_PHOTO -> {
+                    engine.uploadImageUri(endpointPath = "/auth/profile/photo", fieldName = "photo", uri = uri)
                 }
             }
-            override fun onApiRequest(method: String, path: String, bodyJson: String, callbackName: String) {
-                scope.launch {
-                    val result = engine.proxyApi(method, path, bodyJson)
-                    dispatchJsCallback(callbackName, result)
-                }
-            }
-            override fun onPickProof(topupId: Long, callbackName: String) {
-                pendingProofUpload = topupId to callbackName
-                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }
-            override fun onCopyText(text: String) {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Skyzz Pedia", text))
-                Toast.makeText(context, "Disalin ke clipboard", Toast.LENGTH_SHORT).show()
-            }
-            override fun onShareText(title: String, text: String) {
-                val i = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, title)
-                    putExtra(Intent.EXTRA_TEXT, text)
-                }
-                context.startActivity(Intent.createChooser(i, title))
-            }
-            override fun onOpenExternalUrl(url: String) {
-                val uri = Uri.parse(url)
-                val sch = uri.scheme?.lowercase()
-                if (sch in listOf("https", "http", "tel", "mailto")) {
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                }
-            }
-            override fun onOpenServerConfig() { showServerDialog = true }
-            override fun onOpenPinSetup() { showPinDialog = true }
-            override fun onRefreshConfig() {
-                scope.launch {
-                    engine.clearPageCache()
-                    config = engine.fetchConfig()
-                    loadPage(currentEntry.pageId, forceRefresh = true)
-                    Toast.makeText(context, "Konfigurasi & halaman diperbarui", Toast.LENGTH_SHORT).show()
-                }
-            }
-            override fun onLogout() {
-                engine.clearSession()
-                switchRootTab("beranda")
-                Toast.makeText(context, "Anda keluar ke Mode Tamu", Toast.LENGTH_SHORT).show()
-            }
-            override fun onShowToast(message: String) {
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            }
-            override fun onHandleDeeplink(uri: Uri) = handleDeeplinkUri(uri)
+            deliverJsCallback(pendingUploadCallback, body)
+            val msg = runCatching { JSONObject(body).optString("message") }.getOrDefault(if (code in 200..299) "Berhasil diunggah" else "Gagal mengunggah")
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun openExternalSafe(url: String) {
+        if (url.startsWith("https://") || url.startsWith("mailto:") || url.startsWith("tel:")) {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        }
+    }
+
+    fun loadPageEntry(entry: PageEntry) {
+        scope.launch {
+            pageLoading = true
+            pageError = null
+            val paramsMap = buildMap<String, String> {
+                runCatching {
+                    val obj = JSONObject(entry.paramsJson)
+                    obj.keys().forEach { k -> put(k, obj.optString(k, "")) }
+                }
+            }
+            when (val res = engine.fetchCustomPage(entry.pageId, paramsMap)) {
+                is EngineResult.Success -> {
+                    activePage = res.data
+                    pageError = null
+                }
+                is EngineResult.Failure -> {
+                    pageError = res.error
+                }
+            }
+            pageLoading = false
+        }
+    }
+
+    fun runOnlineBootstrap(reloadCurrentPage: Boolean = false) {
+        scope.launch {
+            isRetrying = true
+            if (bootState !is BootState.Ready) {
+                bootState = BootState.Loading("Memeriksa koneksi internet...")
+            }
+            when (val res = engine.bootstrapOnline { msg ->
+                if (bootState !is BootState.Ready) {
+                    bootState = BootState.Loading(msg)
+                }
+            }) {
+                is EngineResult.Success -> {
+                    val cfg = res.data
+                    bootState = BootState.Ready(cfg)
+                    if (!reloadCurrentPage || pageStack.isEmpty()) {
+                        val firstTab = cfg.navigation.firstOrNull()
+                        val homeId = firstTab?.target ?: cfg.features.homePageId
+                        activeNavKey = firstTab?.navKey ?: "beranda"
+                        pageStack.clear()
+                        val rootEntry = PageEntry(homeId, "{}")
+                        pageStack.add(rootEntry)
+                        loadPageEntry(rootEntry)
+                    } else {
+                        loadPageEntry(pageStack.last())
+                    }
+                }
+                is EngineResult.Failure -> {
+                    bootState = BootState.Error(res.error)
+                }
+            }
+            isRetrying = false
+        }
+    }
+
+    LaunchedEffect(Unit) { runOnlineBootstrap() }
+
+    val readyCfg = (bootState as? BootState.Ready)?.config
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (readyCfg?.theme?.defaultMode) {
+        "dark" -> true
+        "light" -> false
+        else -> systemDark
     }
 
     SkyzzPediaTheme(
-        primaryHex = config.theme.primary,
-        darkHex = config.theme.dark,
-        lightHex = config.theme.light,
-        accentHex = config.theme.accent
+        primaryHex = readyCfg?.theme?.primary,
+        darkHex = readyCfg?.theme?.dark,
+        lightHex = readyCfg?.theme?.light,
+        accentHex = readyCfg?.theme?.accent,
+        darkTheme = useDark
     ) {
-        if (isLocked) {
-            AppPinLockScreen(
-                biometricEnabled = engine.biometricEnabled,
-                onVerifyPin = { pin ->
-                    val ok = engine.verifyAppPin(pin)
-                    if (ok) isLocked = false
-                    ok
-                },
-                onBiometricUnlocked = { isLocked = false }
+        when (val st = bootState) {
+            is BootState.Loading -> BootSkeletonScreen(statusMessage = st.statusMessage)
+            is BootState.Error -> ConnectionErrorScreen(
+                error = st.error,
+                isRetrying = isRetrying,
+                onRetry = { runOnlineBootstrap() }
             )
-            return@SkyzzPediaTheme
-        }
-
-        val isRootTab = pageStack.size == 1 && config.navigation.any { it.target == currentEntry.pageId }
-
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = WindowInsets.statusBars,
-            bottomBar = {
-                if (isRootTab) {
-                    LightweightBottomNavBar(
-                        tabs = config.navigation,
-                        activePageId = currentEntry.pageId,
-                        onSelectTab = { tab ->
-                            if (tab.type == "url") {
-                                bridgeCallbacks.onOpenExternalUrl(tab.target)
+            is BootState.Ready -> {
+                val cfg = st.config
+                if (cfg.maintenanceMode) {
+                    MaintenanceScreen(message = cfg.maintenanceMessage, onRetry = { runOnlineBootstrap() })
+                    return@SkyzzPediaTheme
+                }
+                if (cfg.versionControl.forceUpdate) {
+                    ForceUpdateScreen(version = cfg.versionControl, onOpenUrl = { openExternalSafe(it) })
+                    return@SkyzzPediaTheme
+                }
+                if (!appUnlocked && engine.hasLocalAppPin() && cfg.features.pinAppEnabled) {
+                    PinLockScreen(
+                        title = "Buka Skyzz Pedia",
+                        subtitle = "Masukkan 6 digit PIN keamanan aplikasi Anda",
+                        errorText = pinLockError,
+                        showBiometric = engine.isLocalBiometricEnabled() && cfg.features.biometricEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
+                        onBiometricClick = {
+                            launchBiometricPrompt(activity, onSuccess = {
+                                appUnlocked = true
+                                pinLockError = null
+                            }, onError = { msg -> pinLockError = msg })
+                        },
+                        onPinComplete = { entered ->
+                            if (engine.verifyLocalAppPin(entered)) {
+                                appUnlocked = true
+                                pinLockError = null
                             } else {
-                                switchRootTab(tab.target)
+                                pinLockError = "PIN aplikasi salah. Coba lagi."
+                            }
+                        }
+                    )
+                    return@SkyzzPediaTheme
+                }
+
+                // Back button pops internal page stack cleanly
+                BackHandler(enabled = pageStack.size > 1) {
+                    pageStack.removeAt(pageStack.lastIndex)
+                    loadPageEntry(pageStack.last())
+                }
+
+                val bridgeActions = remember(cfg) {
+                    object : SkyzzJsBridgeActions {
+                        override fun onApiCall(method: String, path: String, bodyJson: String, callbackName: String) {
+                            scope.launch {
+                                val enrichedBody = if (method.equals("POST", true) && bodyJson.isNotBlank()) {
+                                    runCatching {
+                                        val j = JSONObject(bodyJson)
+                                        if (!j.has("guest_token")) j.put("guest_token", engine.getGuestToken())
+                                        if (!j.has("device_uuid")) j.put("device_uuid", engine.getDeviceUuid())
+                                        j.toString()
+                                    }.getOrDefault(bodyJson)
+                                } else bodyJson
+                                val effectivePath = if (method.equals("GET", true) && path.startsWith("/transactions") && !path.contains("guest_token=") && engine.getAccessToken().isBlank()) {
+                                    val sep = if (path.contains("?")) "&" else "?"
+                                    "$path${sep}guest_token=${engine.getGuestToken()}"
+                                } else path
+
+                                val (_, respBody) = engine.callApiRaw(effectivePath, method, enrichedBody.ifBlank { null })
+                                deliverJsCallback(callbackName, respBody)
+                                // Refresh app config automatically after login/register so user shortcodes update immediately
+                                if (path == "/auth/login" || path == "/auth/register" || path == "/auth/google") {
+                                    runCatching {
+                                        if (JSONObject(respBody).optBoolean("success", false)) {
+                                            runOnlineBootstrap(reloadCurrentPage = false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        override fun onOpenPage(pageId: String, paramsJson: String) {
+                            activity.runOnUiThread {
+                                val entry = PageEntry(pageId, paramsJson.ifBlank { "{}" })
+                                pageStack.add(entry)
+                                loadPageEntry(entry)
+                            }
+                        }
+
+                        override fun onSwitchTab(navKey: String) {
+                            activity.runOnUiThread {
+                                val nav = cfg.navigation.find { it.navKey == navKey || it.target == navKey }
+                                if (nav != null) {
+                                    activeNavKey = nav.navKey
+                                    pageStack.clear()
+                                    val entry = PageEntry(nav.target, "{}")
+                                    pageStack.add(entry)
+                                    loadPageEntry(entry)
+                                } else {
+                                    pageStack.clear()
+                                    val entry = PageEntry(navKey, "{}")
+                                    pageStack.add(entry)
+                                    loadPageEntry(entry)
+                                }
+                            }
+                        }
+
+                        override fun onGoBack() {
+                            activity.runOnUiThread {
+                                if (pageStack.size > 1) {
+                                    pageStack.removeAt(pageStack.lastIndex)
+                                    loadPageEntry(pageStack.last())
+                                }
+                            }
+                        }
+
+                        override fun onVerifyTrxPinAndRun(callbackName: String) {
+                            activity.runOnUiThread {
+                                val needsPin = cfg.user?.hasTrxPin == true && cfg.features.pinTrxEnabled
+                                if (needsPin) {
+                                    pendingTrxPinCallback = callbackName
+                                } else {
+                                    deliverJsCallback(callbackName, "{}")
+                                }
+                            }
+                        }
+
+                        override fun onPickProof(topupIdOrRef: String, callbackName: String) {
+                            activity.runOnUiThread {
+                                pickerMode = PickerMode.PROOF
+                                pendingUploadTarget = topupIdOrRef
+                                pendingUploadCallback = callbackName
+                                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        }
+
+                        override fun onPickProfilePhoto(callbackName: String) {
+                            activity.runOnUiThread {
+                                pickerMode = PickerMode.PROFILE_PHOTO
+                                pendingUploadCallback = callbackName
+                                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        }
+
+                        override fun onOpenPinSetup() {
+                            activity.runOnUiThread { showPinSetup = true }
+                        }
+
+                        override fun onOpenAccountDeletion() {
+                            activity.runOnUiThread { showAccountDeletion = true }
+                        }
+
+                        override fun onLogout() {
+                            scope.launch {
+                                engine.callApiRaw("/auth/logout", "POST", "{}")
+                                engine.clearSession()
+                                Toast.makeText(context, "Berhasil keluar akun", Toast.LENGTH_SHORT).show()
+                                runOnlineBootstrap(reloadCurrentPage = false)
+                            }
+                        }
+
+                        override fun onRefreshConfig() {
+                            activity.runOnUiThread { runOnlineBootstrap(reloadCurrentPage = true) }
+                        }
+
+                        override fun onShowToast(message: String) {
+                            activity.runOnUiThread { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
+                        }
+
+                        override fun onCopy(text: String) {
+                            activity.runOnUiThread {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Skyzz Pedia", text))
+                                Toast.makeText(context, "Disalin ke clipboard", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+
+                        override fun onShare(title: String, text: String) {
+                            activity.runOnUiThread {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, title)
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, title))
+                            }
+                        }
+
+                        override fun onOpenExternalUrl(url: String) {
+                            activity.runOnUiThread { openExternalSafe(url) }
+                        }
+                    }
+                }
+
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    topBar = {
+                        if (pageStack.size > 1) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 2.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding()
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            pageStack.removeAt(pageStack.lastIndex)
+                                            loadPageEntry(pageStack.last())
+                                        },
+                                        modifier = Modifier.testTag("subpage_back_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Kembali")
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = activePage?.name ?: cfg.appName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { loadPageEntry(pageStack.last()) },
+                                        modifier = Modifier.testTag("subpage_refresh_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Muat Ulang Halaman")
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    bottomBar = {
+                        if (pageStack.size <= 1) {
+                            DynamicBottomBar(
+                                items = cfg.navigation,
+                                activeNavKey = activeNavKey,
+                                engine = engine,
+                                onSelect = { nav ->
+                                    if (nav.requiresLogin && cfg.user == null) {
+                                        val loginEntry = PageEntry("login", "{}")
+                                        pageStack.add(loginEntry)
+                                        loadPageEntry(loginEntry)
+                                        return@DynamicBottomBar
+                                    }
+                                    if (nav.pageType == "url") {
+                                        openExternalSafe(nav.target)
+                                    } else {
+                                        activeNavKey = nav.navKey
+                                        pageStack.clear()
+                                        val entry = PageEntry(nav.target, "{}")
+                                        pageStack.add(entry)
+                                        loadPageEntry(entry)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .then(if (pageStack.size <= 1) Modifier.statusBarsPadding() else Modifier)
+                    ) {
+                        when {
+                            pageError != null -> ConnectionErrorScreen(
+                                error = pageError!!,
+                                isRetrying = pageLoading,
+                                onRetry = { if (pageStack.isNotEmpty()) loadPageEntry(pageStack.last()) else runOnlineBootstrap() }
+                            )
+                            activePage != null -> FullCustomWebView(
+                                html = activePage!!.html,
+                                baseUrl = cfg.websiteUrl,
+                                pageParamsJson = pageStack.lastOrNull()?.paramsJson ?: "{}",
+                                bridgeActions = bridgeActions,
+                                onWebViewReady = { wv -> activeWebView = wv }
+                            )
+                            else -> BootSkeletonScreen("Memuat halaman...")
+                        }
+
+                        if (pageLoading && activePage != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(14.dp)
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), MaterialTheme.shapes.small)
+                                    .padding(8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+                }
+
+                if (showPinSetup) {
+                    PinSetupDialog(
+                        hasAppPin = engine.hasLocalAppPin(),
+                        biometricEnabled = engine.isLocalBiometricEnabled(),
+                        onDismiss = { showPinSetup = false },
+                        onSaveAppPin = { pin ->
+                            engine.saveLocalAppPin(pin)
+                            if (cfg.user != null) {
+                                scope.launch {
+                                    engine.callApiRaw("/auth/pin", "POST", JSONObject(mapOf("type" to "app", "pin" to pin)).toString())
+                                }
+                            }
+                            Toast.makeText(context, if (pin.isBlank()) "PIN aplikasi dihapus" else "PIN aplikasi disimpan", Toast.LENGTH_SHORT).show()
+                        },
+                        onSaveTrxPin = { pin ->
+                            scope.launch {
+                                val (_, body) = engine.callApiRaw("/auth/pin", "POST", JSONObject(mapOf("type" to "trx", "pin" to pin)).toString())
+                                val msg = runCatching { JSONObject(body).optString("message") }.getOrDefault("PIN transaksi disimpan")
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                runOnlineBootstrap(reloadCurrentPage = true)
                             }
                         },
-                        onLongPressConfig = { showServerDialog = true }
+                        onToggleBiometric = { enabled -> engine.setLocalBiometricEnabled(enabled) }
+                    )
+                }
+
+                val trxCb = pendingTrxPinCallback
+                if (trxCb != null) {
+                    TrxPinDialog(
+                        onDismiss = { pendingTrxPinCallback = null },
+                        onConfirm = { enteredPin ->
+                            scope.launch {
+                                val (code, body) = engine.callApiRaw(
+                                    "/auth/verify-pin",
+                                    "POST",
+                                    JSONObject(mapOf("type" to "trx", "pin" to enteredPin)).toString()
+                                )
+                                if (code in 200..299) {
+                                    pendingTrxPinCallback = null
+                                    deliverJsCallback(trxCb, JSONObject(mapOf("trx_pin" to enteredPin)).toString())
+                                } else {
+                                    val msg = runCatching { JSONObject(body).optString("message") }.getOrDefault("PIN transaksi salah")
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    )
+                }
+
+                if (showAccountDeletion) {
+                    AccountDeletionDialog(
+                        onDismiss = { showAccountDeletion = false },
+                        onSubmit = { reason ->
+                            showAccountDeletion = false
+                            if (cfg.user == null) {
+                                openExternalSafe(cfg.accountDeletionUrl)
+                            } else {
+                                scope.launch {
+                                    val (_, body) = engine.callApiRaw(
+                                        "/auth/account-deletion",
+                                        "POST",
+                                        JSONObject(mapOf("reason" to reason)).toString()
+                                    )
+                                    val msg = runCatching { JSONObject(body).optString("message") }.getOrDefault("Permintaan penghapusan akun dikirim")
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
                     )
                 }
             }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = if (isRootTab) innerPadding.calculateBottomPadding() else innerPadding.calculateBottomPadding()
-                    )
-            ) {
-                FullCustomWebView(
-                    doc = currentDoc,
-                    paramsJson = currentEntry.paramsJson,
-                    baseUrl = config.websiteUrl,
-                    callbacks = bridgeCallbacks,
-                    onWebViewReady = { activeWebView = it }
-                )
+        }
+    }
+}
+
+private fun launchBiometricPrompt(
+    activity: ComponentActivity,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+        onError("Biometrik membutuhkan Android 9 atau lebih baru")
+        return
+    }
+    try {
+        val prompt = BiometricPrompt.Builder(activity)
+            .setTitle("Autentikasi Skyzz Pedia")
+            .setSubtitle("Verifikasi sidik jari atau wajah untuk membuka aplikasi")
+            .setNegativeButton("Gunakan PIN", activity.mainExecutor) { _, _ -> }
+            .build()
+        prompt.authenticate(
+            CancellationSignal(),
+            activity.mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    activity.runOnUiThread { onSuccess() }
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    activity.runOnUiThread { onError(errString?.toString() ?: "Autentikasi biometrik dibatalkan") }
+                }
             }
-        }
-
-        if (showServerDialog) {
-            ServerConfigDialog(
-                currentUrl = engine.serverBaseUrl,
-                isLive = config.isLiveServer,
-                cacheId = config.cacheId,
-                onDismiss = { showServerDialog = false },
-                onSave = { newUrl ->
-                    engine.serverBaseUrl = newUrl
-                    showServerDialog = false
-                    bridgeCallbacks.onRefreshConfig()
-                },
-                onClearCache = {
-                    engine.clearPageCache()
-                    showServerDialog = false
-                    loadPage(currentEntry.pageId, forceRefresh = true)
-                    Toast.makeText(context, "Cache halaman dibersihkan", Toast.LENGTH_SHORT).show()
-                }
-            )
-        }
-
-        if (showPinDialog) {
-            PinSecurityDialog(
-                hasPin = engine.hasAppPin,
-                biometricEnabled = engine.biometricEnabled,
-                onDismiss = { showPinDialog = false },
-                onSavePin = { pin ->
-                    engine.saveAppPin(pin)
-                    Toast.makeText(context, if (pin.isBlank()) "PIN dinonaktifkan" else "PIN Aplikasi disimpan", Toast.LENGTH_SHORT).show()
-                },
-                onToggleBiometric = { enabled ->
-                    engine.biometricEnabled = enabled
-                }
-            )
-        }
+        )
+    } catch (e: Exception) {
+        onError("Sensor biometrik tidak tersedia di perangkat ini")
     }
 }

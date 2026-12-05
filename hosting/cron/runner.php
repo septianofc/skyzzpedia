@@ -2,103 +2,121 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - Shared Hosting Cron Job Runner
- * Run via cPanel Cron (every 1-5 minutes):
- *   php /home/USER/public_html/cron/runner.php
- * Or via secured HTTPS trigger:
- *   GET /cron/runner.php?key=YOUR_CRON_SECRET
+ * Skyzz Pedia - cPanel Cron Job Runner
+ * Schedule in cPanel: * * * * * /usr/local/bin/php /home/USER/public_html/cron/runner.php >/dev/null 2>&1
  */
-
-require_once dirname(__DIR__) . '/config/database.php';
-require_once dirname(__DIR__) . '/core/Response.php';
-require_once dirname(__DIR__) . '/core/Security.php';
-require_once dirname(__DIR__) . '/core/WalletService.php';
-require_once dirname(__DIR__) . '/core/OkeConnectService.php';
-require_once dirname(__DIR__) . '/core/DigiflazzService.php';
-require_once dirname(__DIR__) . '/core/FcmService.php';
-
 if (PHP_SAPI !== 'cli') {
-    $expectedKey = (string)(Database::config()['security']['cron_secret'] ?? '');
-    $providedKey = (string)($_GET['key'] ?? '');
-    if ($expectedKey === '' || !hash_equals($expectedKey, $providedKey)) {
-        Response::error('Kunci cron tidak valid.', 'CRON_UNAUTHORIZED', 403);
-    }
+    http_response_code(403);
+    exit('Forbidden: CLI only');
 }
 
-$lockFile = sys_get_temp_dir() . '/skyzzpedia_cron.lock';
-$fp = fopen($lockFile, 'c');
-if (!$fp || !flock($fp, LOCK_EX | LOCK_NB)) {
-    $msg = 'Cron job sedang berjalan di proses lain.';
-    if (PHP_SAPI === 'cli') {
-        echo $msg . PHP_EOL;
-        exit(0);
-    }
-    Response::ok(['skipped' => true], $msg);
-}
+require_once __DIR__ . '/../core/Database.php';
+require_once __DIR__ . '/../core/Security.php';
+require_once __DIR__ . '/../core/WalletService.php';
+require_once __DIR__ . '/../core/OkeConnectService.php';
+require_once __DIR__ . '/../core/DigiflazzService.php';
+require_once __DIR__ . '/../core/FcmService.php';
 
 $start = microtime(true);
 $pdo = Database::pdo();
-$results = [];
+$summary = [];
 
 try {
-    // 1. Expire unpaid transactions past expires_at
-    $expiredTrx = $pdo->exec(
-        "UPDATE transactions
-         SET status = 'cancelled', payment_status = 'expired',
-             customer_message = 'Transaksi kedaluwarsa otomatis karena melewati batas waktu pembayaran.'
-         WHERE status = 'waiting_payment' AND payment_status = 'unpaid'
-           AND expires_at IS NOT NULL AND expires_at < NOW()"
+    // 1. Expire unpaid waiting_payment transactions past expires_at
+    $expTrx = $pdo->exec(
+        'UPDATE transactions SET status = "cancelled", payment_status = "expired"
+         WHERE status = "waiting_payment" AND expires_at IS NOT NULL AND expires_at < NOW()'
     );
-    $results['expired_transactions'] = (int)$expiredTrx;
+    $summary['expired_transactions'] = $expTrx;
 
     // 2. Expire pending topups past expires_at
-    $expiredTopups = $pdo->exec(
-        "UPDATE topups
-         SET status = 'expired', admin_note = 'Kedaluwarsa otomatis oleh cron'
-         WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at < NOW()"
+    $expTopup = $pdo->exec(
+        'UPDATE topups SET status = "expired"
+         WHERE status = "pending" AND expires_at IS NOT NULL AND expires_at < NOW()'
     );
-    $results['expired_topups'] = (int)$expiredTopups;
+    $summary['expired_topups'] = $expTopup;
 
-    // 3. Cleanup expired member sessions
-    $cleanedSessions = $pdo->exec(
-        'DELETE FROM member_sessions WHERE refresh_expires_at < NOW() OR revoked = 1'
-    );
-    $results['cleaned_sessions'] = (int)$cleanedSessions;
+    // 3. Reconcile pending/processing H2H transactions (live providers only)
+    $pendingRows = $pdo->query(
+        'SELECT t.*, p.provider_sku
+         FROM transactions t
+         INNER JOIN products p ON p.id = t.product_id
+         WHERE t.status IN ("pending","processing")
+           AND t.payment_status = "paid"
+         ORDER BY t.created_at ASC
+         LIMIT 25'
+    )->fetchAll();
 
-    // 4. Process queued FCM notifications (up to 10 per tick)
-    $stmt = $pdo->query("SELECT * FROM notifications WHERE fcm_status = 'queued' ORDER BY id ASC LIMIT 10");
-    $sentNotifs = 0;
-    foreach ($stmt->fetchAll() as $notif) {
-        $fcmRes = FcmService::sendNotification($pdo, $notif);
-        $pdo->prepare('UPDATE notifications SET fcm_status = :st WHERE id = :id')
-            ->execute([':st' => $fcmRes['status'], ':id' => $notif['id']]);
-        $sentNotifs++;
+    $reconciled = 0;
+    foreach ($pendingRows as $trx) {
+        $provCode = $trx['provider_code'] ?? 'okeconnect';
+        $cfg = $provCode === 'digiflazz' ? DigiflazzService::getConfig($pdo) : OkeConnectService::getConfig($pdo);
+        if (!$cfg || (int)$cfg['sandbox_mode'] === 1) {
+            continue;
+        }
+        $check = $provCode === 'digiflazz'
+            ? DigiflazzService::checkStatus($pdo, $cfg, $trx['ref_id'], $trx['provider_sku'], $trx['destination'])
+            : OkeConnectService::checkStatus($pdo, $cfg, $trx['ref_id'], $trx['provider_sku'], $trx['destination']);
+
+        if (in_array($check['status'], ['success', 'failed'], true)) {
+            $pdo->prepare(
+                'UPDATE transactions SET status = :st, provider_status = :pst, serial_number = COALESCE(:sn, serial_number),
+                 customer_message = :msg, provider_raw_response = :raw WHERE id = :id'
+            )->execute([
+                ':st' => $check['status'],
+                ':pst' => $check['status'],
+                ':sn' => $check['serial_number'],
+                ':msg' => $check['message'],
+                ':raw' => $check['raw'],
+                ':id' => $trx['id'],
+            ]);
+            $pdo->prepare(
+                'INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, "cron")'
+            )->execute([':tid' => $trx['id'], ':sf' => $trx['status'], ':st' => $check['status'], ':n' => $check['message']]);
+
+            // Auto-refund member wallet if H2H failed
+            if ($check['status'] === 'failed' && !empty($trx['user_id']) && $trx['payment_method_code'] === 'saldo') {
+                WalletService::mutate(
+                    $pdo,
+                    (int)$trx['user_id'],
+                    (int)$trx['total_amount'],
+                    'refund',
+                    'REFUND-' . $trx['ref_id'],
+                    'Refund otomatis transaksi gagal ' . $trx['ref_id'],
+                    $trx['ref_id'],
+                    'cron'
+                );
+                $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded" WHERE id = :id')
+                    ->execute([':id' => $trx['id']]);
+            }
+            $reconciled++;
+        }
     }
-    $results['processed_notifications'] = $sentNotifs;
+    $summary['reconciled_h2h'] = $reconciled;
 
-    $durationMs = (int)round((microtime(true) - $start) * 1000);
-    $pdo->prepare('INSERT INTO cron_job_logs (job_name, status, summary, duration_ms) VALUES (:j, :s, :sum, :d)')
-        ->execute([
-            ':j' => 'shared_hosting_tick',
-            ':s' => 'success',
-            ':sum' => json_encode($results),
-            ':d' => $durationMs,
-        ]);
-
-    flock($fp, LOCK_UN);
-    fclose($fp);
-
-    if (PHP_SAPI === 'cli') {
-        echo json_encode(['success' => true, 'duration_ms' => $durationMs, 'results' => $results]) . PHP_EOL;
-        exit(0);
+    // 4. Dispatch queued FCM notifications
+    $queuedNotifs = $pdo->query('SELECT * FROM notifications WHERE fcm_status = "queued" ORDER BY id ASC LIMIT 20')->fetchAll();
+    $dispatched = 0;
+    foreach ($queuedNotifs as $n) {
+        FcmService::sendNotification($pdo, $n);
+        $dispatched++;
     }
-    Response::ok(['duration_ms' => $durationMs, 'results' => $results], 'Cron job selesai dijalankan.');
+    $summary['dispatched_notifications'] = $dispatched;
+
+    // 5. Clean up expired sessions & stale rate_limits buckets
+    $summary['cleaned_sessions'] = $pdo->exec('DELETE FROM user_sessions WHERE refresh_expires_at < NOW() OR (revoked = 1 AND created_at < DATE_SUB(NOW(), INTERVAL 7 DAY))');
+    $summary['cleaned_rate_limits'] = $pdo->exec('DELETE FROM rate_limits WHERE window_start < DATE_SUB(NOW(), INTERVAL 2 HOUR)');
+
+    $ms = (int)round((microtime(true) - $start) * 1000);
+    $pdo->prepare('INSERT INTO cron_job_logs (job_name, status, summary, duration_ms) VALUES ("runner", "ok", :s, :ms)')
+        ->execute([':s' => json_encode($summary), ':ms' => $ms]);
+
+    echo json_encode(['ok' => true, 'duration_ms' => $ms, 'summary' => $summary]) . PHP_EOL;
 } catch (Throwable $e) {
-    flock($fp, LOCK_UN);
-    fclose($fp);
-    if (PHP_SAPI === 'cli') {
-        fwrite(STDERR, 'CRON ERROR: ' . $e->getMessage() . PHP_EOL);
-        exit(1);
-    }
-    Response::error('Cron gagal: ' . $e->getMessage(), 'CRON_FAILED', 500);
+    Security::logError($pdo, 'cron_runner', $e->getMessage());
+    $ms = (int)round((microtime(true) - $start) * 1000);
+    $pdo->prepare('INSERT INTO cron_job_logs (job_name, status, summary, duration_ms) VALUES ("runner", "error", :s, :ms)')
+        ->execute([':s' => mb_substr($e->getMessage(), 0, 500), ':ms' => $ms]);
+    fwrite(STDERR, 'Cron Error: ' . $e->getMessage() . PHP_EOL);
+    exit(1);
 }

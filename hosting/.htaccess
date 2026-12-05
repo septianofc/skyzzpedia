@@ -1,18 +1,18 @@
 Options -Indexes
 RewriteEngine On
 
-# Security Headers for Shared Hosting (Apache)
+# Security Headers for cPanel Shared Hosting (Apache)
 <IfModule mod_headers.c>
     Header always set X-Content-Type-Options "nosniff"
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
     Header always set X-XSS-Protection "1; mode=block"
 </IfModule>
 
-# Block direct access to sensitive config, SQL, logs, and core files
+# Block direct access to sensitive config, core, SQL, and storage files
 RewriteRule ^(config|core|database|storage)/ - [F,L]
 RewriteRule \.(sql|env|log|bak|ini|sh)$ - [F,L]
 
-# Preserve Authorization header on Apache CGI / PHP-FPM shared hosting
+# Preserve Authorization header on Apache CGI / PHP-FPM
 RewriteCond %{HTTP:Authorization} ^(.*)
 RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
 
@@ -20,7 +20,7 @@ RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^api/v1/(.*)$ api/v1/index.php?route=$1 [QSA,L]
 
-# Route Public Custom Pages, Deeplink Fallbacks, Legal & Account Deletion
+# Route Server Web Pages (Custom Pages /kustom/{slug}, Legal & Account Deletion — NOT Android Deep Links)
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^(kustom|open|privacy-policy|kebijakan-layanan|akun)(/.*)?$ index.php?path=$1$2 [QSA,L]
+RewriteRule ^(kustom|privacy-policy|kebijakan-layanan|akun)(/.*)?$ index.php?path=$1$2 [QSA,L]

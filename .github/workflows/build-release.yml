@@ -73,9 +73,9 @@ jobs:
           echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
 
-          # Print SHA-256 fingerprint for Android App Links (.well-known/assetlinks.json)
+          # Print SHA-256 fingerprint for Play Console / Firebase App Signing
           SHA256=$(keytool -list -v -keystore "$KEYSTORE_FILE" -alias upload -storepass "$STORE_PASS" | grep -m1 "SHA256:" | sed 's/.*SHA256: //')
-          echo "Signing Certificate SHA-256 (copy to hosting/.well-known/assetlinks.json): $SHA256"
+          echo "Signing Certificate SHA-256 (Google Play / Firebase): $SHA256"
 
       - name: Build Signed Production APK & Play Store AAB (Release Mode Only)
         run: |
