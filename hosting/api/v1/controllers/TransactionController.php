@@ -414,7 +414,7 @@ class TransactionController
         $b = Response::jsonBody();
 
         $amount = (int)($b['amount'] ?? 0);
-        $payCode = trim((string)($b['payment_method_code'] ?? 'qris_skyzz'));
+        $payCode = trim((string)($b['payment_method_code'] ?? 'QRIS'));
         $pmStmt = $pdo->prepare('SELECT * FROM payment_methods WHERE code = :c AND enabled = 1 AND allow_topup = 1 LIMIT 1');
         $pmStmt->execute([':c' => $payCode]);
         $pm = $pmStmt->fetch();
@@ -542,7 +542,7 @@ class TransactionController
             $tStmt = $pdo->prepare('SELECT total_amount, payment_method_code FROM transactions WHERE id = :id');
             $tStmt->execute([':id' => $trxId]);
             $tRow = $tStmt->fetch();
-            if ($tRow && $tRow['payment_method_code'] === 'saldo') {
+            if ($tRow && strtolower((string)$tRow['payment_method_code']) === 'saldo') {
                 WalletService::mutate($pdo, (int)$user['id'], (int)$tRow['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund otomatis transaksi gagal ' . $refId, $refId, 'system');
                 $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded" WHERE id = :id')->execute([':id' => $trxId]);
             }
@@ -603,7 +603,7 @@ class TransactionController
         $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, "webhook")')
             ->execute([':tid' => $trx['id'], ':sf' => $trx['status'], ':st' => $newStatus, ':n' => $msg]);
 
-        if ($newStatus === 'failed' && !empty($trx['user_id']) && $trx['payment_method_code'] === 'saldo') {
+        if ($newStatus === 'failed' && !empty($trx['user_id']) && strtolower((string)$trx['payment_method_code']) === 'saldo') {
             WalletService::mutate($pdo, (int)$trx['user_id'], (int)$trx['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund webhook gagal ' . $refId, $refId, 'webhook');
             $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded" WHERE id = :id')->execute([':id' => $trx['id']]);
         }

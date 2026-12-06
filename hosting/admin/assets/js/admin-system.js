@@ -75,13 +75,26 @@
       ]),
       el('div', { class: 'btn-group' }, [
         el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan & Publikasikan ke APK' }),
+        el('button', {
+          type: 'button', class: 'btn btn-ok', text: 'Preview Langsung',
+          onClick: () => {
+            previewFrame.classList.remove('hidden');
+            previewFrame.srcdoc = codeArea.value;
+          },
+        }),
         el('button', { type: 'button', class: 'btn btn-outline', text: 'Buat Halaman Baru', onClick: () => { A.state.editPage = { page_id: '', name: '', unified_code: '<style>\nbody{font-family:system-ui;padding:16px}\n</style>\n<h2>Halaman Baru {{nama_aplikasi}}</h2>' }; A.selectMenu('custom_pages'); } }),
-        cur.page_id ? el('a', { class: 'btn btn-accent', href: '/kustom/' + encodeURIComponent(cur.page_id), target: '_blank', rel: 'noopener', text: 'Preview Web (/kustom/' + cur.page_id + ')' }) : null,
+        cur.page_id ? el('a', { class: 'btn btn-accent', href: '/kustom/' + encodeURIComponent(cur.page_id), target: '_blank', rel: 'noopener', text: 'Buka /kustom/' + cur.page_id }) : null,
       ]),
       versionBox,
     ]);
 
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Editor Custom Page (1-Form Unified Engine)' })]), form]));
+    const previewFrame = el('iframe', {
+      sandbox: 'allow-scripts',
+      class: 'hidden',
+      style: 'width:100%;max-width:410px;height:520px;border:2px solid var(--border);border-radius:20px;margin-top:14px;background:#fff;display:block',
+    });
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Editor Custom Page (1-Form Unified Engine)' })]), form, previewFrame]));
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Halaman Kustom (${pages.length})` })]),
       makeTable(['Page ID', 'Nama', 'Versi', 'Login', 'Status', 'Aksi'], pages.map((pg) => [
@@ -130,6 +143,23 @@
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Item Navigasi' }),
     ]);
 
+    const activeNavs = (d.custom_navigation || []).filter((n) => Number(n.enabled) === 1);
+    const navPreview = el('div', {
+      style: 'max-width:420px;margin:10px auto 0;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:10px 8px;display:flex;justify-content:space-around;align-items:center;box-shadow:0 8px 24px rgba(0,0,0,.08)',
+    }, activeNavs.map((n) => {
+      const isCenter = n.position === 'center' || n.shape === 'circle_elevated';
+      return el('div', { style: 'text-align:center;flex:1' }, [
+        isCenter
+          ? el('div', {
+              style: `width:48px;height:48px;border-radius:50%;margin:-22px auto 4px;background:linear-gradient(135deg,${n.active_color || '#1B8EF2'},#FF6B00);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;box-shadow:0 6px 14px rgba(27,142,242,.35)`,
+              text: 'QR',
+            })
+          : el('div', { style: `font-size:11px;font-weight:700;color:${n.active_color || '#1B8EF2'}`, text: '●' }),
+        el('div', { style: 'font-size:11px;font-weight:600', text: n.label }),
+      ]);
+    }));
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Preview Live Bottom Navigation APK' })]), navPreview]));
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Atur Bottom Navigation Bar Aplikasi' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
       makeTable(['Urutan', 'Key', 'Label', 'Icon', 'Posisi / Bentuk', 'Target', 'Status', 'Aksi'], (d.custom_navigation || []).map((n) => [
@@ -451,7 +481,10 @@
       makeTable(['Waktu', 'Admin', 'Aksi', 'Detail', 'IP'], (d.admin_logs || []).map((l) => [l.created_at, l.username || '-', pill(l.action, 'info'), l.details, l.ip_address])),
     ]));
     ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [el('h3', { text: 'Log Trafik API Terbaru' })]),
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Log Trafik API Terbaru' }),
+        el('button', { class: 'btn btn-outline btn-sm', text: 'Bersihkan Log API (>7 Hari)', onClick: async () => { try { await api('/admin/logs/clear', { method: 'POST', json: { target: 'api_logs' } }); toast('Log API lama dibersihkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+      ]),
       makeTable(['Waktu', 'Method', 'Route', 'HTTP', 'Durasi', 'IP'], (d.api_logs || []).slice(0, 40).map((a) => [a.created_at, a.method, a.route, statusPill(a.http_code < 400 ? 'ok' : 'error'), a.duration_ms + ' ms', a.ip_address])),
     ]));
     ws.appendChild(el('div', { class: 'card' }, [
@@ -463,7 +496,10 @@
   // 33. Log Error
   registerRenderer('log_error', (ws, d) => {
     ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [el('h3', { text: `Log Error Sistem (${(d.error_logs || []).length})` })]),
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Log Error Sistem (${(d.error_logs || []).length})` }),
+        el('button', { class: 'btn btn-danger btn-sm', text: 'Bersihkan Semua Log Error', onClick: async () => { if (!confirm('Hapus semua log error?')) return; try { await api('/admin/logs/clear', { method: 'POST', json: { target: 'error_logs' } }); toast('Log error dibersihkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+      ]),
       makeTable(['Waktu', 'Sumber', 'Level', 'Pesan Error', 'Konteks'], (d.error_logs || []).map((e) => [
         e.created_at, pill(e.source, 'err'), e.level, e.message, e.context_json || '-',
       ])),

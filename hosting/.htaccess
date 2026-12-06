@@ -1,26 +1,41 @@
-Options -Indexes
-RewriteEngine On
+# ==============================================================================
+# Skyzz Pedia — cPanel Subdomain Apache / LiteSpeed Routing Configuration
+# Subdomain: https://app.septianfr.web.id
+# Document Root: /home/caspedia/app.septianfr.web.id/
+# ==============================================================================
 
-# Security Headers for cPanel Shared Hosting (Apache)
+Options -Indexes -MultiViews
+DirectoryIndex index.php index.html
+
 <IfModule mod_headers.c>
     Header always set X-Content-Type-Options "nosniff"
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
     Header always set X-XSS-Protection "1; mode=block"
 </IfModule>
 
-# Block direct access to sensitive config, core, SQL, and storage files
-RewriteRule ^(config|core|database|storage)/ - [F,L]
-RewriteRule \.(sql|env|log|bak|ini|sh)$ - [F,L]
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteBase /
 
-# Preserve Authorization header on Apache CGI / PHP-FPM
-RewriteCond %{HTTP:Authorization} ^(.*)
-RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
+    # Preserve Authorization and X-CSRF-Token headers on cPanel PHP-FPM / CGI / LiteSpeed
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+    RewriteCond %{HTTP:X-CSRF-Token} .
+    RewriteRule .* - [E=HTTP_X_CSRF_TOKEN:%{HTTP:X-CSRF-Token}]
 
-# Route JSON REST API v1
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^api/v1/(.*)$ api/v1/index.php?route=$1 [QSA,L]
+    # Block direct web access to private directories & sensitive file extensions
+    RewriteRule ^(config|core|database|cron|storage)(/.*)?$ - [F,L]
+    RewriteRule \.(sql|env|log|bak|ini|sh|lock|md)$ - [F,L]
 
-# Route Server Web Pages (Custom Pages /kustom/{slug}, Legal & Account Deletion — NOT Android Deep Links)
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^(kustom|privacy-policy|kebijakan-layanan|akun)(/.*)?$ index.php?path=$1$2 [QSA,L]
+    # Normalize /admin (without trailing slash) -> /admin/
+    RewriteRule ^admin$ /admin/ [R=301,L]
+
+    # Route ALL /api/v1/* requests to api/v1/index.php (zero 404 on cPanel/LiteSpeed)
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^api/v1/?(.*)$ api/v1/index.php?route=$1 [QSA,L]
+
+    # Route Public Server Web Pages (/kustom/{slug}, /privacy-policy, /kebijakan-layanan, /akun/*)
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^(kustom|privacy-policy|kebijakan-layanan|akun)(/.*)?$ index.php?path=$1$2 [QSA,L]
+</IfModule>

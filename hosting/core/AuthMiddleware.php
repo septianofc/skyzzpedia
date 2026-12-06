@@ -2,14 +2,39 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - App Identification, User Bearer Token, Admin RBAC & CSRF Middleware
+ * Skyzz Pedia — App Identification, User Bearer Token, Admin RBAC & CSRF Middleware
+ * Hardened for cPanel Shared Hosting (Apache CGI / PHP-FPM / LiteSpeed header forwarding).
  */
 class AuthMiddleware
 {
+    private static ?array $allHeadersCache = null;
+
+    private static function getHeader(string $name): string
+    {
+        $upper = strtoupper(str_replace('-', '_', $name));
+        foreach (['HTTP_' . $upper, 'REDIRECT_HTTP_' . $upper, $upper] as $k) {
+            if (!empty($_SERVER[$k])) {
+                return trim((string)$_SERVER[$k]);
+            }
+        }
+        if (self::$allHeadersCache === null) {
+            self::$allHeadersCache = [];
+            if (function_exists('getallheaders')) {
+                $raw = getallheaders();
+                if (is_array($raw)) {
+                    foreach ($raw as $hk => $hv) {
+                        self::$allHeadersCache[strtolower((string)$hk)] = trim((string)$hv);
+                    }
+                }
+            }
+        }
+        return self::$allHeadersCache[strtolower($name)] ?? '';
+    }
+
     public static function getBearerToken(): ?string
     {
-        $header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
-        if (preg_match('/Bearer\s+([A-Za-z0-9\-_\.=]+)/i', $header, $m)) {
+        $header = self::getHeader('Authorization');
+        if ($header !== '' && preg_match('/Bearer\s+([A-Za-z0-9\-_\.=]+)/i', $header, $m)) {
             return trim($m[1]);
         }
         return null;
@@ -18,13 +43,13 @@ class AuthMiddleware
     public static function getAppHeaders(): array
     {
         return [
-            'app_name' => trim($_SERVER['HTTP_X_APP_NAME'] ?? 'Skyzz Pedia'),
-            'app_id' => trim($_SERVER['HTTP_X_APP_ID'] ?? 'APP-SKYZZ-001'),
-            'package_name' => trim($_SERVER['HTTP_X_APP_PACKAGE'] ?? 'com.skyzzpediapay.app.id'),
-            'app_version' => trim($_SERVER['HTTP_X_APP_VERSION'] ?? 'v1.0.0.0'),
-            'version_code' => (int)($_SERVER['HTTP_X_APP_VERSION_CODE'] ?? 1),
-            'cache_id' => trim($_SERVER['HTTP_X_APP_CACHE_ID'] ?? ''),
-            'device_uuid' => trim($_SERVER['HTTP_X_DEVICE_UUID'] ?? ''),
+            'app_name' => self::getHeader('X-App-Name') ?: 'Skyzz Pedia',
+            'app_id' => self::getHeader('X-App-Id') ?: 'APP-SKYZZ-001',
+            'package_name' => self::getHeader('X-App-Package') ?: 'com.skyzzpediapay.app.id',
+            'app_version' => self::getHeader('X-App-Version') ?: 'v1.0.0.0',
+            'version_code' => (int)(self::getHeader('X-App-Version-Code') ?: 1),
+            'cache_id' => self::getHeader('X-App-Cache-Id'),
+            'device_uuid' => self::getHeader('X-Device-Uuid'),
         ];
     }
 
@@ -35,7 +60,7 @@ class AuthMiddleware
         $stmt->execute([':aid' => $h['app_id'], ':pkg' => $h['package_name']]);
         $app = $stmt->fetch() ?: $pdo->query('SELECT * FROM app_configs ORDER BY id ASC LIMIT 1')->fetch();
         if (!$app) {
-            Response::error('Konfigurasi aplikasi belum tersedia di database.', 'APP_NOT_CONFIGURED', 503);
+            Response::error('Konfigurasi aplikasi belum tersedia di database. Jalankan /install.php atau impor schema.sql.', 'APP_NOT_CONFIGURED', 503);
         }
         $settings = [];
         foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
@@ -113,9 +138,9 @@ class AuthMiddleware
             Response::error('Sesi admin tidak valid atau kedaluwarsa.', 'ADMIN_TOKEN_INVALID', 401);
         }
         if ($verifyCsrf && in_array(strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET'), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
-            $sentCsrf = trim((string)($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
+            $sentCsrf = self::getHeader('X-CSRF-Token');
             if ($sentCsrf === '' || !hash_equals((string)$admin['csrf_token'], $sentCsrf)) {
-                Response::error('Token CSRF admin tidak valid.', 'INVALID_CSRF_TOKEN', 403);
+                Response::error('Token CSRF admin tidak valid. Muat ulang dashboard dan coba lagi.', 'INVALID_CSRF_TOKEN', 403);
             }
         }
         if (!empty($allowedRoles) && !in_array($admin['role'], $allowedRoles, true) && $admin['role'] !== 'super_admin') {

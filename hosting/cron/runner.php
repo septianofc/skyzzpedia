@@ -2,8 +2,8 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - cPanel Cron Job Runner
- * Schedule in cPanel: * * * * * /usr/local/bin/php /home/USER/public_html/cron/runner.php >/dev/null 2>&1
+ * Skyzz Pedia - cPanel Subdomain Cron Job Runner
+ * Schedule in cPanel: * * * * * /usr/local/bin/php /home/caspedia/app.septianfr.web.id/cron/runner.php >/dev/null 2>&1
  */
 if (PHP_SAPI !== 'cli') {
     http_response_code(403);
@@ -75,7 +75,7 @@ try {
             )->execute([':tid' => $trx['id'], ':sf' => $trx['status'], ':st' => $check['status'], ':n' => $check['message']]);
 
             // Auto-refund member wallet if H2H failed
-            if ($check['status'] === 'failed' && !empty($trx['user_id']) && $trx['payment_method_code'] === 'saldo') {
+            if ($check['status'] === 'failed' && !empty($trx['user_id']) && strtolower((string)$trx['payment_method_code']) === 'saldo') {
                 WalletService::mutate(
                     $pdo,
                     (int)$trx['user_id'],

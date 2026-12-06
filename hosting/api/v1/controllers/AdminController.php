@@ -184,6 +184,16 @@ class AdminController
             'error_logs' => $pdo->query('SELECT * FROM error_logs ORDER BY id DESC LIMIT 100')->fetchAll(),
             'cron_logs' => $pdo->query('SELECT * FROM cron_job_logs ORDER BY id DESC LIMIT 30')->fetchAll(),
             'shortcodes' => ShortcodeEngine::availableCatalog(),
+            'system_info' => [
+                'php_version' => PHP_VERSION,
+                'hosting_root' => Database::config()['hosting_root'],
+                'base_url' => Database::config()['base_url'],
+                'uploads_writable' => is_writable(Database::config()['security']['upload_dir']),
+                'htaccess_exists' => file_exists(Database::config()['hosting_root'] . '/.htaccess'),
+                'installer_exists' => file_exists(Database::config()['hosting_root'] . '/install.php'),
+                'cron_command' => '/usr/local/bin/php ' . Database::config()['hosting_root'] . '/cron/runner.php >/dev/null 2>&1',
+                'server_time' => date('Y-m-d H:i:s') . ' WIB',
+            ],
         ]);
     }
 
@@ -226,6 +236,16 @@ class AdminController
         WalletService::ensureWallet($pdo, $newId);
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'user_create', "Tambah user #{$newId} ({$email})");
         Response::ok(['id' => $newId], 'Pengguna baru berhasil ditambahkan', 201);
+    }
+
+    /** DELETE /api/v1/admin/users/{id} */
+    public static function deleteUser(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $pdo->prepare('UPDATE users SET status = "deleted" WHERE id = :id')->execute([':id' => $id]);
+        $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :id')->execute([':id' => $id]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'user_delete', "Nonaktifkan & hapus sesi user #{$id}");
+        Response::ok(['deleted' => true], 'Akun pengguna dinonaktifkan & seluruh sesi dicabut');
     }
 
     /** POST /api/v1/admin/wallets/adjust */
@@ -289,6 +309,19 @@ class AdminController
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'membership_save', "Simpan membership {$params[':n']}");
         Response::ok(['id' => $id], 'Tier membership tersimpan');
+    }
+
+    /** DELETE /api/v1/admin/memberships/{id} */
+    public static function deleteMembership(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        if ($id <= 1) {
+            Response::error('Tier Regular default tidak dapat dihapus', 'PROTECTED_TIER', 400);
+        }
+        $pdo->prepare('UPDATE users SET membership_id = 1 WHERE membership_id = :id')->execute([':id' => $id]);
+        $pdo->prepare('DELETE FROM memberships WHERE id = :id')->execute([':id' => $id]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'membership_delete', "Hapus tier membership #{$id}");
+        Response::ok(['deleted' => true], 'Tier membership dihapus');
     }
 
     /** POST /api/v1/admin/categories/save */
@@ -540,6 +573,40 @@ class AdminController
 
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'trx_status', "TRX {$trx['ref_id']} -> {$newStatus}");
         Response::ok(['id' => $id, 'status' => $newStatus], 'Status transaksi berhasil diperbarui');
+    }
+
+    /** POST /api/v1/admin/transactions/{id}/check-h2h */
+    public static function reconcileTransaction(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'operator', 'admin'], true);
+        $stmt = $pdo->prepare(
+            'SELECT t.*, p.provider_sku FROM transactions t INNER JOIN products p ON p.id = t.product_id WHERE t.id = :id LIMIT 1'
+        );
+        $stmt->execute([':id' => $id]);
+        $trx = $stmt->fetch();
+        if (!$trx) {
+            Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
+        }
+        $prov = $trx['provider_code'] ?? 'okeconnect';
+        $cfg = $prov === 'digiflazz' ? DigiflazzService::getConfig($pdo) : OkeConnectService::getConfig($pdo);
+        if (!$cfg) {
+            Response::error('Konfigurasi provider H2H tidak ditemukan', 'PROVIDER_MISSING', 404);
+        }
+        $check = $prov === 'digiflazz'
+            ? DigiflazzService::checkStatus($pdo, $cfg, $trx['ref_id'], (string)$trx['provider_sku'], (string)$trx['destination'])
+            : OkeConnectService::checkStatus($pdo, $cfg, $trx['ref_id'], (string)$trx['provider_sku'], (string)$trx['destination']);
+
+        $pdo->prepare(
+            'UPDATE transactions SET status = :st, provider_status = :pst, serial_number = COALESCE(:sn, serial_number), customer_message = :msg, provider_raw_response = :raw WHERE id = :id'
+        )->execute([
+            ':st' => $check['status'], ':pst' => $check['status'], ':sn' => $check['serial_number'],
+            ':msg' => $check['message'], ':raw' => $check['raw'], ':id' => $id,
+        ]);
+        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, :a)')
+            ->execute([':tid' => $id, ':sf' => $trx['status'], ':st' => $check['status'], ':n' => 'Cek H2H: ' . $check['message'], ':a' => 'admin:' . $admin['username']]);
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'trx_check_h2h', "Cek H2H {$trx['ref_id']} => {$check['status']}");
+        Response::ok($check, 'Status H2H diperiksa: ' . $check['status']);
     }
 
     /** POST /api/v1/admin/topups/{id}/process */

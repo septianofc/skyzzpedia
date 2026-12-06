@@ -524,6 +524,10 @@ INSERT IGNORE INTO admin_roles (id, role_key, display_name, permissions_json) VA
 (4, 'operator',    'Operator Produk H2H', '["dashboard","products","categories","providers","transactions"]'),
 (5, 'cs',          'Customer Service',    '["dashboard","users","transactions","notifications","account_deletions"]');
 
+-- Default Super Admin (Username: admin | Password: SkyzzAdmin2026! — segera ganti setelah login)
+INSERT IGNORE INTO admins (id, role_id, username, email, full_name, password_hash, is_active) VALUES
+(1, 1, 'admin', 'admin@septianfr.web.id', 'Super Administrator', '$2y$12$9cZAf4w/laz/ebQr8iODU.ACS6nOeF/6sGe8si5tSGZwYSp6is54S', 1);
+
 INSERT IGNORE INTO app_configs (
     app_id, app_name, store_name, package_name, app_version, version_code, cache_id,
     theme_primary, theme_dark, theme_light, theme_accent,
@@ -542,30 +546,24 @@ INSERT IGNORE INTO app_configs (
 );
 
 INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALUES
-('require_login', '0', 'auth'),
-('guest_mode', '1', 'auth'),
-('guest_can_transact', '1', 'auth'),
-('google_login', '1', 'auth'),
-('email_login', '1', 'auth'),
-('phone_login', '1', 'auth'),
-('manual_member_moderation', '0', 'auth'),
-('wallet_enabled', '1', 'features'),
-('qris_enabled', '1', 'features'),
-('pin_lock_enabled', '1', 'security'),
+('guest_mode_enabled', '1', 'auth'),
+('guest_checkout_enabled', '1', 'auth'),
+('google_login_enabled', '1', 'auth'),
+('google_web_client_id', '', 'auth'),
+('registration_moderation', '0', 'auth'),
+('pin_app_enabled', '1', 'security'),
+('pin_trx_enabled', '1', 'security'),
 ('biometric_enabled', '1', 'security'),
-('trx_pin_required', '0', 'security'),
-('require_topup_proof', '1', 'wallet'),
-('prevent_double_topup', '1', 'wallet'),
-('unique_order_code', '1', 'wallet'),
-('auto_cancel_minutes', '30', 'wallet'),
-('point_name', 'Skyzz Coin', 'loyalty'),
-('point_to_rupiah', '10', 'loyalty'),
-('register_bonus_points', '50', 'loyalty'),
-('referral_bonus_points', '25', 'loyalty'),
+('cache_enabled', '1', 'api'),
+('theme_mode', 'system', 'theme'),
+('home_page_id', 'beranda', 'api'),
+('point_name', 'Skyzz Coin', 'api'),
+('point_to_idr_rate', '10', 'api'),
+('referral_bonus_points', '25', 'api'),
+('store_open_hours', '00:00 - 23:59 WIB', 'api'),
+('firebase_enabled', '0', 'firebase'),
 ('fcm_project_id', '', 'firebase'),
-('fcm_default_sound', 'default', 'firebase'),
-('fcm_default_channel', 'transactions', 'firebase'),
-('store_open_hours', '00:00 - 23:59 WIB', 'general');
+('fcm_service_account_json', '', 'firebase');
 
 INSERT IGNORE INTO app_versions (app_id, version_name, version_code, min_version_code, download_url, play_store_url, force_update, message, changelog_json)
 VALUES ('APP-SKYZZ-001', 'v1.0.0.0', 1, 1, 'https://app.septianfr.web.id/downloads/skyzz-pedia-v1.0.0.0.apk', 'https://play.google.com/store/apps/details?id=com.skyzzpediapay.app.id', 0, 'Skyzz Pedia v1.0.0.0 siap digunakan.', '["Full Dynamic JSON App Engine","Integrasi H2H OkeConnect & Digiflazz","Custom Halaman HTML/CSS/JS + Shortcode"]');
@@ -585,8 +583,8 @@ INSERT IGNORE INTO memberships (id, name, badge_color, min_transactions, min_spe
 (5, 'Diamond',  '#FF6B00', 500, 30000000, 750000, 2.50, 3.00, 3.00, 3.00);
 
 INSERT IGNORE INTO providers (id, provider_code, display_name, base_url, auth_mode, sandbox_mode, enabled) VALUES
-(1, 'okeconnect', 'OkeConnect H2H', 'https://h2h.okeconnect.com/trx', 'sign', 1, 1),
-(2, 'digiflazz',  'Digiflazz H2H',  'https://api.digiflazz.com/v1',   'api_key', 1, 1);
+(1, 'okeconnect', 'OkeConnect H2H', 'https://h2h.okeconnect.com',    'sign',    1, 1),
+(2, 'digiflazz',  'Digiflazz H2H',  'https://api.digiflazz.com/v1',  'api_key', 1, 1);
 
 INSERT IGNORE INTO categories (id, name, slug, icon_name, input_type, input_label, sort_order) VALUES
 (1, 'Pulsa',          'pulsa',          'fa-mobile-screen', 'phone',       'Nomor HP', 1),

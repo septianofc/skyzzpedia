@@ -2,10 +2,15 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - JSON REST API v1 Front Controller (PHP 8.2+ cPanel Ready)
- * All server-to-APK communication is strictly JSON. Zero Deep Link endpoints.
+ * Skyzz Pedia — Hardened JSON REST API v1 Front Controller
+ * Subdomain    : https://app.septianfr.web.id
+ * Hosting Root : /home/caspedia/app.septianfr.web.id/
+ * Dual route resolution (GET route + REQUEST_URI) guarantees zero 404 on Apache/LiteSpeed cPanel.
  */
 $startTime = microtime(true);
+
+// Always return JSON even on unexpected PHP warnings/notices
+ini_set('display_errors', '0');
 
 require_once __DIR__ . '/../../core/Database.php';
 require_once __DIR__ . '/../../core/Response.php';
@@ -31,13 +36,36 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
 }
 
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
-$route = '/' . trim((string)($_GET['route'] ?? ''), '/');
+
+// Robust route extraction: works with .htaccess ?route=..., PATH_INFO, AND raw REQUEST_URI!
+$rawRoute = trim((string)($_GET['route'] ?? ''), '/');
+if ($rawRoute === '') {
+    $uriPath = (string)(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '');
+    if (preg_match('#/api/v1(?:/index\.php)?/(.*)$#i', $uriPath, $rm)) {
+        $rawRoute = trim($rm[1], '/');
+    } elseif (!empty($_SERVER['PATH_INFO'])) {
+        $rawRoute = trim((string)$_SERVER['PATH_INFO'], '/');
+    }
+}
+$route = '/' . $rawRoute;
+
+// Root /api/v1/ ping — never 404
+if ($method === 'GET' && ($route === '/' || $route === '/index.php')) {
+    $dbTest = Database::testConnection();
+    Response::ok([
+        'service' => 'Skyzz Pedia REST API v1',
+        'version' => 'v1.0.0.0',
+        'configured' => Database::isConfigured(),
+        'database_connected' => $dbTest['ok'],
+        'tables_count' => $dbTest['tables'],
+        'endpoints' => ['/app/health', '/app/config', '/categories', '/products', '/admin/login'],
+    ], 'Skyzz Pedia API v1 aktif');
+}
 
 try {
     $pdo = Database::pdo();
-    Security::enforceRateLimit($pdo, 'api_global', 240);
+    Security::enforceRateLimit($pdo, 'api_global', (int)($cfg['security']['rate_limit_per_minute'] ?? 240));
 
-    // Record lightweight API request audit on shutdown
     register_shutdown_function(static function () use ($pdo, $method, $route, $startTime): void {
         try {
             $ms = (int)round((microtime(true) - $startTime) * 1000);
@@ -59,11 +87,11 @@ try {
     });
 
     // 1. Dynamic App Health, Config, Custom Pages, Payment Methods, Notifications & FCM
-    if ($method === 'GET' && $route === '/app/health') AppController::health($pdo);
-    if ($method === 'GET' && $route === '/app/config') AppController::config($pdo);
-    if ($method === 'GET' && preg_match('#^/pages/([a-zA-Z0-9_-]+)$#', $route, $m)) AppController::getPage($pdo, $m[1]);
-    if ($method === 'GET' && $route === '/payment-methods') AppController::paymentMethods($pdo);
-    if ($method === 'GET' && $route === '/notifications') AppController::notifications($pdo);
+    if ($method === 'GET'  && $route === '/app/health') AppController::health($pdo);
+    if ($method === 'GET'  && $route === '/app/config') AppController::config($pdo);
+    if ($method === 'GET'  && preg_match('#^/pages/([a-zA-Z0-9_-]+)$#', $route, $m)) AppController::getPage($pdo, $m[1]);
+    if ($method === 'GET'  && $route === '/payment-methods') AppController::paymentMethods($pdo);
+    if ($method === 'GET'  && $route === '/notifications') AppController::notifications($pdo);
     if ($method === 'POST' && preg_match('#^/notifications/(\d+)/read$#', $route, $m)) AppController::markNotificationRead($pdo, (int)$m[1]);
     if ($method === 'POST' && $route === '/device/fcm-token') AppController::registerFcmToken($pdo);
 
@@ -105,9 +133,14 @@ try {
     if ($method === 'POST'   && $route === '/admin/login') AdminController::login($pdo);
     if ($method === 'POST'   && $route === '/admin/logout') AdminController::logout($pdo);
     if ($method === 'GET'    && $route === '/admin/bootstrap') AdminController::bootstrap($pdo);
+    if ($method === 'GET'    && $route === '/admin/system-diagnostics') AdminSystemController::systemDiagnostics($pdo);
+    if ($method === 'POST'   && $route === '/admin/cache/bump') AdminSystemController::forceCacheBump($pdo);
+    if ($method === 'POST'   && $route === '/admin/logs/clear') AdminSystemController::clearLogs($pdo);
     if ($method === 'POST'   && $route === '/admin/users/save') AdminController::saveUser($pdo);
+    if ($method === 'DELETE' && preg_match('#^/admin/users/(\d+)$#', $route, $m)) AdminController::deleteUser($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/wallets/adjust') AdminController::adjustWallet($pdo);
     if ($method === 'POST'   && $route === '/admin/memberships/save') AdminController::saveMembership($pdo);
+    if ($method === 'DELETE' && preg_match('#^/admin/memberships/(\d+)$#', $route, $m)) AdminController::deleteMembership($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/categories/save') AdminController::saveCategory($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/categories/(\d+)$#', $route, $m)) AdminController::deleteCategory($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/products/save') AdminController::saveProduct($pdo);
@@ -117,6 +150,7 @@ try {
     if ($method === 'POST'   && preg_match('#^/admin/providers/([a-z]+)/test$#', $route, $m)) AdminController::testProvider($pdo, $m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/providers/([a-z]+)/sync$#', $route, $m)) AdminController::syncProviderProducts($pdo, $m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/transactions/(\d+)/status$#', $route, $m)) AdminController::updateTransactionStatus($pdo, (int)$m[1]);
+    if ($method === 'POST'   && preg_match('#^/admin/transactions/(\d+)/check-h2h$#', $route, $m)) AdminController::reconcileTransaction($pdo, (int)$m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/topups/(\d+)/process$#', $route, $m)) AdminController::processTopup($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/payment-methods/save') AdminController::savePaymentMethod($pdo);
     if ($method === 'POST'   && $route === '/admin/payment-methods/upload-qris') AdminController::uploadQrisImage($pdo);
@@ -139,8 +173,13 @@ try {
     if ($method === 'DELETE' && preg_match('#^/admin/admins/(\d+)$#', $route, $m)) AdminSystemController::deleteAdmin($pdo, (int)$m[1]);
 
     Response::error('Endpoint API tidak ditemukan: ' . $method . ' ' . $route, 'ROUTE_NOT_FOUND', 404);
+} catch (RuntimeException $e) {
+    if ($e->getMessage() === 'CONFIG_DB_INCOMPLETE') {
+        Response::error('Database hosting belum dikonfigurasi. Buka /install.php untuk setup cepat.', 'DB_NOT_CONFIGURED', 503, ['install_url' => '/install.php']);
+    }
+    Response::error('Terjadi masalah pada server', 'RUNTIME_ERROR', 500);
 } catch (PDOException $e) {
-    Response::error('Terjadi kesalahan koneksi basis data', 'DATABASE_ERROR', 500);
+    Response::error('Gagal terhubung ke database MySQL cPanel. Periksa config/config.php atau jalankan /install.php.', 'DATABASE_ERROR', 503, ['install_url' => '/install.php']);
 } catch (Throwable $e) {
     if (isset($pdo) && $pdo instanceof PDO) {
         Security::logError($pdo, 'api_v1', $e->getMessage(), ['route' => $route, 'method' => $method]);

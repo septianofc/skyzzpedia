@@ -74,12 +74,14 @@ Semua respons menggunakan format amplop JSON standar:
 - `GET|POST /callbacks/okeconnect` — Callback OkeConnect (verifikasi `secret`)
 
 ## 5. Admin Control Panel API (RBAC + CSRF)
-- `POST /admin/login` | `POST /admin/logout` | `GET /admin/bootstrap`
-- `POST /admin/users/save` | `POST /admin/wallets/adjust` | `POST /admin/memberships/save`
+- `POST /admin/login` | `POST /admin/logout` | `GET /admin/bootstrap` | `GET /admin/system-diagnostics`
+- `POST /admin/cache/bump` | `POST /admin/logs/clear`
+- `POST /admin/users/save` | `DELETE /admin/users/{id}` | `POST /admin/wallets/adjust`
+- `POST /admin/memberships/save` | `DELETE /admin/memberships/{id}`
 - `POST /admin/categories/save` | `DELETE /admin/categories/{id}`
 - `POST /admin/products/save` | `DELETE /admin/products/{id}` | `POST /admin/products/bulk-add`
 - `POST /admin/providers/save` | `POST /admin/providers/{code}/test` | `POST /admin/providers/{code}/sync`
-- `POST /admin/transactions/{id}/status` | `POST /admin/topups/{id}/process`
+- `POST /admin/transactions/{id}/status` | `POST /admin/transactions/{id}/check-h2h` | `POST /admin/topups/{id}/process`
 - `POST /admin/payment-methods/save` | `POST /admin/payment-methods/upload-qris` | `DELETE /admin/payment-methods/{id}`
 - `POST /admin/pages/save` | `GET /admin/pages/{page_id}/versions` | `POST /admin/pages/{page_id}/rollback` | `DELETE /admin/pages/{id}`
 - `POST /admin/navigation/save` | `DELETE /admin/navigation/{id}`

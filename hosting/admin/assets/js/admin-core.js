@@ -271,7 +271,42 @@ window.SkyzzAdmin = (() => {
     document.getElementById('sidebarBackdrop').classList.add('hidden');
   }
 
+  async function checkServerHealth() {
+    const txt = document.getElementById('apiHealthText');
+    if (!txt) return;
+    txt.textContent = 'Memeriksa /api/v1/app/health...';
+    try {
+      const r = await fetch('/api/v1/app/health');
+      const j = await r.json().catch(() => null);
+      if (r.ok && j && j.success) {
+        txt.textContent = 'API Server Online (HTTP 200 • DB Aktif)';
+        txt.style.color = 'var(--ok)';
+      } else {
+        txt.textContent = (j && j.message) ? j.message : ('API Error HTTP ' + r.status);
+        txt.style.color = 'var(--err)';
+      }
+    } catch (_) {
+      txt.textContent = 'Gagal menghubungi /api/v1/app/health';
+      txt.style.color = 'var(--err)';
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
+    checkServerHealth();
+    const checkBtn = document.getElementById('checkApiBtn');
+    if (checkBtn) checkBtn.addEventListener('click', checkServerHealth);
+
+    const bumpBtn = document.getElementById('bumpCacheBtn');
+    if (bumpBtn) {
+      bumpBtn.addEventListener('click', async () => {
+        try {
+          const r = await api('/admin/cache/bump', { method: 'POST' });
+          toast(r.message);
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    }
+
     document.getElementById('loginForm').addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const errBox = document.getElementById('loginError');

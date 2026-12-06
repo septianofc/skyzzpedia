@@ -369,6 +369,56 @@ class AdminSystemController
         Response::ok(['deleted' => true], 'Akun admin dihapus');
     }
 
+    /** GET /api/v1/admin/system-diagnostics */
+    public static function systemDiagnostics(PDO $pdo): never
+    {
+        AuthMiddleware::requireAdmin($pdo);
+        $cfg = Database::config();
+        $root = $cfg['hosting_root'];
+        $dbTest = Database::testConnection();
+        Response::ok([
+            'php_version' => PHP_VERSION,
+            'hosting_root' => $root,
+            'base_url' => $cfg['base_url'],
+            'database' => $dbTest,
+            'checks' => [
+                ['name' => 'PHP >= 8.2', 'ok' => version_compare(PHP_VERSION, '8.2.0', '>=')],
+                ['name' => 'config/config.php aktif', 'ok' => Database::isConfigured()],
+                ['name' => 'Root .htaccess aktif', 'ok' => file_exists($root . '/.htaccess')],
+                ['name' => 'API v1 .htaccess aktif', 'ok' => file_exists($root . '/api/v1/.htaccess')],
+                ['name' => 'Folder uploads/ writable', 'ok' => is_writable($cfg['security']['upload_dir'])],
+                ['name' => 'Ekstensi cURL', 'ok' => extension_loaded('curl')],
+                ['name' => 'Ekstensi OpenSSL', 'ok' => extension_loaded('openssl')],
+                ['name' => 'Installer sudah dihapus (aman)', 'ok' => !file_exists($root . '/install.php')],
+            ],
+            'cron_command' => '/usr/local/bin/php ' . $root . '/cron/runner.php >/dev/null 2>&1',
+        ]);
+    }
+
+    /** POST /api/v1/admin/cache/bump */
+    public static function forceCacheBump(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $newCache = self::bumpAppCacheId($pdo);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'cache_bump', 'Paksa sinkronisasi Cache-ID: ' . $newCache);
+        Response::ok(['cache_id' => $newCache], 'Cache-ID baru diterbitkan: ' . $newCache);
+    }
+
+    /** POST /api/v1/admin/logs/clear */
+    public static function clearLogs(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin'], true);
+        $b = Response::jsonBody();
+        $target = (string)($b['target'] ?? 'error_logs');
+        if ($target === 'api_logs') {
+            $pdo->exec('DELETE FROM api_logs WHERE created_at < DATE_SUB(NOW(), INTERVAL 7 DAY)');
+        } elseif ($target === 'error_logs') {
+            $pdo->exec('TRUNCATE TABLE error_logs');
+        }
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'logs_clear', 'Bersihkan log: ' . $target);
+        Response::ok(['cleared' => $target], 'Log berhasil dibersihkan');
+    }
+
     public static function bumpAppCacheId(PDO $pdo): string
     {
         $newCache = 'skyzz-' . date('YmdHis') . '-' . substr(bin2hex(random_bytes(2)), 0, 4);

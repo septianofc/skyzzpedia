@@ -13,14 +13,56 @@
     ]);
   }
 
-  // 1. Dashboard
+  // 1. Dashboard + Subdomain Diagnostics & Live API Endpoint Tester
   registerRenderer('dashboard', (ws, d) => {
     const s = d.stats || {};
+    const sys = d.system_info || {};
     ws.appendChild(el('div', { class: 'grid-4' }, [
       kpiCard('Total Pendapatan Sukses', fmtRp(s.total_revenue), `Profit: ${fmtRp(s.total_profit)}`),
       kpiCard('Total Transaksi', `${s.total_transactions || 0}`, `Sukses: ${s.success_transactions || 0} | Pending: ${s.pending_transactions || 0}`),
       kpiCard('Pengguna Aktif', `${s.active_users || 0}`, `Total Saldo Member: ${fmtRp(s.total_member_balance)}`),
       kpiCard('Antrean Verifikasi', `${s.pending_topups || 0} Top Up`, `Produk Aktif: ${s.active_products || 0}`),
+    ]));
+
+    // Live cPanel Subdomain Diagnostic & API Tester Card
+    const probeResult = el('div', { class: 'muted', style: 'margin-top:8px;font-family:monospace;font-size:12px' });
+    const testEndpoints = ['/api/v1/app/health', '/api/v1/app/config', '/api/v1/categories', '/api/v1/products', '/kustom/beranda'];
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Status Server Subdomain & Uji Endpoint APK' }),
+        el('div', { class: 'btn-group' }, [
+          pill('PHP ' + (sys.php_version || '-'), 'ok'),
+          pill(sys.uploads_writable ? 'Uploads Writable' : 'Uploads Read-Only', sys.uploads_writable ? 'ok' : 'err'),
+          pill(sys.htaccess_exists ? '.htaccess Aktif' : '.htaccess Hilang', sys.htaccess_exists ? 'ok' : 'err'),
+          sys.installer_exists ? pill('Hapus install.php!', 'warn') : pill('Installer Aman', 'ok'),
+        ]),
+      ]),
+      el('div', { class: 'form-row' }, [
+        el('div', { class: 'field' }, [
+          el('label', { text: 'Document Root Subdomain Terdeteksi' }),
+          el('input', { type: 'text', value: sys.hosting_root || '/home/caspedia/app.septianfr.web.id', readonly: 'readonly' }),
+        ]),
+        el('div', { class: 'field' }, [
+          el('label', { text: 'Perintah Cron Job cPanel (Setiap 1 Menit)' }),
+          el('input', { type: 'text', value: sys.cron_command || '/usr/local/bin/php /home/caspedia/app.septianfr.web.id/cron/runner.php >/dev/null 2>&1', readonly: 'readonly' }),
+        ]),
+      ]),
+      el('div', { class: 'btn-group' }, testEndpoints.map((ep) => el('button', {
+        type: 'button', class: 'btn btn-outline btn-sm', text: 'Tes ' + ep,
+        onClick: async () => {
+          probeResult.textContent = 'Menguji ' + ep + '...';
+          try {
+            const r = await fetch(ep);
+            const t = await r.text();
+            probeResult.textContent = `[HTTP ${r.status}] ${ep} => ${t.slice(0, 180)}...`;
+            toast(`${ep}: HTTP ${r.status}`, r.ok ? 'ok' : 'err');
+          } catch (e) {
+            probeResult.textContent = `[ERROR] ${ep}: ${e.message}`;
+            toast('Gagal menguji ' + ep, 'err');
+          }
+        },
+      }))),
+      probeResult,
     ]));
 
     const recent = (d.transactions || []).slice(0, 10);
@@ -90,23 +132,40 @@
     ]);
 
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Tambah / Edit Pengguna' })]), form]));
-    ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Pengguna (${(d.users || []).length})` })]),
-      makeTable(['ID', 'Nama', 'Email / HP', 'Tier', 'Saldo', 'Poin', 'Status', 'Aksi'], (d.users || []).map((u) => [
+
+    const userTableHost = el('div');
+    const searchUser = el('input', { type: 'search', placeholder: 'Cari nama, email, atau nomor HP...', style: 'max-width:280px' });
+    function renderUsersTable() {
+      A.clearEl(userTableHost);
+      const q = searchUser.value.trim().toLowerCase();
+      const filtered = (d.users || []).filter((u) => !q || (`${u.full_name} ${u.email} ${u.phone || ''}`).toLowerCase().includes(q));
+      userTableHost.appendChild(makeTable(['ID', 'Nama', 'Email / HP', 'Tier', 'Saldo', 'Poin', 'Status', 'Aksi'], filtered.map((u) => [
         u.id, u.full_name, `${u.email} / ${u.phone || '-'}`, u.membership_name, fmtRp(u.balance), u.points, statusPill(u.status),
-        el('button', {
-          class: 'btn btn-outline btn-sm', text: 'Edit',
-          onClick: () => {
-            form.elements.id.value = u.id;
-            form.elements.full_name.value = u.full_name;
-            form.elements.email.value = u.email;
-            form.elements.phone.value = u.phone || '';
-            form.elements.membership_id.value = u.membership_id;
-            form.elements.status.value = u.status;
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          },
-        }),
-      ])),
+        el('div', { class: 'btn-group' }, [
+          el('button', {
+            class: 'btn btn-outline btn-sm', text: 'Edit',
+            onClick: () => {
+              form.elements.id.value = u.id; form.elements.full_name.value = u.full_name; form.elements.email.value = u.email;
+              form.elements.phone.value = u.phone || ''; form.elements.membership_id.value = u.membership_id; form.elements.status.value = u.status;
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            },
+          }),
+          el('button', {
+            class: 'btn btn-danger btn-sm', text: 'Nonaktifkan',
+            onClick: async () => {
+              if (!confirm('Nonaktifkan akun ' + u.email + ' dan cabut semua sesi?')) return;
+              try { await api('/admin/users/' + u.id, { method: 'DELETE' }); toast('Pengguna dinonaktifkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+        ]),
+      ])));
+    }
+    searchUser.addEventListener('input', renderUsersTable);
+    renderUsersTable();
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Pengguna (${(d.users || []).length})` }), searchUser]),
+      userTableHost,
     ]));
   });
 
@@ -134,41 +193,61 @@
         fieldInput('Multiplier Poin', 'points_multiplier', '1', 'number', { step: '0.1' }),
       ]),
       fieldCheck('Tier Aktif', 'enabled', true),
-      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Tier' }),
+      el('div', { class: 'btn-group' }, [
+        el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Tier' }),
+        el('button', { type: 'button', class: 'btn btn-outline', text: 'Reset Form', onClick: () => { form.reset(); form.elements.id.value = ''; } }),
+      ]),
     ]);
 
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Kelola Tier Membership' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
       makeTable(['Nama', 'Min Trx', 'Diskon', 'Cashback', 'Multiplier Poin', 'Status', 'Aksi'], (d.memberships || []).map((m) => [
         m.name, m.min_transactions, m.discount_percent + '%', m.cashback_percent + '%', m.points_multiplier + 'x', statusPill(m.enabled ? 'active' : 'inactive'),
-        el('button', {
-          class: 'btn btn-outline btn-sm', text: 'Edit',
-          onClick: () => {
-            form.elements.id.value = m.id;
-            form.elements.name.value = m.name;
-            form.elements.badge_color.value = m.badge_color;
-            form.elements.min_transactions.value = m.min_transactions;
-            form.elements.discount_percent.value = m.discount_percent;
-            form.elements.cashback_percent.value = m.cashback_percent;
-            form.elements.points_multiplier.value = m.points_multiplier;
-            form.elements.enabled.checked = Boolean(Number(m.enabled));
-          },
-        }),
+        el('div', { class: 'btn-group' }, [
+          el('button', {
+            class: 'btn btn-outline btn-sm', text: 'Edit',
+            onClick: () => {
+              form.elements.id.value = m.id;
+              form.elements.name.value = m.name;
+              form.elements.badge_color.value = m.badge_color;
+              form.elements.min_transactions.value = m.min_transactions;
+              form.elements.discount_percent.value = m.discount_percent;
+              form.elements.cashback_percent.value = m.cashback_percent;
+              form.elements.points_multiplier.value = m.points_multiplier;
+              form.elements.enabled.checked = Boolean(Number(m.enabled));
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            },
+          }),
+          Number(m.id) > 1 ? el('button', {
+            class: 'btn btn-danger btn-sm', text: 'Hapus',
+            onClick: async () => {
+              if (!confirm('Hapus tier ' + m.name + '? Member di tier ini akan dipindahkan ke tier default.')) return;
+              try { await api('/admin/memberships/' + m.id, { method: 'DELETE' }); toast('Tier dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }) : null,
+        ]),
       ])),
     ]));
   });
 
-  // 5. Produk
+  // 5. Produk (with live search & category filter)
   registerRenderer('produk', (ws, d) => {
-    ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [
-        el('h3', { text: `Katalog Produk (${(d.products || []).length})` }),
-        el('div', { class: 'btn-group' }, [
-          el('button', { class: 'btn btn-primary btn-sm', text: '+ Tambah Produk', onClick: () => A.selectMenu('tambah_produk') }),
-          el('button', { class: 'btn btn-accent btn-sm', text: 'Bulk Add dari API', onClick: () => A.selectMenu('bulk_produk') }),
-        ]),
-      ]),
-      makeTable(['Kode', 'Nama Produk', 'Kategori', 'Provider / SKU', 'Modal', 'Harga Jual', 'Stok', 'Status', 'Aksi'], (d.products || []).map((p) => [
+    const qInput = el('input', { type: 'search', placeholder: 'Cari kode / nama produk...', style: 'max-width:220px' });
+    const catFilter = el('select', { style: 'max-width:190px' }, [
+      el('option', { value: '', text: 'Semua Kategori' }),
+      ...(d.categories || []).map((c) => el('option', { value: String(c.id), text: c.name })),
+    ]);
+    const host = el('div');
+    function renderTable() {
+      A.clearEl(host);
+      const q = qInput.value.trim().toLowerCase();
+      const cid = catFilter.value;
+      const list = (d.products || []).filter((p) => {
+        if (cid && String(p.category_id) !== cid) return false;
+        if (q && !(`${p.code} ${p.name} ${p.provider_sku}`).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      host.appendChild(makeTable(['Kode', 'Nama Produk', 'Kategori', 'Provider / SKU', 'Modal', 'Harga Jual', 'Stok', 'Status', 'Aksi'], list.map((p) => [
         p.code, p.name, p.category_name, `${p.provider_code} / ${p.provider_sku}`, fmtRp(p.capital_price), fmtRp(p.selling_price), p.stock, statusPill(p.status),
         el('div', { class: 'btn-group' }, [
           el('button', { class: 'btn btn-outline btn-sm', text: 'Edit', onClick: () => { A.state.editProduct = p; A.selectMenu('tambah_produk'); } }),
@@ -180,7 +259,22 @@
             },
           }),
         ]),
-      ])),
+      ])));
+    }
+    qInput.addEventListener('input', renderTable);
+    catFilter.addEventListener('change', renderTable);
+    renderTable();
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Katalog Produk (${(d.products || []).length})` }),
+        el('div', { class: 'btn-group' }, [
+          qInput, catFilter,
+          el('button', { class: 'btn btn-primary btn-sm', text: '+ Tambah Produk', onClick: () => { A.state.editProduct = null; A.selectMenu('tambah_produk'); } }),
+          el('button', { class: 'btn btn-accent btn-sm', text: 'Bulk Add API', onClick: () => A.selectMenu('bulk_produk') }),
+        ]),
+      ]),
+      host,
     ]));
   });
 
@@ -365,13 +459,34 @@
     });
   });
 
-  // 10. Transaksi
+  // 10. Transaksi (with search, status filter, live H2H check, mark success + SN, and refund)
   registerRenderer('transaksi', (ws, d) => {
-    ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [el('h3', { text: `Manajemen Transaksi (${(d.transactions || []).length})` })]),
-      makeTable(['Ref ID', 'User', 'Produk & Tujuan', 'Total', 'Bayar', 'Status', 'SN', 'Aksi'], (d.transactions || []).map((t) => [
+    const qInput = el('input', { type: 'search', placeholder: 'Cari Ref ID / tujuan / produk...', style: 'max-width:220px' });
+    const stFilter = el('select', { style: 'max-width:170px' }, [
+      ['', 'Semua Status'], ['success', 'Success'], ['pending', 'Pending'], ['processing', 'Processing'],
+      ['pending_review', 'Pending Review'], ['waiting_payment', 'Menunggu Bayar'],
+      ['waiting_confirmation', 'Menunggu Verifikasi'], ['failed', 'Gagal'], ['refunded', 'Refunded'],
+    ].map(([v, l]) => el('option', { value: v, text: l })));
+    const host = el('div');
+
+    function renderTable() {
+      A.clearEl(host);
+      const q = qInput.value.trim().toLowerCase();
+      const st = stFilter.value;
+      const list = (d.transactions || []).filter((t) => {
+        if (st && t.status !== st) return false;
+        if (q && !(`${t.ref_id} ${t.destination} ${t.product_name} ${t.user_name || ''}`).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      host.appendChild(makeTable(['Ref ID', 'User', 'Produk & Tujuan', 'Total', 'Bayar', 'Status', 'SN', 'Aksi'], list.map((t) => [
         t.ref_id, t.user_name || 'Guest', `${t.product_name} (${t.destination})`, fmtRp(t.total_amount), t.payment_method_code, statusPill(t.status), t.serial_number || '-',
         el('div', { class: 'btn-group' }, [
+          el('button', {
+            class: 'btn btn-outline btn-sm', text: 'Cek H2H',
+            onClick: async () => {
+              try { const r = await api(`/admin/transactions/${t.id}/check-h2h`, { method: 'POST' }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
           el('button', {
             class: 'btn btn-ok btn-sm', text: 'Sukses',
             onClick: async () => {
@@ -387,7 +502,18 @@
             },
           }),
         ]),
-      ])),
+      ])));
+    }
+    qInput.addEventListener('input', renderTable);
+    stFilter.addEventListener('change', renderTable);
+    renderTable();
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Manajemen Transaksi (${(d.transactions || []).length})` }),
+        el('div', { class: 'btn-group' }, [qInput, stFilter]),
+      ]),
+      host,
     ]));
   });
 
