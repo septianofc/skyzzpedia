@@ -893,21 +893,29 @@ class SkyzzEngine(private val context: Context) {
             }
             val d = root.getJSONObject("data")
             val dg = d.optJSONObject("daget") ?: d
+            val myClaimObj = dg.optJSONObject("my_claim")
+            val statusStr = dg.optString("status", "").ifBlank {
+                when {
+                    dg.optBoolean("is_expired", false) -> "expired"
+                    dg.optBoolean("is_active", true) -> "active"
+                    else -> "inactive"
+                }
+            }
             DagetInfo(
                 code = dg.optString("code", clean),
                 title = dg.optString("title", "Skyzz Daget"),
-                note = dg.optString("note", ""),
+                note = dg.optString("note", "").ifBlank { dg.optString("description", "") },
                 creatorName = dg.optString("creator_name", "Skyzz Pedia"),
                 totalAmount = dg.optLong("total_amount", 0L),
                 remainingAmount = dg.optLong("remaining_amount", 0L),
-                maxClaims = dg.optInt("max_claims", 1),
+                maxClaims = dg.optInt("max_claims", dg.optInt("max_recipients", 1)),
                 claimedCount = dg.optInt("claimed_count", 0),
-                splitType = dg.optString("split_type", "random"),
+                splitType = dg.optString("split_type", dg.optString("split_mode", "random")),
                 requiresPin = dg.optBoolean("requires_pin", false),
-                status = dg.optString("status", "active"),
+                status = statusStr,
                 expiresAt = dg.optString("expires_at", ""),
-                alreadyClaimed = dg.optBoolean("already_claimed", false),
-                myClaimAmount = dg.optLong("my_claim_amount", 0L),
+                alreadyClaimed = dg.optBoolean("already_claimed", myClaimObj != null),
+                myClaimAmount = dg.optLong("my_claim_amount", myClaimObj?.optLong("amount", 0L) ?: 0L),
                 shareUrl = dg.optString("share_url", "$webBaseUrl/daget/$clean")
             ) to null
         }.getOrElse { null to "Gagal memuat detail Skyzz Daget" }
@@ -946,8 +954,11 @@ class SkyzzEngine(private val context: Context) {
         val body = JSONObject().apply {
             put("title", title)
             put("total_amount", totalAmount)
+            put("max_recipients", maxClaims)
             put("max_claims", maxClaims)
+            put("split_mode", splitType)
             put("split_type", splitType)
+            put("description", note)
             put("note", note)
             if (pin.isNotBlank()) put("pin", pin)
             if (trxPin.isNotBlank()) put("trx_pin", trxPin)
@@ -989,7 +1000,7 @@ class SkyzzEngine(private val context: Context) {
             }
             val d = root.getJSONObject("data")
             val out = mutableListOf<DagetHistoryItem>()
-            val claims = d.optJSONArray("claims") ?: JSONArray()
+            val claims = d.optJSONArray("claims") ?: d.optJSONArray("claimed") ?: JSONArray()
             for (i in 0 until claims.length()) {
                 val c = claims.getJSONObject(i)
                 out.add(
@@ -1007,12 +1018,15 @@ class SkyzzEngine(private val context: Context) {
             for (i in 0 until created.length()) {
                 val c = created.getJSONObject(i)
                 val cd = c.optString("code", "")
+                val st = c.optString("status", "").ifBlank {
+                    if (c.optInt("is_active", 1) == 1) "active" else "inactive"
+                }
                 out.add(
                     DagetHistoryItem(
                         code = cd,
                         title = c.optString("title", "Daget Dibuat"),
                         amount = c.optLong("total_amount", 0L),
-                        status = c.optString("status", "active"),
+                        status = st,
                         date = c.optString("created_at", ""),
                         isCreator = true,
                         shareUrl = "$webBaseUrl/daget/$cd"

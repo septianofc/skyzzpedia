@@ -90,10 +90,10 @@ class DagetController
 
         $b = Response::jsonBody();
         $title = trim((string)($b['title'] ?? 'Skyzz Daget dari ' . $user['full_name']));
-        $desc = trim((string)($b['description'] ?? ''));
+        $desc = trim((string)($b['description'] ?? $b['note'] ?? ''));
         $totalAmount = (int)($b['total_amount'] ?? 0);
-        $maxRecipients = (int)($b['max_recipients'] ?? 0);
-        $splitMode = ($b['split_mode'] ?? 'random') === 'equal' ? 'equal' : 'random';
+        $maxRecipients = (int)($b['max_recipients'] ?? $b['max_claims'] ?? 0);
+        $splitMode = ($b['split_mode'] ?? $b['split_type'] ?? 'random') === 'equal' ? 'equal' : 'random';
         $pin = trim((string)($b['pin'] ?? ''));
         $trxPin = trim((string)($b['trx_pin'] ?? ''));
         $expiresHours = max(1, min(720, (int)($b['expires_hours'] ?? 24)));

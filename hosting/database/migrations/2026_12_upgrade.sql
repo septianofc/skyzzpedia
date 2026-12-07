@@ -167,6 +167,7 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('receipt_footer', 'Terima kasih telah bertransaksi di Skyzz Pedia. Simpan struk ini sebagai bukti sah.', 'receipt'),
 ('receipt_paper_size', '58mm', 'receipt'),
 ('receipt_show_qr', '1', 'receipt'),
-('receipt_support_text', 'Bantuan CS: WhatsApp 6281234567890', 'receipt');
+('receipt_support_text', 'Bantuan CS: WhatsApp 6281234567890', 'receipt'),
+('payment_gateway_webhook_secret', '', 'api');
 
 UPDATE app_settings SET setting_value = '0' WHERE setting_key IN ('guest_mode_enabled', 'guest_checkout_enabled');

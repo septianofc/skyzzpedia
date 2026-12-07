@@ -108,10 +108,10 @@ class AdminController
                 (SELECT COUNT(*) FROM account_deletion_requests WHERE status = "pending") AS pending_deletions'
         )->fetch();
         $stats['pending_appeals'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM account_appeals WHERE status = "pending"');
-        $stats['active_dagets'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM dagets WHERE status = "active"');
+        $stats['active_dagets'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM dagets WHERE is_active = 1');
         $stats['active_deeplinks'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM deeplinks WHERE is_active = 1');
         $stats['registered_devices'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM firebase_devices');
-        $stats['fcm_ready_devices'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM firebase_devices WHERE fcm_token <> "" AND is_active = 1');
+        $stats['fcm_ready_devices'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM firebase_devices WHERE fcm_token <> ""');
 
         $dailyChart = $pdo->query(
             'SELECT DATE(created_at) AS day, COUNT(*) AS trx_count,
@@ -642,43 +642,129 @@ class AdminController
             Response::error('Status transaksi tidak valid', 'INVALID_STATUS', 422);
         }
 
-        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id LIMIT 1');
-        $stmt->execute([':id' => $id]);
-        $trx = $stmt->fetch();
-        if (!$trx) {
-            Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
+        $pdo->beginTransaction();
+        $trx = null;
+        $notifId = null;
+        $didRefund = false;
+        try {
+            $stmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id FOR UPDATE');
+            $stmt->execute([':id' => $id]);
+            $trx = $stmt->fetch();
+            if (!$trx) {
+                $pdo->rollBack();
+                Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
+            }
+
+            if ($newStatus === 'refunded' && $trx['payment_status'] !== 'paid') {
+                $pdo->rollBack();
+                Response::error('Transaksi belum berstatus dibayar sehingga tidak dapat direfund', 'CANNOT_REFUND_UNPAID', 409);
+            }
+
+            $sn = trim((string)($b['serial_number'] ?? ($trx['serial_number'] ?? '')));
+            $note = trim((string)($b['note'] ?? 'Update status oleh admin'));
+
+            $shouldRefund = !empty($trx['user_id'])
+                && $trx['payment_status'] === 'paid'
+                && $trx['status'] !== 'refunded'
+                && (
+                    $newStatus === 'refunded'
+                    || (in_array($newStatus, ['failed', 'cancelled'], true) && strtolower((string)$trx['payment_method_code']) === 'saldo')
+                );
+
+            if ($shouldRefund) {
+                WalletService::mutate(
+                    $pdo,
+                    (int)$trx['user_id'],
+                    (int)$trx['total_amount'],
+                    'refund',
+                    'REFUND-' . $trx['ref_id'],
+                    'Refund transaksi ' . $trx['ref_id'] . ' (' . $newStatus . ')',
+                    $trx['ref_id'],
+                    'admin:' . $admin['username']
+                );
+                $didRefund = true;
+            }
+
+            $payStatus = $didRefund || $newStatus === 'refunded'
+                ? 'refunded'
+                : (in_array($newStatus, ['success', 'processing'], true) ? 'paid' : $trx['payment_status']);
+
+            $pdo->prepare(
+                'UPDATE transactions SET status = :st, payment_status = :ps, serial_number = :sn, customer_message = :msg,
+                 admin_note = :an, refunded_at = CASE WHEN :rf = 1 THEN COALESCE(refunded_at, NOW()) ELSE refunded_at END
+                 WHERE id = :id'
+            )->execute([
+                ':st' => $newStatus,
+                ':ps' => $payStatus,
+                ':sn' => $sn ?: null,
+                ':msg' => $note,
+                ':an' => $note,
+                ':rf' => ($didRefund || $newStatus === 'refunded') ? 1 : 0,
+                ':id' => $id,
+            ]);
+
+            $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, :a)')
+                ->execute([':tid' => $id, ':sf' => $trx['status'], ':st' => $newStatus, ':n' => $note . ($didRefund ? ' (Saldo direfund otomatis)' : ''), ':a' => 'admin:' . $admin['username']]);
+
+            // Award loyalty points idempotently when manually confirmed as success
+            if ($newStatus === 'success' && $trx['status'] !== 'success' && !empty($trx['user_id'])) {
+                $ptsCheck = $pdo->prepare('SELECT COUNT(*) FROM points WHERE user_id = :uid AND reference_id = :ref AND delta > 0');
+                $ptsCheck->execute([':uid' => $trx['user_id'], ':ref' => $trx['ref_id']]);
+                if ((int)$ptsCheck->fetchColumn() === 0) {
+                    $mStmt = $pdo->prepare('SELECT m.points_multiplier FROM users u INNER JOIN memberships m ON m.id = u.membership_id WHERE u.id = :uid LIMIT 1');
+                    $mStmt->execute([':uid' => $trx['user_id']]);
+                    $mult = (float)($mStmt->fetchColumn() ?: 1.0);
+                    $pts = max(1, (int)floor((int)$trx['selling_price'] / 5000) * max(1, (int)round($mult)));
+                    WalletService::addPoints($pdo, (int)$trx['user_id'], $pts, 'Reward transaksi ' . $trx['ref_id'], $trx['ref_id']);
+                }
+            }
+
+            if (!empty($trx['user_id']) && ($newStatus === 'success' || $didRefund)) {
+                $nTitle = $newStatus === 'success' ? 'Transaksi Berhasil' : 'Dana Transaksi Dikembalikan';
+                $nBody = $newStatus === 'success'
+                    ? ($trx['product_name'] . ' (' . $trx['ref_id'] . ') berhasil diproses.' . ($sn !== '' ? ' SN: ' . $sn : ''))
+                    : ('Saldo Rp ' . number_format((float)$trx['total_amount'], 0, ',', '.') . ' dari transaksi ' . $trx['ref_id'] . ' telah dikembalikan ke dompet Anda.');
+                $pdo->prepare(
+                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
+                     VALUES ("user", :uid, :t, :b, "transactions", "riwayat", "queued")'
+                )->execute([':uid' => $trx['user_id'], ':t' => $nTitle, ':b' => $nBody]);
+                $notifId = (int)$pdo->lastInsertId();
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Security::logError($pdo, 'admin_trx_status', $e->getMessage(), ['trx_id' => $id]);
+            Response::error('Gagal memperbarui status transaksi', 'TRX_STATUS_FAILED', 500);
         }
 
-        $sn = trim((string)($b['serial_number'] ?? ($trx['serial_number'] ?? '')));
-        $note = trim((string)($b['note'] ?? 'Update status oleh admin'));
-
-        if ($newStatus === 'refunded' && !empty($trx['user_id']) && $trx['status'] !== 'refunded') {
-            WalletService::mutate($pdo, (int)$trx['user_id'], (int)$trx['total_amount'], 'refund', 'ADMREF-' . $trx['ref_id'], 'Refund admin ' . $trx['ref_id'], $trx['ref_id'], 'admin:' . $admin['username']);
+        // Dispatch push notification & optional H2H after DB lock is released
+        if ($notifId !== null) {
+            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
+            $nStmt->execute([':id' => $notifId]);
+            if ($nRow = $nStmt->fetch()) {
+                FcmService::sendNotification($pdo, $nRow);
+            }
         }
 
-        $payStatus = $newStatus === 'refunded' ? 'refunded' : ($newStatus === 'success' || $newStatus === 'processing' ? 'paid' : $trx['payment_status']);
-        $pdo->prepare(
-            'UPDATE transactions SET status = :st, payment_status = :ps, serial_number = :sn, customer_message = :msg,
-             admin_note = :an, refunded_at = CASE WHEN :st2 = "refunded" THEN NOW() ELSE refunded_at END
-             WHERE id = :id'
-        )->execute([
-            ':st' => $newStatus, ':st2' => $newStatus, ':ps' => $payStatus,
-            ':sn' => $sn ?: null, ':msg' => $note, ':an' => $note, ':id' => $id,
-        ]);
-        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, :a)')
-            ->execute([':tid' => $id, ':sf' => $trx['status'], ':st' => $newStatus, ':n' => $note, ':a' => 'admin:' . $admin['username']]);
-
-        // If admin approves manual non-wallet payment (dispatch_h2h = true), forward to H2H immediately
         if (!empty($b['dispatch_h2h']) && $newStatus === 'processing') {
             $pStmt = $pdo->prepare('SELECT * FROM products WHERE id = :pid LIMIT 1');
             $pStmt->execute([':pid' => $trx['product_id']]);
             if ($prod = $pStmt->fetch()) {
-                TransactionController::dispatchToProvider($pdo, $id, $prod, $trx['ref_id'], $trx['destination'], null);
+                $uObj = null;
+                if (!empty($trx['user_id'])) {
+                    $uStmt = $pdo->prepare('SELECT u.*, m.points_multiplier FROM users u LEFT JOIN memberships m ON m.id = u.membership_id WHERE u.id = :uid LIMIT 1');
+                    $uStmt->execute([':uid' => $trx['user_id']]);
+                    $uObj = $uStmt->fetch() ?: null;
+                }
+                TransactionController::dispatchToProvider($pdo, $id, $prod, $trx['ref_id'], $trx['destination'], $uObj);
             }
         }
 
-        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'trx_status', "TRX {$trx['ref_id']} -> {$newStatus}");
-        Response::ok(['id' => $id, 'status' => $newStatus], 'Status transaksi berhasil diperbarui');
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'trx_status', "TRX {$trx['ref_id']} -> {$newStatus}" . ($didRefund ? ' (+refund)' : ''));
+        Response::ok(['id' => $id, 'status' => $newStatus, 'refunded' => $didRefund], $didRefund ? 'Status diperbarui & saldo member direfund otomatis' : 'Status transaksi berhasil diperbarui');
     }
 
     /** POST /api/v1/admin/transactions/{id}/check-h2h */
@@ -702,17 +788,80 @@ class AdminController
             ? DigiflazzService::checkStatus($pdo, $cfg, $trx['ref_id'], (string)$trx['provider_sku'], (string)$trx['destination'])
             : OkeConnectService::checkStatus($pdo, $cfg, $trx['ref_id'], (string)$trx['provider_sku'], (string)$trx['destination']);
 
-        $pdo->prepare(
-            'UPDATE transactions SET status = :st, provider_status = :pst, serial_number = COALESCE(:sn, serial_number), customer_message = :msg, provider_raw_response = :raw WHERE id = :id'
-        )->execute([
-            ':st' => $check['status'], ':pst' => $check['status'], ':sn' => $check['serial_number'],
-            ':msg' => $check['message'], ':raw' => $check['raw'], ':id' => $id,
-        ]);
-        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, :a)')
-            ->execute([':tid' => $id, ':sf' => $trx['status'], ':st' => $check['status'], ':n' => 'Cek H2H: ' . $check['message'], ':a' => 'admin:' . $admin['username']]);
+        $finalStatus = $check['status'];
+        $didRefund = false;
+        $notifId = null;
 
-        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'trx_check_h2h', "Cek H2H {$trx['ref_id']} => {$check['status']}");
-        Response::ok($check, 'Status H2H diperiksa: ' . $check['status']);
+        $pdo->beginTransaction();
+        try {
+            $lockStmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id FOR UPDATE');
+            $lockStmt->execute([':id' => $id]);
+            $locked = $lockStmt->fetch();
+            if ($locked && $locked['status'] !== 'refunded') {
+                if ($finalStatus === 'failed' && !empty($locked['user_id']) && $locked['payment_status'] === 'paid' && strtolower((string)$locked['payment_method_code']) === 'saldo') {
+                    WalletService::mutate($pdo, (int)$locked['user_id'], (int)$locked['total_amount'], 'refund', 'REFUND-' . $locked['ref_id'], 'Refund otomatis cek H2H gagal ' . $locked['ref_id'], $locked['ref_id'], 'admin:' . $admin['username']);
+                    $finalStatus = 'refunded';
+                    $didRefund = true;
+                }
+
+                $pdo->prepare(
+                    'UPDATE transactions SET status = :st, provider_status = :pst,
+                     payment_status = CASE WHEN :rf = 1 THEN "refunded" ELSE payment_status END,
+                     refunded_at = CASE WHEN :rf2 = 1 THEN COALESCE(refunded_at, NOW()) ELSE refunded_at END,
+                     serial_number = COALESCE(NULLIF(:sn, ""), serial_number),
+                     customer_message = :msg, provider_raw_response = :raw WHERE id = :id'
+                )->execute([
+                    ':st' => $finalStatus, ':pst' => $check['status'],
+                    ':rf' => $didRefund ? 1 : 0, ':rf2' => $didRefund ? 1 : 0,
+                    ':sn' => (string)($check['serial_number'] ?? ''),
+                    ':msg' => $check['message'], ':raw' => $check['raw'], ':id' => $id,
+                ]);
+
+                $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, :a)')
+                    ->execute([':tid' => $id, ':sf' => $locked['status'], ':st' => $finalStatus, ':n' => 'Cek H2H: ' . $check['message'] . ($didRefund ? ' (Saldo direfund)' : ''), ':a' => 'admin:' . $admin['username']]);
+
+                if ($finalStatus === 'success' && $locked['status'] !== 'success' && !empty($locked['user_id'])) {
+                    $ptsCheck = $pdo->prepare('SELECT COUNT(*) FROM points WHERE user_id = :uid AND reference_id = :ref AND delta > 0');
+                    $ptsCheck->execute([':uid' => $locked['user_id'], ':ref' => $locked['ref_id']]);
+                    if ((int)$ptsCheck->fetchColumn() === 0) {
+                        $mStmt = $pdo->prepare('SELECT m.points_multiplier FROM users u INNER JOIN memberships m ON m.id = u.membership_id WHERE u.id = :uid LIMIT 1');
+                        $mStmt->execute([':uid' => $locked['user_id']]);
+                        $mult = (float)($mStmt->fetchColumn() ?: 1.0);
+                        $pts = max(1, (int)floor((int)$locked['selling_price'] / 5000) * max(1, (int)round($mult)));
+                        WalletService::addPoints($pdo, (int)$locked['user_id'], $pts, 'Reward transaksi ' . $locked['ref_id'], $locked['ref_id']);
+                    }
+                }
+
+                if (!empty($locked['user_id']) && ($finalStatus === 'success' || $didRefund)) {
+                    $nTitle = $finalStatus === 'success' ? 'Transaksi Berhasil' : 'Dana Transaksi Dikembalikan';
+                    $nBody = $finalStatus === 'success'
+                        ? ($locked['product_name'] . ' (' . $locked['ref_id'] . ') berhasil diproses.' . (!empty($check['serial_number']) ? ' SN: ' . $check['serial_number'] : ''))
+                        : ('Saldo Rp ' . number_format((float)$locked['total_amount'], 0, ',', '.') . ' dari transaksi ' . $locked['ref_id'] . ' telah dikembalikan ke dompet Anda.');
+                    $pdo->prepare(
+                        'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
+                         VALUES ("user", :uid, :t, :b, "transactions", "riwayat", "queued")'
+                    )->execute([':uid' => $locked['user_id'], ':t' => $nTitle, ':b' => $nBody]);
+                    $notifId = (int)$pdo->lastInsertId();
+                }
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Response::error('Gagal memperbarui hasil cek H2H', 'RECONCILE_FAILED', 500);
+        }
+
+        if ($notifId !== null) {
+            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
+            $nStmt->execute([':id' => $notifId]);
+            if ($nRow = $nStmt->fetch()) {
+                FcmService::sendNotification($pdo, $nRow);
+            }
+        }
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'trx_check_h2h', "Cek H2H {$trx['ref_id']} => {$finalStatus}");
+        Response::ok(array_merge($check, ['status' => $finalStatus, 'refunded' => $didRefund]), 'Status H2H diperiksa: ' . $finalStatus);
     }
 
     /** POST /api/v1/admin/topups/{id}/process */
@@ -723,18 +872,23 @@ class AdminController
         $action = ($b['action'] ?? '') === 'approve' ? 'approved' : 'rejected';
         $note = trim((string)($b['admin_note'] ?? ''));
 
-        $stmt = $pdo->prepare('SELECT * FROM topups WHERE id = :id LIMIT 1');
-        $stmt->execute([':id' => $id]);
-        $topup = $stmt->fetch();
-        if (!$topup) {
-            Response::error('Data top up tidak ditemukan', 'TOPUP_NOT_FOUND', 404);
-        }
-        if ($topup['status'] === 'approved') {
-            Response::error('Top up ini sudah disetujui sebelumnya', 'ALREADY_APPROVED', 409);
-        }
-
         $pdo->beginTransaction();
+        $topup = null;
+        $walletRes = null;
+        $notifId = null;
         try {
+            $stmt = $pdo->prepare('SELECT * FROM topups WHERE id = :id FOR UPDATE');
+            $stmt->execute([':id' => $id]);
+            $topup = $stmt->fetch();
+            if (!$topup) {
+                $pdo->rollBack();
+                Response::error('Data top up tidak ditemukan', 'TOPUP_NOT_FOUND', 404);
+            }
+            if (!in_array($topup['status'], ['pending', 'waiting_confirmation', 'processing'], true)) {
+                $pdo->rollBack();
+                Response::error('Top up ini sudah berstatus ' . $topup['status'], 'INVALID_TOPUP_STATE', 409);
+            }
+
             $pdo->prepare('UPDATE topups SET status = :st, admin_note = :n, approved_by = :aid, approved_at = NOW() WHERE id = :id')
                 ->execute([':st' => $action, ':n' => $note, ':aid' => $admin['id'], ':id' => $id]);
             try {
@@ -744,7 +898,7 @@ class AdminController
             }
 
             if ($action === 'approved') {
-                WalletService::mutate(
+                $walletRes = WalletService::mutate(
                     $pdo,
                     (int)$topup['user_id'],
                     (int)$topup['amount'],
@@ -761,14 +915,39 @@ class AdminController
                     ':uid' => $topup['user_id'],
                     ':body' => 'Saldo Rp ' . number_format((float)$topup['amount'], 0, ',', '.') . ' telah masuk ke dompet Skyzz Pedia Anda.',
                 ]);
+                $notifId = (int)$pdo->lastInsertId();
+            } else {
+                $pdo->prepare(
+                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
+                     VALUES ("user", :uid, "Top Up Ditolak", :body, "transactions", "topup", "queued")'
+                )->execute([
+                    ':uid' => $topup['user_id'],
+                    ':body' => 'Top Up ' . $topup['topup_code'] . ' ditolak. ' . ($note ?: 'Hubungi CS jika ada kendala.'),
+                ]);
+                $notifId = (int)$pdo->lastInsertId();
             }
             $pdo->commit();
-            AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'topup_' . $action, "Topup {$topup['topup_code']} Rp {$topup['amount']}");
-            Response::ok(['status' => $action], $action === 'approved' ? 'Top up disetujui dan saldo otomatis masuk' : 'Top up ditolak');
         } catch (Throwable $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Security::logError($pdo, 'admin_topup_process', $e->getMessage(), ['topup_id' => $id]);
             Response::error('Gagal memproses top up', 'TOPUP_PROCESS_FAILED', 500);
         }
+
+        if ($notifId !== null) {
+            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
+            $nStmt->execute([':id' => $notifId]);
+            if ($nRow = $nStmt->fetch()) {
+                FcmService::sendNotification($pdo, $nRow);
+            }
+        }
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'topup_' . $action, "Topup {$topup['topup_code']} Rp {$topup['amount']}");
+        Response::ok([
+            'status' => $action,
+            'balance_after' => $walletRes['balance_after'] ?? null,
+        ], $action === 'approved' ? 'Top up disetujui dan saldo otomatis masuk' : 'Top up ditolak');
     }
 
     /** POST /api/v1/admin/payment-methods/save */

@@ -72,7 +72,7 @@ window.SkyzzAdmin = (() => {
       items: [
         { key: 'devices', label: '30. Perangkat & FCM Device', sub: 'Pantau Device ID, Token FCM & blokir perangkat' },
         { key: 'pengaturan_app', label: '31. Pengaturan Aplikasi', sub: 'Identitas toko, maintenance & versi APK' },
-        { key: 'pengaturan_api', label: '32. Pengaturan API', sub: 'Endpoint, cache ID, poin & jam operasional' },
+        { key: 'pengaturan_api', label: '32. Pengaturan & Docs API', sub: 'Endpoint, cara hit REST API, Open vs Closed API & webhook' },
         { key: 'firebase', label: '33. Firebase FCM', sub: 'Konfigurasi Firebase Cloud Messaging HTTP v1' },
         { key: 'login_guest', label: '34. Login & Registrasi', sub: 'Kebijakan login wajib transaksi, moderasi & Google' },
         { key: 'keamanan', label: '35. Keamanan & Risk Policy', sub: 'PIN, Biometrik, Root/Tamper Policy & SHA-256' },

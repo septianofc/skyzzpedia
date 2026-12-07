@@ -74,7 +74,7 @@ $cfg = Database::config();
         <button id="closeSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Tutup Menu">&times;</button>
       </div>
       <div class="sidebar-search">
-        <input id="menuSearch" type="search" placeholder="Cari 33 menu admin...">
+        <input id="menuSearch" type="search" placeholder="Cari 41 menu admin...">
       </div>
       <nav id="sidebarNav" class="sidebar-nav" aria-label="Navigasi Admin"></nav>
       <div class="sidebar-foot">

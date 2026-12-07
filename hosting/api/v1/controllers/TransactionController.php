@@ -831,7 +831,132 @@ class TransactionController
 
         if ($newStatus === 'failed' && !empty($trx['user_id']) && strtolower((string)$trx['payment_method_code']) === 'saldo') {
             WalletService::mutate($pdo, (int)$trx['user_id'], (int)$trx['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund webhook gagal ' . $refId, $refId, 'webhook');
-            $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded" WHERE id = :id')->execute([':id' => $trx['id']]);
+            $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded", refunded_at = COALESCE(refunded_at, NOW()) WHERE id = :id')->execute([':id' => $trx['id']]);
         }
+    }
+
+    /** POST /api/v1/callbacks/payment-gateway — Automated Top Up & VA/QRIS Payment Webhook */
+    public static function paymentGatewayCallback(PDO $pdo): never
+    {
+        $raw = file_get_contents('php://input') ?: '';
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $secret = trim((string)($app['settings']['payment_gateway_webhook_secret'] ?? ''));
+        if ($secret === '') {
+            Response::error('Webhook Payment Gateway belum dikonfigurasi oleh admin', 'WEBHOOK_NOT_CONFIGURED', 503);
+        }
+
+        $sigHeader = trim((string)($_SERVER['HTTP_X_SIGNATURE'] ?? $_SERVER['HTTP_X_CALLBACK_SIGNATURE'] ?? ''));
+        $sigClean = preg_replace('/^sha256=/i', '', $sigHeader);
+        $secretHeader = trim((string)($_SERVER['HTTP_X_WEBHOOK_SECRET'] ?? ''));
+        $expectedHmac = hash_hmac('sha256', $raw, $secret);
+
+        $sigValid = ($sigClean !== '' && hash_equals($expectedHmac, strtolower($sigClean)))
+            || ($secretHeader !== '' && hash_equals($secret, $secretHeader));
+        if (!$sigValid) {
+            Response::error('Tanda tangan webhook payment gateway tidak valid', 'INVALID_GATEWAY_SIGNATURE', 401);
+        }
+
+        $b = json_decode($raw, true);
+        if (!is_array($b)) {
+            Response::error('Payload JSON webhook tidak valid', 'INVALID_WEBHOOK_JSON', 400);
+        }
+
+        $topupCode = trim((string)($b['topup_code'] ?? $b['merchant_ref'] ?? $b['reference_id'] ?? ''));
+        $gwStatus = strtolower(trim((string)($b['status'] ?? '')));
+        $payRef = trim((string)($b['payment_reference'] ?? $b['trx_id'] ?? $b['reference'] ?? ''));
+        $paidAmt = isset($b['paid_amount']) ? (int)$b['paid_amount'] : null;
+
+        if ($topupCode === '') {
+            Response::error('topup_code wajib disertakan', 'MISSING_TOPUP_CODE', 422);
+        }
+
+        $pdo->beginTransaction();
+        $notifId = null;
+        $walletRes = null;
+        $finalStatus = '';
+        try {
+            $stmt = $pdo->prepare('SELECT * FROM topups WHERE topup_code = :c FOR UPDATE');
+            $stmt->execute([':c' => $topupCode]);
+            $topup = $stmt->fetch();
+            if (!$topup) {
+                $pdo->rollBack();
+                Response::error('Invoice top up tidak ditemukan', 'TOPUP_NOT_FOUND', 404);
+            }
+            if ($topup['status'] === 'approved') {
+                $pdo->commit();
+                Response::ok(['idempotent' => true, 'topup_code' => $topupCode, 'status' => 'approved'], 'Top up sudah diproses sebelumnya');
+            }
+            if (!in_array($topup['status'], ['pending', 'waiting_confirmation', 'processing'], true)) {
+                $pdo->rollBack();
+                Response::error('Top up sudah berstatus ' . $topup['status'], 'INVALID_TOPUP_STATE', 409);
+            }
+
+            if (in_array($gwStatus, ['paid', 'settled', 'success'], true)) {
+                if ($paidAmt !== null && $paidAmt < (int)$topup['amount']) {
+                    $pdo->rollBack();
+                    Response::error('Nominal pembayaran gateway lebih kecil dari nominal top up', 'AMOUNT_MISMATCH', 422);
+                }
+                $finalStatus = 'approved';
+                $pdo->prepare(
+                    'UPDATE topups SET status = "approved", payment_reference = COALESCE(NULLIF(:pr, ""), payment_reference),
+                     admin_note = "Konfirmasi otomatis Payment Gateway", approved_at = NOW() WHERE id = :id'
+                )->execute([':pr' => mb_substr($payRef, 0, 120), ':id' => $topup['id']]);
+
+                try {
+                    $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, :sf, "approved", :n, "gateway")')
+                        ->execute([':tid' => $topup['id'], ':sf' => $topup['status'], ':n' => 'Lunas otomatis via Payment Gateway (' . ($payRef ?: $topupCode) . ')']);
+                } catch (Throwable) {
+                }
+
+                $walletRes = WalletService::mutate(
+                    $pdo,
+                    (int)$topup['user_id'],
+                    (int)$topup['amount'],
+                    'topup',
+                    'TOPUP-' . $topup['topup_code'],
+                    'Top Up Auto ' . $topup['topup_code'],
+                    $topup['topup_code'],
+                    'gateway'
+                );
+
+                $pdo->prepare(
+                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
+                     VALUES ("user", :uid, "Top Up Otomatis Berhasil", :body, "transactions", "beranda", "queued")'
+                )->execute([
+                    ':uid' => $topup['user_id'],
+                    ':body' => 'Top Up ' . $topup['topup_code'] . ' sebesar Rp ' . number_format((float)$topup['amount'], 0, ',', '.') . ' telah masuk otomatis ke dompet Anda.',
+                ]);
+                $notifId = (int)$pdo->lastInsertId();
+            } elseif (in_array($gwStatus, ['expired', 'failed', 'cancelled'], true)) {
+                $finalStatus = $gwStatus === 'expired' ? 'expired' : 'rejected';
+                $pdo->prepare('UPDATE topups SET status = :st, admin_note = "Ditutup oleh webhook payment gateway" WHERE id = :id')
+                    ->execute([':st' => $finalStatus, ':id' => $topup['id']]);
+            } else {
+                $pdo->rollBack();
+                Response::error('Status webhook gateway tidak dikenal: ' . $gwStatus, 'UNKNOWN_GATEWAY_STATUS', 422);
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Security::logError($pdo, 'gateway_callback', $e->getMessage(), ['topup_code' => $topupCode]);
+            Response::error('Gagal memproses callback payment gateway', 'GATEWAY_CALLBACK_FAILED', 500);
+        }
+
+        if ($notifId !== null) {
+            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
+            $nStmt->execute([':id' => $notifId]);
+            if ($nRow = $nStmt->fetch()) {
+                FcmService::sendNotification($pdo, $nRow);
+            }
+        }
+
+        Response::ok([
+            'topup_code' => $topupCode,
+            'status' => $finalStatus,
+            'balance_after' => $walletRes['balance_after'] ?? null,
+        ], 'Webhook payment gateway berhasil diproses');
     }
 }

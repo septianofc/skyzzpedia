@@ -409,20 +409,34 @@ fun DynamicBottomBar(
     onSelect: (NavItemConfig) -> Unit
 ) {
     if (items.isEmpty()) return
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp,
-        shadowElevation = 10.dp,
-        modifier = Modifier.fillMaxWidth()
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.BottomCenter
     ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(64.dp)
+            )
+        }
+
         Row(
             modifier = Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(68.dp)
                 .padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Bottom
         ) {
             items.forEach { item ->
                 val isSelected = item.navKey == activeNavKey
@@ -433,15 +447,17 @@ fun DynamicBottomBar(
                 if (isCenterCircle) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Bottom,
                         modifier = Modifier
-                            .offset(y = (-14).dp)
-                            .defaultMinSize(minWidth = 60.dp, minHeight = 60.dp)
+                            .weight(1f)
+                            .defaultMinSize(minWidth = 60.dp, minHeight = 76.dp)
                             .clickable { onSelect(item) }
+                            .padding(top = 2.dp, bottom = 6.dp)
                             .testTag("nav_item_${item.navKey}")
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(54.dp)
                                 .shadow(8.dp, CircleShape)
                                 .clip(CircleShape)
                                 .background(
@@ -456,12 +472,12 @@ fun DynamicBottomBar(
                                 iconName = item.iconName,
                                 iconUrl = item.iconUrl,
                                 tint = Color.White,
-                                size = 26.dp,
+                                size = 25.dp,
                                 engine = engine,
                                 contentDescription = item.label
                             )
                         }
-                        Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.height(3.dp))
                         Text(
                             text = item.label,
                             fontSize = 10.sp,
@@ -477,10 +493,11 @@ fun DynamicBottomBar(
                         verticalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
+                            .height(64.dp)
                             .defaultMinSize(minHeight = 52.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onSelect(item) }
-                            .padding(vertical = 6.dp)
+                            .padding(vertical = 4.dp)
                             .testTag("nav_item_${item.navKey}")
                     ) {
                         DynamicNavIcon(

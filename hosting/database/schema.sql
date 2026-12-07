@@ -706,6 +706,7 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('point_to_idr_rate', '10', 'api'),
 ('referral_bonus_points', '25', 'api'),
 ('store_open_hours', '00:00 - 23:59 WIB', 'api'),
+('payment_gateway_webhook_secret', '', 'api'),
 ('receipt_header', 'SKYZZ PEDIA — STRUK RESMI', 'receipt'),
 ('receipt_footer', 'Terima kasih telah bertransaksi di Skyzz Pedia. Simpan struk ini sebagai bukti sah.', 'receipt'),
 ('receipt_paper_size', '58mm', 'receipt'),

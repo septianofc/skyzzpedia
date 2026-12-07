@@ -375,7 +375,7 @@ class AdminSystemController
         $admin = AuthMiddleware::requireAdmin($pdo, ['admin', 'cs'], true);
         $b = Response::jsonBody();
         $decision = ($b['status'] ?? '') === 'approved' ? 'approved' : 'rejected';
-        $reply = trim((string)($b['admin_response'] ?? ''));
+        $reply = trim((string)($b['admin_note'] ?? $b['admin_response'] ?? ''));
 
         $stmt = $pdo->prepare('SELECT * FROM account_appeals WHERE id = :id LIMIT 1');
         $stmt->execute([':id' => $id]);
@@ -384,7 +384,7 @@ class AdminSystemController
             Response::error('Permintaan banding tidak ditemukan', 'APPEAL_NOT_FOUND', 404);
         }
 
-        $pdo->prepare('UPDATE account_appeals SET status = :st, admin_response = :rep, processed_by = :aid, processed_at = NOW() WHERE id = :id')
+        $pdo->prepare('UPDATE account_appeals SET status = :st, admin_note = :rep, reviewed_by = :aid, reviewed_at = NOW() WHERE id = :id')
             ->execute([':st' => $decision, ':rep' => $reply ?: ($decision === 'approved' ? 'Banding disetujui, akun diaktifkan kembali.' : 'Banding ditolak.'), ':aid' => $admin['id'], ':id' => $id]);
 
         if ($decision === 'approved' && !empty($ap['user_id'])) {
@@ -422,11 +422,15 @@ class AdminSystemController
         $b = Response::jsonBody();
         $id = (int)($b['id'] ?? 0);
         $title = trim((string)($b['title'] ?? ''));
-        $note = trim((string)($b['note'] ?? ''));
-        $splitType = ($b['split_type'] ?? 'random') === 'equal' ? 'equal' : 'random';
+        $description = trim((string)($b['description'] ?? $b['note'] ?? ''));
+        $splitMode = ($b['split_mode'] ?? $b['split_type'] ?? 'random') === 'equal' ? 'equal' : 'random';
         $totalAmount = max(1000, (int)($b['total_amount'] ?? 0));
-        $maxClaims = max(1, min(1000, (int)($b['max_claims'] ?? 10)));
-        $status = in_array($b['status'] ?? 'active', ['active', 'paused', 'depleted', 'expired', 'disabled'], true) ? $b['status'] : 'active';
+        $maxRecipients = max(1, min(1000, (int)($b['max_recipients'] ?? $b['max_claims'] ?? 10)));
+        if (isset($b['is_active'])) {
+            $isActive = !empty($b['is_active']) ? 1 : 0;
+        } else {
+            $isActive = (($b['status'] ?? 'active') === 'active') ? 1 : 0;
+        }
         $expiresAt = trim((string)($b['expires_at'] ?? ''));
         $pinPlain = preg_replace('/[^0-9]/', '', (string)($b['pin'] ?? ''));
 
@@ -435,15 +439,15 @@ class AdminSystemController
         }
 
         if ($id > 0) {
-            $sets = ['title = :t', 'note = :n', 'status = :st', 'expires_at = :ex'];
-            $params = [':t' => $title, ':n' => $note ?: null, ':st' => $status, ':ex' => $expiresAt ?: null, ':id' => $id];
+            $sets = ['title = :t', 'description = :d', 'is_active = :ia', 'expires_at = :ex'];
+            $params = [':t' => mb_substr($title, 0, 140), ':d' => mb_substr($description, 0, 500), ':ia' => $isActive, ':ex' => $expiresAt ?: null, ':id' => $id];
             if ($pinPlain !== '' && strlen($pinPlain) >= 4) {
                 $sets[] = 'pin_hash = :ph';
                 $params[':ph'] = Security::hashPassword($pinPlain);
             }
             $pdo->prepare('UPDATE dagets SET ' . implode(', ', $sets) . ' WHERE id = :id')->execute($params);
-            AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_update', "Update Daget #{$id} ({$status})");
-            Response::ok(['id' => $id], 'Skyzz Daget diperbarui');
+            AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_update', "Update Daget #{$id} (active={$isActive})");
+            Response::ok(['id' => $id, 'is_active' => (bool)$isActive], 'Skyzz Daget diperbarui');
         }
 
         $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', trim((string)($b['code'] ?? ''))));
@@ -451,13 +455,13 @@ class AdminSystemController
             $code = 'DG' . Security::generateCryptoCode(10);
         }
         $pdo->prepare(
-            'INSERT INTO dagets (code, creator_type, creator_admin_id, title, note, total_amount, remaining_amount, max_claims, split_type, pin_hash, status, expires_at)
-             VALUES (:c, "admin", :aid, :t, :n, :ta, :ra, :mc, :sp, :ph, :st, :ex)'
+            'INSERT INTO dagets (code, creator_type, creator_admin_id, title, description, total_amount, remaining_amount, max_recipients, split_mode, pin_hash, is_active, expires_at)
+             VALUES (:c, "admin", :aid, :t, :d, :ta, :ra, :mr, :sm, :ph, :ia, :ex)'
         )->execute([
-            ':c' => $code, ':aid' => $admin['id'], ':t' => $title, ':n' => $note ?: null,
-            ':ta' => $totalAmount, ':ra' => $totalAmount, ':mc' => $maxClaims, ':sp' => $splitType,
+            ':c' => $code, ':aid' => $admin['id'], ':t' => mb_substr($title, 0, 140), ':d' => mb_substr($description, 0, 500),
+            ':ta' => $totalAmount, ':ra' => $totalAmount, ':mr' => $maxRecipients, ':sm' => $splitMode,
             ':ph' => ($pinPlain !== '' && strlen($pinPlain) >= 4) ? Security::hashPassword($pinPlain) : null,
-            ':st' => $status, ':ex' => $expiresAt ?: null,
+            ':ia' => $isActive, ':ex' => $expiresAt ?: null,
         ]);
         $newId = (int)$pdo->lastInsertId();
         $baseUrl = rtrim((string)(Database::config()['base_url'] ?? 'https://app.septianfr.web.id'), '/');
@@ -469,7 +473,7 @@ class AdminSystemController
     public static function deleteDaget(PDO $pdo, int $id): never
     {
         $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
-        $pdo->prepare('UPDATE dagets SET status = "disabled" WHERE id = :id')->execute([':id' => $id]);
+        $pdo->prepare('UPDATE dagets SET is_active = 0 WHERE id = :id')->execute([':id' => $id]);
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_disable', "Nonaktifkan Daget #{$id}");
         Response::ok(['disabled' => true], 'Skyzz Daget dinonaktifkan');
     }
@@ -480,28 +484,47 @@ class AdminSystemController
         $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
         $b = Response::jsonBody();
         $id = (int)($b['id'] ?? 0);
-        $alias = strtolower(preg_replace('/[^a-zA-Z0-9_-]/', '', trim((string)($b['alias'] ?? ''))));
-        $targetType = trim((string)($b['target_type'] ?? 'page'));
-        $targetValue = trim((string)($b['target_value'] ?? 'beranda'));
+        $aliasCode = strtolower(preg_replace('/[^a-zA-Z0-9_-]/', '', trim((string)($b['alias_code'] ?? $b['alias'] ?? ''))));
+        if ($aliasCode === '') {
+            $aliasCode = strtolower(Security::generateCryptoCode(8));
+        }
 
-        if ($alias === '') {
-            $alias = strtolower(Security::generateCryptoCode(8));
+        $rawTargetType = strtolower(trim((string)($b['target_type'] ?? 'custom_page')));
+        $targetTypeMap = ['page' => 'custom_page', 'history' => 'transaction', 'referral' => 'profile'];
+        $targetType = $targetTypeMap[$rawTargetType] ?? $rawTargetType;
+        $allowedTargets = ['home', 'product', 'category', 'transaction', 'profile', 'custom_page', 'topup', 'daget'];
+        if (!in_array($targetType, $allowedTargets, true)) {
+            Response::error('Tipe target deep link tidak valid', 'INVALID_TARGET_TYPE', 422);
         }
-        if (!Security::assertSafeInternalTarget($targetType, $targetValue)) {
-            Response::error('Target deep link tidak diizinkan (anti open-redirect)', 'UNSAFE_TARGET', 422);
+
+        $targetValue = trim((string)($b['target_value'] ?? 'beranda'));
+        if (str_contains($targetValue, '://') || str_starts_with($targetValue, '//') || str_contains($targetValue, '..') || preg_match('/[<>"]/', $targetValue)) {
+            Response::error('Target value tidak diizinkan (anti open-redirect / XSS)', 'UNSAFE_TARGET', 422);
         }
+        $targetValue = mb_substr($targetValue, 0, 160);
+
+        $allowedLinkTypes = ['static', 'dynamic', 'temporary', 'one_time', 'expiring', 'campaign', 'referral', 'claim', 'custom_page'];
+        $linkType = strtolower(trim((string)($b['link_type'] ?? '')));
+        if (!in_array($linkType, $allowedLinkTypes, true)) {
+            $linkType = !empty($b['one_time']) ? 'one_time' : 'dynamic';
+        }
+
+        $extraParams = is_array($b['params'] ?? null) ? $b['params'] : [];
+        foreach (['campaign', 'utm_source', 'utm_medium', 'utm_campaign'] as $utmKey) {
+            if (!empty($b[$utmKey])) {
+                $extraParams[$utmKey] = trim((string)$b[$utmKey]);
+            }
+        }
+        $paramsJson = json_encode($extraParams, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '{}';
 
         $params = [
-            ':al' => $alias,
+            ':al' => mb_substr($aliasCode, 0, 64),
+            ':tl' => mb_substr(trim((string)($b['title'] ?? $aliasCode)), 0, 140),
+            ':lt' => $linkType,
             ':tt' => $targetType,
             ':tv' => $targetValue,
-            ':tl' => trim((string)($b['title'] ?? $alias)),
-            ':cp' => trim((string)($b['campaign'] ?? '')) ?: null,
-            ':us' => trim((string)($b['utm_source'] ?? '')) ?: null,
-            ':um' => trim((string)($b['utm_medium'] ?? '')) ?: null,
-            ':uc' => trim((string)($b['utm_campaign'] ?? '')) ?: null,
+            ':pj' => $paramsJson,
             ':mu' => !empty($b['max_uses']) ? max(1, (int)$b['max_uses']) : null,
-            ':ot' => !empty($b['one_time']) ? 1 : 0,
             ':ex' => trim((string)($b['expires_at'] ?? '')) ?: null,
             ':ac' => isset($b['is_active']) ? (int)(bool)$b['is_active'] : 1,
         ];
@@ -509,21 +532,21 @@ class AdminSystemController
         if ($id > 0) {
             $params[':id'] = $id;
             $pdo->prepare(
-                'UPDATE deeplinks SET alias=:al, target_type=:tt, target_value=:tv, title=:tl, campaign=:cp,
-                 utm_source=:us, utm_medium=:um, utm_campaign=:uc, max_uses=:mu, one_time=:ot, expires_at=:ex, is_active=:ac
+                'UPDATE deeplinks SET alias_code=:al, title=:tl, link_type=:lt, target_type=:tt, target_value=:tv,
+                 params_json=:pj, max_uses=:mu, expires_at=:ex, is_active=:ac
                  WHERE id=:id'
             )->execute($params);
         } else {
             $params[':cb'] = $admin['id'];
             $pdo->prepare(
-                'INSERT INTO deeplinks (alias, target_type, target_value, title, campaign, utm_source, utm_medium, utm_campaign, max_uses, one_time, expires_at, is_active, created_by)
-                 VALUES (:al, :tt, :tv, :tl, :cp, :us, :um, :uc, :mu, :ot, :ex, :ac, :cb)'
+                'INSERT INTO deeplinks (alias_code, title, link_type, target_type, target_value, params_json, max_uses, expires_at, is_active, created_by)
+                 VALUES (:al, :tl, :lt, :tt, :tv, :pj, :mu, :ex, :ac, :cb)'
             )->execute($params);
             $id = (int)$pdo->lastInsertId();
         }
         $baseUrl = rtrim((string)(Database::config()['base_url'] ?? 'https://app.septianfr.web.id'), '/');
-        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'deeplink_save', "Simpan Deep Link /open/{$alias} -> {$targetType}:{$targetValue}");
-        Response::ok(['id' => $id, 'alias' => $alias, 'url' => $baseUrl . '/open/' . $alias], 'Deep Link berhasil disimpan');
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'deeplink_save', "Simpan App Link /open/{$aliasCode} -> {$targetType}:{$targetValue}");
+        Response::ok(['id' => $id, 'alias_code' => $aliasCode, 'alias' => $aliasCode, 'url' => $baseUrl . '/open/' . $aliasCode], 'App Link berhasil disimpan');
     }
 
     /** DELETE /api/v1/admin/deeplinks/{id} */

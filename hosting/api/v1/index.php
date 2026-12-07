@@ -136,9 +136,10 @@ try {
     if ($method === 'GET'  && preg_match('#^/daget/([A-Za-z0-9]+)$#', $route, $m)) DagetController::detail($pdo, $m[1]);
     if ($method === 'GET'  && preg_match('#^/deeplinks/resolve/([A-Za-z0-9_-]+)$#', $route, $m)) DeeplinkController::resolve($pdo, $m[1]);
 
-    // 5. H2H Provider Webhooks / Callbacks
+    // 5. H2H Provider & Payment Gateway Webhooks / Callbacks
     if ($method === 'POST' && $route === '/callbacks/digiflazz') TransactionController::digiflazzCallback($pdo);
     if (($method === 'GET' || $method === 'POST') && $route === '/callbacks/okeconnect') TransactionController::okeconnectCallback($pdo);
+    if ($method === 'POST' && $route === '/callbacks/payment-gateway') TransactionController::paymentGatewayCallback($pdo);
 
     // 6. Admin Dashboard API (RBAC + CSRF protected)
     if ($method === 'POST'   && $route === '/admin/login') AdminController::login($pdo);

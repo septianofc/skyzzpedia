@@ -1,0 +1,1579 @@
+Sekarang Malah Rusak Semua File Yang Ditanam Dalam Script aslinya Tidak Ada, Dan Pembuatan Apk Dan Abb Di Github Workspace Rusak Juga, Itu Navigasi Tengah Bulat Nya Kepotong Bro, Dan Kasih Juga Dokumentasi Nya Api Nya, Di Api Kok Malah Pengaturan Seharusnya Api Dong Dokumentasi Cara Hit, Dll Kek Open Api Khusus Halaman Yang Memanggil Api Dan Closed Api Seperti Hal Terlarang Seperti Tambah - Kurang Saldo Member, Dan Logika Tambah Kurang Saldo Gakada Pun Pas Topup Dikonfirmasi, Transaksi, Dll, Perbaikan Dah, Bertindaklah sebagai Senior Android Engineer, Senior Full-Stack Developer, Software Architect, Database Engineer, Security Engineer, UI/UX Designer, dan QA Engineer.
+
+TUGAS UTAMA:
+Bangun ulang dan sempurnakan proyek SKYZZ PEDIA menjadi aplikasi Android Pulsa & PPOB profesional, dinamis, lengkap, dan siap dikembangkan untuk Google Play Store.
+
+Saya melampirkan ZIP proyek Skyzz Pedia sebelumnya. WAJIB periksa seluruh source code, struktur direktori, database, API, Android, dan dashboard sebelum mengembangkan. Gunakan proyek tersebut sebagai referensi dan pertahankan fitur yang masih berfungsi. Jangan hanya membuat prototype, mockup, demo, atau MVP kosong.
+
+PRINSIP WAJIB:
+1. Semua fitur harus benar-benar berfungsi.
+2. Semua file harus diberikan secara lengkap, bukan potongan kode.
+3. Jangan menggunakan data dummy, saldo palsu, transaksi simulasi, atau localStorage sebagai database.
+4. Jangan membuat tombol yang hanya terlihat berfungsi tetapi tidak memiliki implementasi.
+5. Jangan menghilangkan fitur lama yang masih dibutuhkan.
+6. Jangan membuat endpoint palsu atau URL yang tidak tersedia.
+7. Pastikan seluruh route, API, file, halaman, dan resource mempunyai implementasi yang benar.
+8. Semua error harus ditangani dengan pesan yang jelas.
+9. Seluruh aplikasi menggunakan bahasa Indonesia.
+10. Jangan membuat file TypeScript, TSX, atau membutuhkan Node.js di hosting.
+11. Hosting harus kompatibel dengan cPanel shared hosting PHP dan MySQL/MariaDB.
+
+==================================================
+A. TEKNOLOGI DAN STRUKTUR ARSITEKTUR
+==================================================
+
+ANDROID:
+- Kotlin.
+- Jetpack Compose.
+- Android WebView untuk halaman dinamis.
+- Native Android bridge yang aman.
+- Material Design modern.
+- Retrofit/OkHttp atau HTTP client yang sesuai.
+- Coroutines.
+- AndroidX Security Crypto atau penyimpanan token aman yang didukung.
+- Firebase Cloud Messaging.
+- Android Biometric.
+- Android App Links.
+- Play Integrity API.
+
+BACKEND:
+- PHP Native 8.2+.
+- MySQL/MariaDB.
+- REST API JSON.
+- PHP cURL.
+- PDO Prepared Statements.
+- HTTPS wajib.
+- Session/token authentication.
+- RBAC untuk admin.
+- Cron job cPanel.
+- Tidak membutuhkan VPS, Docker, Node.js, atau dedicated server.
+
+FRONTEND WEB:
+- HTML5.
+- CSS3.
+- JavaScript murni.
+- Font Awesome.
+- Responsive mobile-first.
+- Tidak menggunakan TypeScript.
+- Tidak menggunakan framework yang membutuhkan proses build Node.js.
+
+==================================================
+B. SISTEM APLIKASI DINAMIS SEPERTI BUKAOLSHOP
+==================================================
+
+Buat sistem Dynamic App Engine.
+
+Seluruh tampilan aplikasi harus dapat diatur dari server tanpa memperbarui APK.
+
+Admin dapat mengubah:
+- Beranda.
+- Halaman login.
+- Halaman registrasi.
+- Halaman profil.
+- Halaman produk.
+- Halaman kategori.
+- Halaman checkout.
+- Halaman pembayaran.
+- Halaman proses transaksi.
+- Halaman transaksi berhasil.
+- Halaman transaksi gagal.
+- Halaman riwayat.
+- Halaman rekap.
+- Halaman QRIS.
+- Halaman informasi.
+- Halaman custom.
+- Bottom navigation.
+- Floating navigation.
+- Icon.
+- Warna.
+- Font.
+- Banner.
+- Popup.
+- Pengumuman.
+- Layout dan komponen UI.
+
+SISTEM FULL CUSTOM CODE:
+
+Admin wajib dapat memasukkan:
+1. HTML lengkap.
+2. CSS lengkap.
+3. JavaScript lengkap.
+
+Ketiganya harus bisa ditulis langsung di editor dashboard.
+
+Contoh struktur halaman:
+
+HTML:
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<div id="app"></div>
+</body>
+</html>
+
+CSS:
+<style>
+/* Seluruh CSS halaman */
+</style>
+
+JavaScript:
+<script>
+// Seluruh JavaScript halaman
+</script>
+
+Simpan kode lengkap ke database LONGTEXT/LONGTEXT yang sesuai.
+
+Jangan memecah kode menjadi potongan yang harus disatukan manual oleh admin.
+
+Sediakan:
+- Code editor dengan syntax highlighting.
+- Preview langsung.
+- Simpan.
+- Edit.
+- Duplikasi.
+- Hapus.
+- Version history.
+- Rollback.
+- Cache management.
+- Enable/disable halaman.
+- Pengaturan akses login.
+- Pengaturan permission API.
+
+Format URL custom page:
+
+https://app.septianfr.web.id/kustom/{id_halaman}
+
+Setiap halaman mempunyai ID unik.
+
+Sediakan sistem shortcode seperti bukaOlshop:
+
+{{user.name}}
+{{user.email}}
+{{user.phone}}
+{{user.balance}}
+{{user.points}}
+{{user.referral_code}}
+{{app.name}}
+{{app.version}}
+{{app.logo}}
+{{app.base_url}}
+{{product.name}}
+{{product.price}}
+{{product.code}}
+{{transaction.id}}
+{{transaction.status}}
+
+Buat shortcode tambahan untuk:
+- Menampilkan daftar produk.
+- Menampilkan kategori.
+- Membuat transaksi.
+- Membuka checkout.
+- Menampilkan saldo.
+- Membuat deeplink.
+- Membuat claim daget.
+- Membuka WhatsApp.
+- Membuka halaman custom.
+- Menampilkan riwayat.
+- Menampilkan pengumuman.
+
+Shortcode harus memiliki dokumentasi lengkap dan validasi parameter.
+
+PENTING:
+Custom JavaScript tidak boleh memperoleh akses tanpa batas ke token, database, atau fungsi native. Gunakan JavaScript Bridge dengan allowlist API, permission per halaman, validasi parameter, dan isolasi WebView. Jangan mengekspos token rahasia kepada JavaScript.
+
+==================================================
+C. SISTEM LOGIN DAN REGISTRASI
+==================================================
+
+Tidak ada sistem akun Guest.
+
+Pengunjung yang belum login hanya boleh:
+- Melihat beranda publik.
+- Melihat kategori dan katalog produk publik.
+- Membaca informasi.
+- Membaca pengumuman publik.
+- Melihat halaman custom yang bersifat publik.
+- Melihat informasi aplikasi.
+
+Pengunjung tidak boleh:
+- Melakukan transaksi.
+- Melakukan top up.
+- Menggunakan saldo.
+- Mengakses riwayat.
+- Mengakses profil member.
+- Menggunakan referral.
+- Mengakses data member.
+- Melakukan klaim yang memerlukan akun.
+
+Jika membuka fitur yang membutuhkan login, tampilkan halaman login atau registrasi.
+
+Login:
+- Email.
+- Nomor HP jika diaktifkan.
+- Password.
+- Login Google.
+- Lupa password.
+- Verifikasi OTP jika dikonfigurasi.
+
+Registrasi:
+- Nama lengkap.
+- Email.
+- Nomor HP.
+- Password.
+- Konfirmasi password.
+- Kode referral opsional.
+- Persetujuan kebijakan privasi.
+- Verifikasi email/OTP jika diaktifkan.
+
+Sediakan konfigurasi:
+- Login Google aktif/nonaktif.
+- Registrasi aktif/nonaktif.
+- Verifikasi OTP.
+- Moderasi akun.
+- Batas perangkat.
+- Batas percobaan login.
+- Masa berlaku token.
+
+Sediakan halaman status akun.
+
+Jika akun dinonaktifkan:
+- Tampilkan alasan yang diberikan admin.
+- Tampilkan tanggal penonaktifan.
+- Tampilkan informasi apakah sementara atau permanen.
+- Tampilkan informasi cara mengajukan banding.
+- Sediakan kontak support.
+
+Jangan menyamakan akun dinonaktifkan dengan akun dihapus.
+
+==================================================
+D. PENGHAPUSAN AKUN OTOMATIS
+==================================================
+
+Ini WAJIB diperbaiki dari proyek sebelumnya.
+
+Saat pengguna menekan Ajak Penghapusan Akun:
+1. Tampilkan konfirmasi.
+2. Minta autentikasi ulang atau PIN jika diperlukan.
+3. Jelaskan dampak penghapusan.
+4. Pengguna mengonfirmasi.
+5. Server memproses penghapusan secara otomatis.
+6. Semua sesi dan refresh token langsung dicabut.
+7. Pengguna langsung logout.
+8. Akun tidak boleh bisa digunakan kembali.
+9. Hapus data pribadi dan data akun yang tidak wajib disimpan.
+10. Hapus foto profil, token FCM, data perangkat, PIN, dan informasi pribadi terkait.
+11. Hapus atau anonimisasi relasi referral sesuai aturan.
+12. Hapus data lain sesuai kebijakan retensi.
+
+Jangan hanya membuat account_deletion_requests berstatus pending dan menganggap akun sudah terhapus.
+
+Jika ada kewajiban penyimpanan catatan transaksi atau keuangan:
+- Pisahkan data yang wajib disimpan.
+- Anonimkan identitas sejauh diizinkan.
+- Jangan menghapus catatan yang wajib disimpan secara hukum.
+- Jelaskan periode retensinya di kebijakan privasi.
+
+Sediakan juga halaman penghapusan akun melalui website untuk memenuhi persyaratan Google Play.
+
+Endpoint harus benar-benar bekerja, aman, dan idempotent.
+
+==================================================
+E. KEAMANAN APK DAN SERVER
+==================================================
+
+Implementasikan perlindungan berlapis.
+
+ANDROID:
+- R8/ProGuard obfuscation.
+- Jangan menyimpan API secret di APK.
+- Certificate pinning dengan mekanisme rotasi sertifikat yang aman.
+- HTTPS.
+- Root risk detection.
+- Debugger detection.
+- Debug build detection.
+- Emulator risk assessment.
+- APK signature verification.
+- Package integrity.
+- Play Integrity API.
+- Device integrity assessment.
+- Runtime tampering detection.
+- Secure token storage.
+- Screenshot protection untuk halaman sensitif jika diperlukan.
+
+SERVER:
+- Verifikasi token Play Integrity di backend.
+- Verifikasi signature APK dan identitas aplikasi.
+- Validasi package name, app ID, versi, dan cache ID.
+- Rate limiting.
+- Anti replay.
+- CSRF untuk dashboard.
+- SQL injection protection.
+- XSS protection.
+- Secure upload.
+- Audit log.
+- API permission.
+- Request timestamp dan nonce.
+- Signed request menggunakan rahasia yang tidak ditanam permanen di APK.
+- Token pendek dan refresh token rotation.
+- Deteksi aktivitas tidak wajar.
+
+ROOT DAN MODIFIKASI PERANGKAT:
+Jangan menganggap Developer Options aktif sebagai bukti perangkat berbahaya.
+
+Buat kebijakan risiko yang bisa diatur admin:
+- Root terdeteksi.
+- Bootloader tidak terkunci atau status integrity gagal.
+- Debugger aktif.
+- APK dimodifikasi.
+- Signature tidak sesuai.
+- Runtime hooking terdeteksi.
+- Play Integrity gagal.
+
+Admin dapat menentukan tindakan:
+- Izinkan.
+- Peringatan.
+- Batasi transaksi.
+- Wajib verifikasi tambahan.
+- Blokir login.
+
+Untuk indikator berisiko tinggi, blokir akses sensitif berdasarkan keputusan server.
+
+Jangan menggunakan pemeriksaan lokal saja karena dapat dilewati.
+
+URL API:
+Jangan membuat URL acak yang berubah setiap APK dibuka hingga aplikasi kehilangan koneksi.
+
+Gunakan:
+- Endpoint konfigurasi resmi.
+- Domain HTTPS.
+- Signed short-lived routing token bila dibutuhkan.
+- Remote configuration.
+- Obfuscation.
+- Endpoint versioning.
+- Server-side validation.
+
+Tujuannya melindungi API, bukan sekadar menyembunyikan URL.
+
+==================================================
+F. SISTEM DEEPLINK DAN ANDROID APP LINKS
+==================================================
+
+Fitur ini WAJIB dibuat dari awal sampai berfungsi.
+
+Gunakan Android App Links HTTPS yang terverifikasi melalui assetlinks.json.
+
+Domain:
+https://app.septianfr.web.id
+
+Tambahkan:
+- Intent filters.
+- autoVerify.
+- SHA-256 signing certificate fingerprint.
+- Digital Asset Links.
+- Deep link parser.
+- Pending deep link handler.
+- Routing ke halaman yang sesuai.
+- Fallback ke website jika APK belum terpasang.
+- Pengujian cold start dan warm start.
+
+Contoh deeplink:
+
+https://app.septianfr.web.id/open/home
+
+https://app.septianfr.web.id/open/product/123
+
+https://app.septianfr.web.id/open/category/5
+
+https://app.septianfr.web.id/open/transaction/ABC123
+
+https://app.septianfr.web.id/open/profile
+
+https://app.septianfr.web.id/open/kustom/promo
+
+https://app.septianfr.web.id/open/topup
+
+https://app.septianfr.web.id/open/daget/ABCDEF
+
+Semua tujuan harus dapat diatur dari server.
+
+ADMIN DEEPLINK BUILDER:
+
+Buat halaman dashboard untuk membuat deeplink dadakan.
+
+Admin dapat:
+- Membuat link.
+- Menentukan tujuan.
+- Menentukan halaman tujuan.
+- Memilih custom page.
+- Memilih produk.
+- Memilih kategori.
+- Memilih transaksi.
+- Memilih halaman top up.
+- Memilih halaman tertentu.
+- Membuat URL alias.
+- Mengatur masa berlaku.
+- Mengatur jumlah penggunaan.
+- Mengaktifkan atau menonaktifkan.
+- Melihat statistik klik.
+- Melihat statistik klaim.
+- Menghapus link.
+- Menyalin link.
+
+Jenis deeplink:
+1. Static link.
+2. Dynamic link.
+3. Temporary link.
+4. One-time link.
+5. Expiring link.
+6. Campaign link.
+7. Referral link.
+8. Claim link.
+9. Custom page link.
+
+Gunakan ID atau token acak kriptografis yang sulit ditebak.
+
+Validasi tujuan dari server. Jangan izinkan open redirect ke domain asing.
+
+Jika APK sudah terpasang, link langsung membuka aplikasi pada tujuan terkait.
+
+Jika APK belum terpasang, tampilkan landing page website dengan tombol menuju Play Store dan tetap pertahankan tujuan deep link agar dapat diproses setelah instalasi melalui mekanisme yang didukung.
+
+Jangan mengklaim deferred deep linking otomatis bekerja tanpa implementasi provider atau mekanisme tambahan.
+
+==================================================
+G. SISTEM DAGET / KLAIM SALDO MELALUI LINK
+==================================================
+
+Buat fitur mirip konsep DANA Kaget tetapi dengan identitas Skyzz Pedia.
+
+Nama fitur: SKYZZ DAGET.
+
+Admin atau pengguna yang berhak dapat membuat daget.
+
+Pengaturan:
+- Judul daget.
+- Deskripsi.
+- Total nominal.
+- Jumlah penerima.
+- Nominal acak atau nominal sama.
+- Kode daget.
+- Link daget.
+- Masa berlaku.
+- Batas klaim.
+- PIN daget opsional.
+- Persyaratan akun.
+- Status aktif/nonaktif.
+
+Contoh:
+
+https://app.septianfr.web.id/daget/ABCD1234
+
+Saat dibuka:
+1. Website mendeteksi deep link.
+2. Jika aplikasi terpasang, arahkan ke Skyzz Pedia.
+3. Jika belum terpasang, tampilkan halaman klaim web yang aman atau petunjuk instalasi.
+4. Aplikasi memproses kode daget.
+5. Pengguna login jika belum login.
+6. Tampilkan informasi daget.
+7. Pengguna menekan Klaim.
+8. Server memvalidasi kode.
+9. Server memeriksa masa berlaku.
+10. Server memeriksa batas klaim.
+11. Server memeriksa apakah pengguna sudah pernah klaim.
+12. Server menentukan nominal secara atomik.
+13. Saldo wallet diperbarui dalam transaksi database.
+14. Catat ledger.
+15. Tampilkan nominal yang diterima.
+16. Tampilkan sisa klaim.
+
+KEAMANAN DAGET:
+- Satu pengguna hanya dapat klaim sesuai aturan.
+- Tidak boleh terjadi double claim.
+- Gunakan database transaction dan row locking.
+- Idempotency key.
+- Rate limit.
+- Kode acak kuat.
+- Anti race condition.
+- Validasi server.
+- Tidak boleh mengklaim melebihi saldo sumber.
+- Tidak boleh membuat saldo dari angka yang dikirim client.
+- Semua mutasi harus mempunyai ledger.
+
+Jika nominal acak, pembagian harus memastikan total seluruh klaim tidak melebihi nominal pembuat.
+
+Buat halaman:
+- Buat Daget.
+- Detail Daget.
+- Klaim Daget.
+- Riwayat Daget.
+- Statistik Daget.
+- Admin Daget Management.
+
+==================================================
+H. FITUR PULSA DAN PPOB
+==================================================
+
+Buat fitur lengkap:
+- Pulsa semua operator.
+- Paket data.
+- Paket SMS.
+- Telepon.
+- Token PLN.
+- Tagihan PLN.
+- PDAM.
+- BPJS.
+- Telkom.
+- Internet.
+- Voucher game.
+- E-wallet.
+- TV kabel.
+- Multifinance.
+- Produk digital lainnya.
+
+Produk:
+- API-driven.
+- Kategori dinamis.
+- Provider dinamis.
+- Harga modal.
+- Harga jual.
+- Margin.
+- Status produk.
+- Maintenance.
+- Urutan produk.
+- Pencarian.
+- Filter.
+- Favorit.
+
+CHECKOUT:
+- Nomor tujuan.
+- Validasi nomor.
+- Informasi produk.
+- Harga.
+- Biaya admin.
+- Diskon.
+- Voucher.
+- Cashback.
+- PIN transaksi.
+- Metode pembayaran.
+- Konfirmasi.
+
+TRANSAKSI:
+- Pending.
+- Processing.
+- Success.
+- Failed.
+- Refunded.
+- Expired.
+
+Jangan pernah mengurangi saldo dua kali.
+
+Gunakan idempotency dan ledger untuk seluruh transaksi.
+
+Integrasikan:
+- Digiflazz.
+- OkeConnect.
+
+Semua konfigurasi provider diatur melalui dashboard admin.
+
+Jangan menampilkan status sukses sebelum provider benar-benar mengonfirmasi keberhasilan.
+
+==================================================
+I. WALLET, TOP UP, QRIS DAN PEMBAYARAN
+==================================================
+
+Fitur:
+- Saldo.
+- Mutasi.
+- Top up.
+- QRIS.
+- Transfer bank.
+- E-wallet.
+- Pembayaran manual.
+- Bukti transfer.
+- Persetujuan admin.
+- Pembayaran otomatis jika provider tersedia.
+- Refund.
+- Penyesuaian saldo dengan audit log.
+
+Saldo harus dihitung dan divalidasi di server.
+
+Sediakan pengaturan rekening:
+- Bank.
+- Nomor rekening.
+- Nama pemilik.
+- E-wallet.
+- QRIS image.
+- Biaya admin.
+- Minimum top up.
+- Maksimum top up.
+
+==================================================
+J. DASHBOARD ADMIN FULL CONTROL
+==================================================
+
+Buat dashboard PHP responsif dengan tampilan profesional.
+
+MENU:
+1. Dashboard.
+2. Statistik.
+3. Pengguna.
+4. Registrasi.
+5. Akun dinonaktifkan.
+6. Permintaan banding.
+7. Produk.
+8. Kategori.
+9. Provider.
+10. Transaksi.
+11. Wallet.
+12. Top up.
+13. Daget.
+14. Deep Link Builder.
+15. Referral.
+16. Membership.
+17. Custom Pages.
+18. Navigation Builder.
+19. Shortcode Documentation.
+20. Pengumuman.
+21. Notifikasi.
+22. FCM.
+23. Pengaturan aplikasi.
+24. Pengaturan keamanan.
+25. Device Management.
+26. API Management.
+27. Version Management.
+28. Audit Logs.
+29. Database Diagnostics.
+30. System Diagnostics.
+31. Backup.
+32. Admin Management.
+
+ADMIN HARUS BISA:
+- Menambah data.
+- Mengedit data.
+- Menghapus data.
+- Bulk import produk.
+- Sinkronisasi provider.
+- Mengatur harga.
+- Mengatur margin.
+- Mengatur pengguna.
+- Menonaktifkan akun dengan alasan wajib.
+- Mengaktifkan kembali akun.
+- Melihat perangkat pengguna.
+- Mengatur navigasi.
+- Membuat halaman custom.
+- Menjalankan preview.
+- Mengelola deep link.
+- Membuat daget.
+- Mengatur keamanan.
+- Melihat log kegagalan.
+- Mengatur maintenance.
+
+RBAC:
+- Super Admin.
+- Admin.
+- Operator.
+- Customer Support.
+- Finance.
+
+Setiap role memiliki permission terpisah.
+
+==================================================
+K. NAVIGASI APLIKASI
+==================================================
+
+Default:
+- Beranda.
+- Riwayat.
+- QRIS.
+- Rekap.
+- Profil.
+
+QRIS berada di tengah dengan tampilan floating circular elevated.
+
+Admin dapat:
+- Mengubah label.
+- Mengubah icon.
+- Menggunakan Font Awesome.
+- Menggunakan URL icon custom.
+- Mengubah warna aktif.
+- Mengubah warna nonaktif.
+- Mengubah urutan.
+- Menonaktifkan menu.
+- Mengubah tujuan.
+- Mengaktifkan login requirement.
+- Menentukan menu custom.
+
+Semua perubahan harus diambil dari server.
+
+==================================================
+L. NOTIFIKASI
+==================================================
+
+Firebase Cloud Messaging.
+
+Jenis:
+- Status transaksi.
+- Top up.
+- Saldo.
+- Pengumuman.
+- Promosi.
+- Membership.
+- Referral.
+- Daget.
+- Informasi keamanan.
+- Maintenance.
+- Update aplikasi.
+
+Admin dapat mengirim:
+- Ke semua pengguna.
+- Ke pengguna tertentu.
+- Berdasarkan membership.
+- Berdasarkan aktivitas.
+- Berdasarkan kelompok pengguna.
+
+Sediakan riwayat notifikasi dan status dibaca.
+
+==================================================
+M. DATABASE DAN STRUKTUR FILE
+==================================================
+
+Buat seluruh database schema lengkap, termasuk:
+- users
+- user_sessions
+- user_devices
+- wallets
+- wallet_ledgers
+- categories
+- products
+- providers
+- transactions
+- transaction_logs
+- topups
+- payment_methods
+- custom_pages
+- custom_page_versions
+- custom_navigation
+- app_configs
+- app_settings
+- app_versions
+- notifications
+- fcm_devices
+- memberships
+- referrals
+- account_deletion_logs
+- account_deletion_requests jika masih diperlukan untuk audit
+- deeplinks
+- deeplink_clicks
+- dagets
+- daget_claims
+- security_events
+- rate_limits
+- admin_roles
+- admins
+- admin_logs
+- api_logs
+
+Tambahkan:
+- Primary key.
+- Foreign key.
+- Index.
+- Unique constraint.
+- Transaction integrity.
+- Migration.
+- Seeder yang hanya membuat data konfigurasi awal yang memang diperlukan.
+
+Jangan membuat data pengguna, saldo, produk, atau transaksi dummy.
+
+Buat struktur direktori yang rapi.
+
+Contoh:
+
+project/
+├── android/
+│   ├── app/
+│   ├── gradle/
+│   └── build.gradle.kts
+├── hosting/
+│   ├── admin/
+│   ├── api/
+│   │   └── v1/
+│   │       ├── controllers/
+│   │       ├── middleware/
+│   │       └── index.php
+│   ├── assets/
+│   ├── config/
+│   ├── core/
+│   ├── cron/
+│   ├── database/
+│   ├── docs/
+│   ├── uploads/
+│   ├── .htaccess
+│   ├── index.php
+│   └── install.php
+├── scripts/
+├── tests/
+├── .env.example
+└── README.md
+
+Boleh mengembangkan struktur tersebut jika diperlukan.
+
+Pastikan setiap require/include menunjuk ke file yang benar.
+
+Jangan membuat pemanggilan file yang tidak tersedia.
+
+==================================================
+N. ROUTING DAN ANTI 404
+==================================================
+
+Seluruh URL harus mempunyai routing yang benar.
+
+Pastikan:
+- RewriteBase sesuai document root.
+- API route.
+- Admin route.
+- Custom page route.
+- Deep link route.
+- Daget route.
+- Privacy policy.
+- Terms.
+- Account deletion.
+- Assets.
+- Uploads.
+- Fallback website.
+
+Jangan sekadar mengarahkan seluruh URL ke index.php tanpa handler.
+
+Buat daftar seluruh route dan endpoint.
+
+Uji:
+- GET.
+- POST.
+- PUT.
+- PATCH.
+- DELETE.
+- OPTIONS.
+
+Tangani:
+- 400.
+- 401.
+- 403.
+- 404.
+- 405.
+- 409.
+- 422.
+- 429.
+- 500.
+
+Berikan JSON error yang konsisten untuk API.
+
+Jangan menyembunyikan error dengan mengembalikan HTTP 200.
+
+==================================================
+O. GOOGLE PLAY STORE
+==================================================
+
+Siapkan aplikasi untuk proses publikasi.
+
+Perhatikan:
+- Privacy Policy.
+- Data Safety.
+- Account deletion.
+- Target SDK sesuai ketentuan terbaru.
+- Permission minimal.
+- FCM permission.
+- Biometric permission.
+- Network security.
+- App Links.
+- Assetlinks.json.
+- Signed release.
+- Version code.
+- Version name.
+- Backup policy.
+- Keamanan WebView.
+- Pengelolaan data pengguna.
+
+Jangan mengklaim pasti lolos Play Store. Buat implementasi yang memenuhi persyaratan teknis dan dokumentasi, lalu sediakan checklist pengujian dan kepatuhan.
+
+==================================================
+P. OUTPUT YANG WAJIB DIBERIKAN
+==================================================
+
+Jangan hanya memberikan penjelasan atau potongan kode.
+
+Hasilkan seluruh source code proyek.
+
+WAJIB:
+1. Struktur folder lengkap.
+2. Seluruh file Android.
+3. Seluruh file PHP.
+4. Seluruh file HTML.
+5. Seluruh file CSS.
+6. Seluruh file JavaScript.
+7. Database schema lengkap.
+8. Migration.
+9. Seeder konfigurasi.
+10. .htaccess lengkap.
+11. API documentation.
+12. Admin documentation.
+13. Installation guide cPanel.
+14. Build guide Android.
+15. Deep link setup guide.
+16. Assetlinks.json.
+17. Security documentation.
+18. Testing documentation.
+19. README lengkap.
+
+Jangan memberikan kode seperti:
+'Tambahkan kode sebelumnya di sini'.
+'Implementasikan sendiri'.
+'Kode lainnya sama'.
+'TODO'.
+'Coming soon'.
+'Placeholder'.
+'Simulasi'.
+
+Setiap fitur yang disebutkan harus memiliki implementasi nyata atau secara eksplisit dinyatakan belum dapat diselesaikan beserta alasannya.
+
+==================================================
+Q. PENGUJIAN WAJIB SEBELUM MENYATAKAN SELESAI
+==================================================
+
+ANDROID:
+- Build Debug.
+- Build Release.
+- Login.
+- Registrasi.
+- Google Sign-In.
+- Logout.
+- Refresh token.
+- Custom page.
+- JavaScript bridge.
+- Deep link cold start.
+- Deep link warm start.
+- App Links verification.
+- QRIS.
+- Navigation.
+- Biometric.
+- Notifikasi.
+
+BACKEND:
+- Database connection.
+- Authentication.
+- Authorization.
+- CRUD.
+- API routing.
+- Custom pages.
+- Deep links.
+- Daget.
+- Wallet.
+- Transactions.
+- Account deletion.
+- Security checks.
+- Cron.
+
+ADMIN:
+- Login.
+- RBAC.
+- CRUD.
+- Custom editor.
+- Preview.
+- Product import.
+- Provider connection.
+- Deep link builder.
+- Daget management.
+- User management.
+
+ANTI 404:
+Periksa seluruh link internal dan endpoint.
+Pastikan tidak ada file yang hilang.
+Pastikan tidak ada require yang salah.
+Pastikan semua endpoint yang dipanggil Android tersedia di backend.
+
+Buat automated tests untuk alur kritis.
+
+==================================================
+R. ATURAN PENGERJAAN
+==================================================
+
+Pertama:
+Audit seluruh ZIP lama.
+
+Kedua:
+Buat laporan masalah dan daftar perubahan.
+
+Ketiga:
+Rancang database dan arsitektur final.
+
+Keempat:
+Implementasikan backend dan dashboard.
+
+Kelima:
+Implementasikan Android.
+
+Keenam:
+Integrasikan seluruh fitur.
+
+Ketujuh:
+Jalankan pemeriksaan file, syntax, route, API, dan build.
+
+Kedelapan:
+Berikan proyek lengkap dalam ZIP yang dapat diunduh.
+
+Jika batas output atau kemampuan lingkungan tidak memungkinkan seluruh proyek dibuat sekaligus, kerjakan bertahap berdasarkan modul dan simpan seluruh file yang telah dibuat. Jangan mengklaim selesai sebelum seluruh file tersedia dan pengujian yang memungkinkan telah dijalankan.
+
+Jangan mengurangi fitur hanya agar proses lebih cepat.
+
+TARGET AKHIR:
+SKYZZ PEDIA harus menjadi aplikasi Pulsa & PPOB yang dinamis seperti bukaOlshop, tetapi mempunyai sistem custom HTML/CSS/JavaScript yang lebih fleksibel, backend PHP mandiri, dashboard admin penuh, autentikasi aman, deep link, sistem daget, manajemen akun, dan keamanan berlapis.
+
+Semua kode harus lengkap, konsisten, terintegrasi, dan dapat dipasang di hosting cPanel serta dibangun menjadi APK Androi, LANJUTKAN MASTER PROMPT SKYZZ PEDIA SEBELUMNYA. TAMBAHKAN SELURUH SPESIFIKASI DI BAWAH INI. JANGAN MENGHILANGKAN FITUR SEBELUMNYA.
+
+==================================================
+1. REDESIGN TOTAL UI/UX
+==================================================
+
+Lakukan redesign menyeluruh terhadap seluruh aplikasi Skyzz Pedia.
+
+Jangan hanya mengganti warna tombol atau radius card. Evaluasi ulang semua halaman dan buat desain yang benar-benar profesional.
+
+REFERENSI ARAH DESAIN:
+- Modern fintech application.
+- Premium digital wallet.
+- Clean UI.
+- Konsisten.
+- Responsive.
+- Mobile-first.
+- Smooth interaction.
+- Tidak terlihat seperti template AI generik.
+
+WARNA:
+- Primary: Blue.
+- Secondary: Navy.
+- Background: dark navy atau light mode sesuai konfigurasi.
+- Surface: warna card yang kontras.
+- Success: green.
+- Warning: amber.
+- Error: red.
+- Text: kontras tinggi dan mudah dibaca.
+
+Sediakan:
+- Dark mode.
+- Light mode.
+- System theme.
+- Dynamic color configuration dari server.
+
+PERBAIKI:
+- Splash screen.
+- Onboarding.
+- Beranda.
+- Login.
+- Registrasi.
+- Profil.
+- Produk.
+- Kategori.
+- Checkout.
+- Pembayaran.
+- Top up.
+- Riwayat.
+- Detail transaksi.
+- Detail top up.
+- QRIS.
+- Rekap.
+- Daget.
+- Custom page.
+- Pengaturan.
+- Dialog.
+- Bottom navigation.
+- Loading state.
+- Empty state.
+- Error state.
+- Toast notification.
+
+Jangan menggunakan ukuran font terlalu besar atau terlalu kecil.
+Perbaiki spacing, alignment, hierarchy, icon, shadow, border, radius, typography, dan konsistensi semua komponen.
+
+Buat skeleton loading yang sesuai.
+Buat empty state dengan ilustrasi/icon dan penjelasan.
+Buat error state dengan tombol coba lagi.
+Buat animasi seperlunya dan jangan membuat aplikasi berat.
+
+Pastikan semua tombol memiliki fungsi nyata.
+
+==================================================
+2. SISTEM TOP UP MANUAL DAN OTOMATIS
+==================================================
+
+Buat sistem mode pembayaran top up yang dapat diatur melalui Admin Panel.
+
+DEFAULT WAJIB: MANUAL.
+
+Admin dapat memilih:
+- Manual.
+- Otomatis.
+
+Mode MANUAL:
+1. Pengguna memasukkan nominal top up.
+2. Sistem membuat kode transaksi top up.
+3. Sistem menampilkan rekening, e-wallet, atau QRIS sesuai konfigurasi.
+4. Pengguna melakukan pembayaran.
+5. Pengguna mengunggah bukti pembayaran jika metode membutuhkan bukti.
+6. Status menjadi Menunggu Verifikasi.
+7. Admin memeriksa pembayaran.
+8. Admin menyetujui atau menolak.
+9. Jika disetujui, saldo ditambahkan melalui wallet ledger.
+10. Jika ditolak, tampilkan alasan penolakan.
+
+Mode OTOMATIS:
+1. Pengguna memilih nominal.
+2. Server membuat invoice melalui payment gateway yang dikonfigurasi.
+3. Pengguna melakukan pembayaran.
+4. Server menerima callback/webhook.
+5. Server memverifikasi signature dan nominal.
+6. Server memverifikasi status pembayaran langsung ke provider jika diperlukan.
+7. Saldo ditambahkan tepat satu kali.
+8. Status top up diperbarui.
+9. Notifikasi dikirim.
+
+Pengaturan admin:
+- Mode default top up.
+- Mode per metode pembayaran.
+- Provider pembayaran.
+- Minimum nominal.
+- Maksimum nominal.
+- Biaya admin.
+- Masa berlaku invoice.
+- QRIS.
+- Rekening.
+- E-wallet.
+- Auto approval.
+- Manual verification.
+- Maintenance.
+- Bukti pembayaran wajib/tidak.
+
+Jangan menganggap screenshot bukti transfer sebagai bukti pembayaran otomatis yang valid.
+
+==================================================
+3. SISTEM TRANSAKSI MANUAL DAN OTOMATIS
+==================================================
+
+Semua transaksi PPOB wajib mendukung mode manual dan otomatis.
+
+DEFAULT WAJIB: MANUAL.
+
+Admin dapat mengatur:
+- Mode global transaksi.
+- Mode per kategori.
+- Mode per produk.
+- Mode per provider.
+- Mode otomatis berdasarkan produk tertentu.
+- Mode manual berdasarkan produk tertentu.
+
+MODE MANUAL:
+1. Pengguna memilih produk.
+2. Memasukkan nomor tujuan.
+3. Server memvalidasi produk dan harga.
+4. Pengguna mengonfirmasi transaksi.
+5. Transaksi masuk antrean admin/operator.
+6. Saldo ditahan atau didebit sesuai mekanisme ledger yang aman.
+7. Admin memproses pesanan.
+8. Admin memasukkan referensi atau informasi provider bila diperlukan.
+9. Admin menentukan status berdasarkan hasil proses sebenarnya.
+10. Jika sukses, transaksi diselesaikan.
+11. Jika gagal, lakukan refund otomatis sesuai aturan.
+12. Pengguna menerima notifikasi.
+
+MODE OTOMATIS:
+1. Pengguna membuat transaksi.
+2. Server memvalidasi.
+3. Server melakukan reservasi/debit saldo secara atomik.
+4. Server mengirim permintaan ke provider.
+5. Server menyimpan response provider.
+6. Server melakukan pengecekan status.
+7. Jika berhasil, transaksi diselesaikan.
+8. Jika gagal, lakukan refund sesuai aturan.
+9. Jika pending, jangan mengembalikan saldo sebelum status final dipastikan.
+10. Pengguna menerima notifikasi.
+
+ADMIN PANEL:
+Buat pengaturan terpisah:
+- Default transaksi manual/otomatis.
+- Mode per produk.
+- Mode per kategori.
+- Mode per provider.
+- Status provider.
+- Maintenance provider.
+- Batas retry.
+- Timeout.
+- Manual fallback.
+- Auto refund.
+- Verifikasi status.
+- Antrean transaksi.
+
+Prioritas konfigurasi:
+1. Override produk.
+2. Override kategori.
+3. Override provider.
+4. Pengaturan global.
+
+Semua perubahan konfigurasi dicatat dalam audit log.
+
+Jangan mengirim transaksi otomatis ke provider apabila mode yang berlaku adalah manual.
+
+Jangan mengubah transaksi manual menjadi otomatis tanpa konfigurasi admin.
+
+==================================================
+4. RIWAYAT DAN DETAIL TRANSAKSI MEMBER
+==================================================
+
+Member wajib bisa melihat SELURUH riwayat transaksi miliknya.
+
+Buat halaman:
+- Semua transaksi.
+- Berhasil.
+- Pending.
+- Diproses.
+- Gagal.
+- Refund.
+- Transaksi manual.
+- Transaksi otomatis.
+
+Filter:
+- Tanggal.
+- Jenis produk.
+- Status.
+- Nomor tujuan.
+- Nomor transaksi.
+- Mode pemrosesan.
+
+Buat pencarian.
+Buat pagination.
+Buat pull-to-refresh.
+
+DETAIL TRANSAKSI:
+- ID transaksi.
+- Tanggal.
+- Jam.
+- Nama produk.
+- Kategori.
+- Nomor tujuan.
+- Harga modal jika berhak melihat.
+- Harga jual.
+- Biaya admin.
+- Diskon.
+- Total pembayaran.
+- Status.
+- Mode manual/otomatis.
+- Provider.
+- SN atau nomor referensi jika tersedia.
+- Informasi proses.
+- Riwayat perubahan status.
+- Keterangan admin jika ada.
+- Informasi refund jika ada.
+
+Member tidak boleh melihat data transaksi milik pengguna lain.
+
+Data sensitif provider hanya boleh ditampilkan jika memang aman dan diperlukan.
+
+==================================================
+5. RIWAYAT DAN DETAIL TOP UP MEMBER
+==================================================
+
+Member juga wajib bisa melihat seluruh riwayat top up.
+
+Halaman:
+- Semua top up.
+- Menunggu pembayaran.
+- Menunggu verifikasi.
+- Diproses.
+- Berhasil.
+- Ditolak.
+- Kedaluwarsa.
+
+DETAIL TOP UP:
+- ID top up.
+- Tanggal.
+- Nominal.
+- Biaya admin.
+- Total pembayaran.
+- Metode pembayaran.
+- Rekening tujuan jika manual.
+- Status.
+- Mode manual/otomatis.
+- Bukti pembayaran jika tersedia.
+- Waktu verifikasi.
+- Petugas yang memverifikasi jika dapat ditampilkan.
+- Alasan penolakan.
+- Referensi pembayaran.
+- Riwayat perubahan status.
+
+Pengguna dapat membuka kembali detail top up kapan saja.
+
+==================================================
+6. SISTEM TOMBOL DINAMIS DAN KONDISIONAL
+==================================================
+
+Seluruh tombol harus ditampilkan berdasarkan:
+- Status transaksi.
+- Status top up.
+- Login.
+- Role pengguna.
+- Permission.
+- Konfigurasi admin.
+- Ketersediaan provider.
+- Izin Android.
+- Status maintenance.
+- Kepemilikan data.
+
+Contoh:
+
+TRANSAKSI PENDING:
+- Tampilkan detail.
+- Tampilkan batalkan jika aturan mengizinkan.
+- Jangan tampilkan tombol transaksi ulang yang berpotensi membuat duplikasi.
+
+TRANSAKSI SUCCESS:
+- Tampilkan detail.
+- Cetak struk.
+- Simpan struk.
+- Bagikan struk.
+- Beli lagi jika produk masih tersedia.
+
+TRANSAKSI FAILED:
+- Tampilkan alasan.
+- Tampilkan status refund.
+- Tampilkan bantuan.
+- Beli lagi jika diperbolehkan.
+
+TOP UP MANUAL MENUNGGU PEMBAYARAN:
+- Tampilkan instruksi pembayaran.
+- Tampilkan unggah bukti jika diwajibkan.
+- Tampilkan batas waktu.
+
+TOP UP MENUNGGU VERIFIKASI:
+- Tampilkan status.
+- Jangan tampilkan tombol bayar ulang.
+- Tampilkan informasi bahwa pembayaran sedang diperiksa.
+
+TOP UP SUCCESS:
+- Tampilkan detail.
+- Tampilkan struk.
+- Tampilkan nominal yang masuk.
+
+TOP UP REJECTED:
+- Tampilkan alasan penolakan.
+- Tampilkan instruksi berikutnya.
+- Tampilkan tombol buat top up baru jika diperbolehkan.
+
+Jika fitur dinonaktifkan admin, tombol terkait tidak boleh ditampilkan.
+
+Jika izin kamera belum diberikan, tombol scan QR tetap boleh terlihat dengan penjelasan bahwa izin diperlukan saat digunakan.
+
+Jika perangkat tidak mendukung printer Bluetooth, jangan tampilkan opsi printer Bluetooth.
+
+Jangan hanya menyembunyikan tombol di frontend. Semua tindakan tetap wajib divalidasi backend.
+
+==================================================
+7. CETAK STRUK DAN SIMPAN STRUK
+==================================================
+
+Fitur ini WAJIB tersedia dan berfungsi.
+
+Buat sistem Receipt Manager.
+
+Setiap transaksi dan top up yang memiliki bukti penyelesaian dapat mempunyai struk.
+
+Tampilan struk profesional dengan:
+- Logo Skyzz Pedia.
+- Nama aplikasi.
+- ID transaksi.
+- Tanggal.
+- Waktu.
+- Nama pelanggan.
+- Nama produk.
+- Nomor tujuan yang disamarkan jika diperlukan.
+- Nominal.
+- Biaya admin.
+- Total.
+- Status.
+- SN atau referensi jika tersedia.
+- Informasi provider jika aman ditampilkan.
+- Footer.
+- Informasi customer support.
+- QR verifikasi opsional.
+
+FITUR:
+1. Preview struk.
+2. Cetak struk.
+3. Simpan sebagai PDF.
+4. Simpan sebagai gambar.
+5. Bagikan PDF.
+6. Bagikan gambar.
+7. Cetak melalui printer Android.
+8. Cetak melalui printer Bluetooth thermal jika tersedia.
+
+UKURAN:
+- Receipt thermal 58 mm.
+- Receipt thermal 80 mm.
+- PDF A4.
+- Gambar PNG.
+
+PRINTER:
+- Bluetooth printer.
+- Android Print Framework.
+- Printer yang didukung sistem.
+- Pengaturan koneksi printer.
+- Test print.
+- Pemilihan printer.
+- Pengaturan ukuran kertas.
+- Pengaturan karakter/font.
+
+Jangan hanya menambahkan tombol Cetak tanpa implementasi.
+
+Gunakan Android Print Framework untuk sistem cetak standar.
+Gunakan mekanisme Bluetooth yang kompatibel dengan printer thermal untuk fitur ESC/POS jika didukung.
+
+Simpan file dengan nama yang rapi:
+SkyzzPedia_Receipt_IDTRANSAKSI.pdf
+
+Struk yang dibagikan harus berasal dari data server yang valid.
+
+Jangan membuat struk sukses untuk transaksi yang belum sukses.
+
+==================================================
+8. PERMISSION ANDROID DAN DEVICE FEATURE
+==================================================
+
+Evaluasi AndroidManifest.xml dan implementasikan izin sesuai kebutuhan nyata.
+
+IZIN DASAR:
+- android.permission.INTERNET
+- android.permission.ACCESS_NETWORK_STATE
+- android.permission.POST_NOTIFICATIONS
+- android.permission.CAMERA
+- android.permission.USE_BIOMETRIC
+
+BLUETOOTH:
+Untuk printer Bluetooth, implementasikan permission sesuai versi Android:
+- android.permission.BLUETOOTH dengan maxSdkVersion 30 jika diperlukan kompatibilitas lama.
+- android.permission.BLUETOOTH_ADMIN dengan maxSdkVersion 30 jika diperlukan.
+- android.permission.BLUETOOTH_CONNECT untuk Android 12+.
+- android.permission.BLUETOOTH_SCAN hanya jika benar-benar melakukan pencarian perangkat.
+
+Tambahkan:
+<uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+
+FINGERPRINT:
+Tambahkan deklarasi hardware feature sebagai optional jika diperlukan:
+<uses-feature android:name="android.hardware.fingerprint" android:required="false" />
+
+Jangan menganggap fitur fingerprint harus tersedia pada semua HP. Gunakan BiometricPrompt dan fallback PIN sesuai konfigurasi.
+
+CAMERA:
+Tambahkan:
+<uses-feature android:name="android.hardware.camera" android:required="false" />
+
+Gunakan kamera untuk:
+- Scan QRIS.
+- Scan kode pembayaran.
+- Scan barcode jika fitur diaktifkan.
+
+NOTIFICATION:
+- Minta POST_NOTIFICATIONS pada Android 13+.
+- Jangan meminta izin sebelum pengguna memahami manfaatnya.
+- Jika ditolak, aplikasi tetap dapat digunakan.
+- Tampilkan pengaturan untuk mengaktifkan notifikasi kembali.
+
+STORAGE:
+Jangan asal memasang READ_EXTERNAL_STORAGE dan WRITE_EXTERNAL_STORAGE untuk Android modern.
+
+Gunakan:
+- MediaStore.
+- Storage Access Framework.
+- Android Photo Picker jika pengguna memilih gambar.
+- Penyimpanan aplikasi untuk cache.
+- Penyimpanan Download untuk PDF struk.
+
+ACCESS_MEDIA_LOCATION hanya jika fitur benar-benar memerlukan metadata lokasi foto.
+
+ACCESS_FINE_LOCATION dan ACCESS_COARSE_LOCATION tidak perlu dipasang kecuali ada fitur yang benar-benar membutuhkan lokasi pengguna dan telah dijelaskan.
+
+Jangan meminta MANAGE_EXTERNAL_STORAGE.
+
+Permission harus diminta ketika fitur terkait digunakan, bukan sekaligus ketika pertama kali membuka aplikasi.
+
+Buat halaman informasi permission di pengaturan aplikasi.
+
+Pastikan fitur tetap mempunyai fallback jika permission ditolak.
+
+==================================================
+9. ADMIN RECEIPT DAN PAYMENT CONFIGURATION
+==================================================
+
+Tambahkan menu admin:
+- Receipt Settings.
+- Receipt Logo.
+- Receipt Header.
+- Receipt Footer.
+- Receipt Template.
+- Receipt Paper Size.
+- Receipt QR.
+- Customer Support.
+- Bluetooth Printer Settings.
+- Top Up Mode.
+- Transaction Mode.
+- Payment Provider.
+- Payment Webhook.
+- Manual Verification.
+- Auto Verification.
+
+Admin dapat mengatur tampilan struk dari dashboard tanpa update APK.
+
+==================================================
+10. AUDIT, TESTING, DAN VALIDASI
+==================================================
+
+WAJIB lakukan pemeriksaan tambahan:
+
+- Semua tombol diuji.
+- Semua halaman diuji.
+- Semua status transaksi diuji.
+- Semua status top up diuji.
+- Mode manual diuji.
+- Mode otomatis diuji.
+- Pergantian mode diuji.
+- Callback pembayaran diuji.
+- Refund diuji.
+- Double transaction diuji.
+- Double top up diuji.
+- Riwayat member diuji.
+- Detail transaksi diuji.
+- Detail top up diuji.
+- Cetak PDF diuji.
+- Simpan PDF diuji.
+- Simpan gambar diuji.
+- Share struk diuji.
+- Printer Bluetooth diuji jika perangkat tersedia.
+- Permission kamera diuji.
+- Permission notifikasi diuji.
+- Permission Bluetooth diuji.
+- Permission ditolak diuji.
+- Dark mode diuji.
+- Light mode diuji.
+- Seluruh ukuran layar diuji.
+
+Pastikan tidak ada tombol palsu, data dummy, halaman kosong, endpoint 404, atau fitur yang hanya berupa tampilan.
+
+DEFAULT SISTEM:
+- Top up: MANUAL.
+- Transaksi PPOB: MANUAL.
+- Guest: hanya melihat halaman publik.
+- Semua transaksi member: dapat dilihat melalui riwayat.
+- Semua top up member: dapat dilihat melalui riwayat.
+- Cetak dan simpan struk: tersedia.
+- Tampilan: redesign total.
+- Mode otomatis hanya aktif jika admin mengaktifkannya.
+
+JANGAN MENYATAKAN PROYEK SELESAI SEBELUM SELURUH FITUR DIIMPLEMENTASIKAN DAN HASIL PENGUJIAN DILAPORKAN.

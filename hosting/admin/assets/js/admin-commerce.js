@@ -476,13 +476,13 @@
     });
   });
 
-  // 10. Transaksi (with search, status filter, live H2H check, mark success + SN, and refund)
+  // 10. Transaksi (with search, status filter, mode pill, live H2H check, success + SN, gagal + auto-refund, and refund)
   registerRenderer('transaksi', (ws, d) => {
     const qInput = el('input', { type: 'search', placeholder: 'Cari Ref ID / tujuan / produk...', style: 'max-width:220px' });
     const stFilter = el('select', { style: 'max-width:170px' }, [
       ['', 'Semua Status'], ['success', 'Success'], ['pending', 'Pending'], ['processing', 'Processing'],
       ['pending_review', 'Pending Review'], ['waiting_payment', 'Menunggu Bayar'],
-      ['waiting_confirmation', 'Menunggu Verifikasi'], ['failed', 'Gagal'], ['refunded', 'Refunded'],
+      ['waiting_confirmation', 'Menunggu Verifikasi'], ['failed', 'Gagal'], ['cancelled', 'Dibatalkan'], ['refunded', 'Refunded'],
     ].map(([v, l]) => el('option', { value: v, text: l })));
     const host = el('div');
 
@@ -495,8 +495,13 @@
         if (q && !(`${t.ref_id} ${t.destination} ${t.product_name} ${t.user_name || ''}`).toLowerCase().includes(q)) return false;
         return true;
       });
-      host.appendChild(makeTable(['Ref ID', 'User', 'Produk & Tujuan', 'Total', 'Bayar', 'Status', 'SN', 'Aksi'], list.map((t) => [
-        t.ref_id, t.user_name || 'Guest', `${t.product_name} (${t.destination})`, fmtRp(t.total_amount), t.payment_method_code, statusPill(t.status), t.serial_number || '-',
+      host.appendChild(makeTable(['Ref ID', 'User', 'Produk & Tujuan', 'Total', 'Bayar & Mode', 'Status', 'SN', 'Aksi'], list.map((t) => [
+        t.ref_id, t.user_name || 'Guest', `${t.product_name} (${t.destination})`, fmtRp(t.total_amount),
+        el('div', { class: 'btn-group' }, [
+          el('span', { text: t.payment_method_code }),
+          pill(String(t.processing_mode || 'manual').toUpperCase(), t.processing_mode === 'auto' ? 'ok' : 'info'),
+        ]),
+        statusPill(t.status), t.serial_number || '-',
         el('div', { class: 'btn-group' }, [
           el('button', {
             class: 'btn btn-outline btn-sm', text: 'Cek H2H',
@@ -508,14 +513,22 @@
             class: 'btn btn-ok btn-sm', text: 'Sukses',
             onClick: async () => {
               const sn = prompt('Masukkan Serial Number (SN) / Token (opsional):', t.serial_number || '') ?? '';
-              try { await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'success', serial_number: sn, note: 'Diselesaikan admin' } }); toast('Transaksi ditandai sukses'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+              try { await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'success', serial_number: sn, note: 'Diselesaikan admin' } }); toast('Transaksi ditandai sukses & poin diberikan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+          el('button', {
+            class: 'btn btn-outline btn-sm', text: 'Gagal',
+            onClick: async () => {
+              const reason = prompt('Alasan transaksi gagal (saldo SALDO otomatis direfund):', 'Produk gangguan / transaksi gagal');
+              if (reason === null) return;
+              try { const r = await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'failed', note: reason || 'Transaksi gagal' } }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); }
             },
           }),
           el('button', {
             class: 'btn btn-danger btn-sm', text: 'Refund',
             onClick: async () => {
               if (!confirm('Refund transaksi ' + t.ref_id + '?')) return;
-              try { await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'refunded', note: 'Refund oleh admin' } }); toast('Transaksi direfund'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+              try { const r = await api(`/admin/transactions/${t.id}/status`, { method: 'POST', json: { status: 'refunded', note: 'Refund oleh admin' } }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); }
             },
           }),
         ]),
@@ -544,9 +557,10 @@
     ]));
   });
 
-  // 12. Saldo Pengguna
+  // 12. Saldo Pengguna (Add/Deduct Form + Searchable Member Wallets + Live Recent Ledgers)
   registerRenderer('saldo', (ws, d) => {
-    const userOpts = (d.users || []).map((u) => [u.id, `${u.full_name} (${u.email}) — ${fmtRp(u.balance)}`]);
+    const users = d.users || [];
+    const userOpts = users.map((u) => [u.id, `${u.full_name} (${u.email}) — ${fmtRp(u.balance)}`]);
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
@@ -554,8 +568,8 @@
           const obj = formToObj(form);
           obj.user_id = Number(obj.user_id);
           obj.amount = Number(obj.amount);
-          await api('/admin/wallets/adjust', { method: 'POST', json: obj });
-          toast('Saldo pengguna diperbarui');
+          const r = await api('/admin/wallets/adjust', { method: 'POST', json: obj });
+          toast(`Saldo diperbarui (Saldo akhir: ${fmtRp(r.data?.balance_after)})`);
           await refreshData();
         } catch (e) { toast(e.message, 'err'); }
       },
@@ -568,22 +582,130 @@
       fieldInput('Catatan Audit', 'note', 'Penyesuaian saldo manual oleh admin', 'text', { required: true }),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Eksekusi Mutasi Saldo' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Penyesuaian Saldo Dompet Member' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Penyesuaian Saldo Dompet Member (Tambah / Kurangi)' })]), form]));
+
+    const qWallet = el('input', { type: 'search', placeholder: 'Cari nama, email, atau HP member...', style: 'max-width:260px' });
+    const walletHost = el('div');
+    function renderWallets() {
+      A.clearEl(walletHost);
+      const q = qWallet.value.trim().toLowerCase();
+      const filtered = users.filter((u) => !q || (`${u.full_name} ${u.email} ${u.phone || ''}`).toLowerCase().includes(q));
+      walletHost.appendChild(makeTable(['ID', 'Member', 'Tier', 'Saldo Aktif', 'Poin', 'Status', 'Aksi Cepat'], filtered.map((u) => [
+        u.id, `${u.full_name} (${u.email})`, u.membership_name || '-', el('strong', { text: fmtRp(u.balance) }), String(u.points || 0), statusPill(u.status),
+        el('div', { class: 'btn-group' }, [
+          el('button', {
+            class: 'btn btn-ok btn-sm', text: '+ Saldo',
+            onClick: () => {
+              form.elements.user_id.value = String(u.id);
+              form.elements.direction.value = 'credit';
+              form.elements.note.value = `Tambah saldo manual untuk ${u.full_name}`;
+              form.elements.amount.focus();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            },
+          }),
+          el('button', {
+            class: 'btn btn-danger btn-sm', text: '- Saldo',
+            onClick: () => {
+              form.elements.user_id.value = String(u.id);
+              form.elements.direction.value = 'debit';
+              form.elements.note.value = `Penyesuaian debit saldo ${u.full_name}`;
+              form.elements.amount.focus();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            },
+          }),
+        ]),
+      ])));
+    }
+    qWallet.addEventListener('input', renderWallets);
+    renderWallets();
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Daftar Saldo & Poin Member (${users.length})` }),
+        qWallet,
+      ]),
+      walletHost,
+    ]));
+
+    const recentLedgers = (d.wallet_ledgers || []).slice(0, 15);
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: '15 Mutasi Saldo Terbaru' }),
+        el('button', { class: 'btn btn-outline btn-sm', text: 'Lihat Semua Mutasi', onClick: () => A.selectMenu('riwayat') }),
+      ]),
+      makeTable(['User', 'Tipe', 'Nominal', 'Saldo Awal', 'Saldo Akhir', 'Keterangan', 'Waktu'], recentLedgers.map((l) => [
+        l.user_name, pill(l.type, Number(l.amount) >= 0 ? 'ok' : 'warn'), fmtRp(l.amount), fmtRp(l.balance_before), fmtRp(l.balance_after), l.description, l.created_at,
+      ])),
+    ]));
   });
 
-  // 13. Top Up
+  // 13. Top Up (Search, Status Filter, Manual/Auto Mode Pill, Reject Reason Prompt)
   registerRenderer('topup', (ws, d) => {
+    const qTopup = el('input', { type: 'search', placeholder: 'Cari kode TOP / nama / email...', style: 'max-width:220px' });
+    const stTopup = el('select', { style: 'max-width:190px' }, [
+      ['', 'Semua Status'], ['pending', 'Pending'], ['waiting_confirmation', 'Menunggu Konfirmasi'],
+      ['processing', 'Processing'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['expired', 'Expired'],
+    ].map(([v, l]) => el('option', { value: v, text: l })));
+    const host = el('div');
+
+    function renderTopups() {
+      A.clearEl(host);
+      const q = qTopup.value.trim().toLowerCase();
+      const st = stTopup.value;
+      const list = (d.topups || []).filter((tp) => {
+        if (st && tp.status !== st) return false;
+        if (q && !(`${tp.topup_code} ${tp.user_name || ''} ${tp.user_email || ''} ${tp.payment_method_code}`).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      host.appendChild(makeTable(['Kode', 'User', 'Metode & Mode', 'Nominal', 'Total Bayar', 'Bukti', 'Status', 'Aksi'], list.map((tp) => {
+        const canProcess = ['pending', 'waiting_confirmation', 'processing'].includes(tp.status);
+        return [
+          tp.topup_code, `${tp.user_name || '-'}`,
+          el('div', { class: 'btn-group' }, [
+            el('span', { text: tp.payment_method_code }),
+            pill(String(tp.processing_mode || 'manual').toUpperCase(), tp.processing_mode === 'auto' ? 'ok' : 'info'),
+          ]),
+          fmtRp(tp.amount), fmtRp(tp.total_pay),
+          tp.proof_image_url ? el('a', { href: tp.proof_image_url, target: '_blank', rel: 'noopener', text: 'Lihat Bukti' }) : '-',
+          statusPill(tp.status),
+          canProcess ? el('div', { class: 'btn-group' }, [
+            el('button', {
+              class: 'btn btn-ok btn-sm', text: 'Setujui',
+              onClick: async () => {
+                if (!confirm(`Setujui Top Up ${tp.topup_code} sebesar ${fmtRp(tp.amount)} untuk ${tp.user_name}?`)) return;
+                try {
+                  const r = await api(`/admin/topups/${tp.id}/process`, { method: 'POST', json: { action: 'approve', admin_note: 'Disetujui admin' } });
+                  toast(`Top up disetujui! Saldo member sekarang: ${fmtRp(r.data?.balance_after)}`);
+                  await refreshData();
+                } catch (e) { toast(e.message, 'err'); }
+              },
+            }),
+            el('button', {
+              class: 'btn btn-danger btn-sm', text: 'Tolak',
+              onClick: async () => {
+                const reason = prompt('Alasan penolakan top up:', 'Bukti transfer tidak ditemukan / tidak valid');
+                if (reason === null) return;
+                try {
+                  await api(`/admin/topups/${tp.id}/process`, { method: 'POST', json: { action: 'reject', admin_note: reason || 'Ditolak admin' } });
+                  toast('Top up ditolak');
+                  await refreshData();
+                } catch (e) { toast(e.message, 'err'); }
+              },
+            }),
+          ]) : pill(tp.status === 'approved' ? 'Selesai' : tp.status, tp.status === 'approved' ? 'ok' : 'err'),
+        ];
+      })));
+    }
+    qTopup.addEventListener('input', renderTopups);
+    stTopup.addEventListener('change', renderTopups);
+    renderTopups();
+
     ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [el('h3', { text: `Permintaan Top Up Saldo (${(d.topups || []).length})` })]),
-      makeTable(['Kode', 'User', 'Metode', 'Nominal', 'Total Bayar', 'Bukti', 'Status', 'Aksi'], (d.topups || []).map((tp) => [
-        tp.topup_code, tp.user_name, tp.payment_method_code, fmtRp(tp.amount), fmtRp(tp.total_pay),
-        tp.proof_image_url ? el('a', { href: tp.proof_image_url, target: '_blank', rel: 'noopener', text: 'Lihat Bukti' }) : '-',
-        statusPill(tp.status),
-        tp.status !== 'approved' ? el('div', { class: 'btn-group' }, [
-          el('button', { class: 'btn btn-ok btn-sm', text: 'Setujui', onClick: async () => { try { await api(`/admin/topups/${tp.id}/process`, { method: 'POST', json: { action: 'approve', admin_note: 'Disetujui admin' } }); toast('Top up disetujui & saldo masuk'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
-          el('button', { class: 'btn btn-danger btn-sm', text: 'Tolak', onClick: async () => { try { await api(`/admin/topups/${tp.id}/process`, { method: 'POST', json: { action: 'reject', admin_note: 'Bukti tidak valid' } }); toast('Top up ditolak'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
-        ]) : pill('Selesai', 'ok'),
-      ])),
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Permintaan Top Up Saldo (${(d.topups || []).length})` }),
+        el('div', { class: 'btn-group' }, [qTopup, stTopup]),
+      ]),
+      host,
     ]));
   });
 

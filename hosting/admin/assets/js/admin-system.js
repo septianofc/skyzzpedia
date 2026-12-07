@@ -32,16 +32,18 @@
     }
 
     const chipBar = el('div', { class: 'chip-bar' });
-    Object.values(d.shortcodes || {}).flat().forEach((sc) => {
-      chipBar.appendChild(el('button', {
-        type: 'button', class: 'chip', text: sc,
-        onClick: () => {
-          const s = codeArea.selectionStart || 0;
-          const e = codeArea.selectionEnd || 0;
-          codeArea.value = codeArea.value.slice(0, s) + sc + codeArea.value.slice(e);
-          codeArea.focus();
-        },
-      }));
+    Object.values(d.shortcodes || {}).forEach((groupObj) => {
+      Object.entries(groupObj || {}).forEach(([sc, desc]) => {
+        chipBar.appendChild(el('button', {
+          type: 'button', class: 'chip', text: sc, title: desc,
+          onClick: () => {
+            const s = codeArea.selectionStart || 0;
+            const e = codeArea.selectionEnd || 0;
+            codeArea.value = codeArea.value.slice(0, s) + sc + codeArea.value.slice(e);
+            codeArea.focus();
+          },
+        }));
+      });
     });
 
     const form = el('form', {
@@ -272,13 +274,16 @@
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'App Version Control & Force Update' })]), verForm]));
   });
 
-  // 23. Pengaturan API
+  // 23. Pengaturan & Dokumentasi REST API (Open vs Closed/Forbidden API + Cara Hit)
   registerRenderer('pengaturan_api', (ws, d) => {
     const st = d.app_config?.settings || {};
+    const baseUrl = (d.system_info?.base_url || 'https://app.septianfr.web.id').replace(/\/$/, '');
+    const apiBase = `${baseUrl}/api/v1`;
+
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
-        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'api', settings: formToObj(form) } }); toast('Pengaturan API & Cache disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'api', settings: formToObj(form) } }); toast('Pengaturan API, Webhook & Cache disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
       },
     }, [
       el('div', { class: 'form-row-3' }, [
@@ -286,14 +291,114 @@
         fieldInput('Nama Poin Reward', 'point_name', st.point_name || 'Skyzz Coin'),
         fieldInput('Nilai Tukar 1 Poin ke Rp', 'point_to_idr_rate', st.point_to_idr_rate || '10', 'number'),
       ]),
-      el('div', { class: 'form-row' }, [
+      el('div', { class: 'form-row-3' }, [
         fieldInput('Bonus Poin Referral', 'referral_bonus_points', st.referral_bonus_points || '25', 'number'),
         fieldInput('Jam Operasional Toko', 'store_open_hours', st.store_open_hours || '00:00 - 23:59 WIB'),
+        fieldInput('Payment Gateway Webhook Secret (HMAC)', 'payment_gateway_webhook_secret', st.payment_gateway_webhook_secret || '', 'password'),
       ]),
       fieldCheck('Aktifkan Optimasi Cache-ID Server (tetap wajib online)', 'cache_enabled', (st.cache_enabled ?? '1') === '1'),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengaturan API & Bump Cache-ID' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Pengaturan REST API, Cache & Operasional' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Pengaturan REST API, Webhook & Cache' })]), form]));
+
+    const sampleCurl = `curl -s "${apiBase}/products?category_id=1" \\\n  -H "X-App-Id: APP-SKYZZ-001" \\\n  -H "X-App-Package: com.skyzzpediapay.app.id" \\\n  -H "X-App-Version: v1.0.0.0" \\\n  -H "X-App-Version-Code: 1" \\\n  -H "X-Device-Uuid: AND-DEVICE-UUID"`;
+    const sampleJs = `// Di dalam Custom Page (HTML/JS WebView APK):\nwindow.onProdukReady = function(raw) {\n  var res = JSON.parse(raw);\n  if (res.success) console.log(res.data);\n};\nSkyzz.api("GET", "/products?category_id=1", "", "onProdukReady");`;
+
+    const curlArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:110px' });
+    curlArea.value = sampleCurl;
+    const jsArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:110px' });
+    jsArea.value = sampleJs;
+
+    const testPathInput = el('input', { type: 'text', value: '/categories', placeholder: '/categories' });
+    const testOut = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:120px' });
+    testOut.value = 'Klik "Uji GET Endpoint" untuk melihat respons JSON langsung dari server.';
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Cara Hit REST API & Header Wajib APK' }),
+        pill('Base URL: ' + apiBase, 'info'),
+      ]),
+      el('p', { class: 'muted', text: 'Setiap request dari APK atau klien REST wajib mengirimkan JSON dengan Content-Type: application/json serta header identitas aplikasi agar policy keamanan & cache bekerja akurat.' }),
+      makeTable(['Header HTTP', 'Nilai Contoh', 'Wajib Pada'], [
+        ['X-App-Id', 'APP-SKYZZ-001', 'Semua request APK'],
+        ['X-App-Package', 'com.skyzzpediapay.app.id', 'Semua request APK'],
+        ['X-App-Version / Code', 'v1.0.0.0 / 1', 'Cek versi & force update'],
+        ['X-Device-Uuid', 'AND-XXXXXXXX', 'Device/FCM registration & risk policy'],
+        ['Authorization', 'Bearer <access_token>', 'Semua endpoint member & admin'],
+        ['X-Idempotency-Key', '<uuid-unik-request>', 'POST /transactions, /daget/*/claim (cegah double debit)'],
+        ['X-CSRF-Token', '<csrf_token_admin>', 'Semua mutasi POST/DELETE pada /admin/* (Khusus Admin)'],
+      ]),
+      el('div', { class: 'form-row', style: 'margin-top:12px' }, [
+        el('div', { class: 'field' }, [
+          el('label', { text: 'Contoh cURL REST API' }),
+          curlArea,
+          el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin cURL', onClick: () => { navigator.clipboard?.writeText(sampleCurl); toast('cURL disalin'); } }),
+        ]),
+        el('div', { class: 'field' }, [
+          el('label', { text: 'Contoh Pemanggilan dari Custom Page (Skyzz Bridge)' }),
+          jsArea,
+          el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin Kode JS Bridge', onClick: () => { navigator.clipboard?.writeText(sampleJs); toast('Snippet Skyzz.api() disalin'); } }),
+        ]),
+      ]),
+      el('div', { class: 'form-row', style: 'margin-top:12px;align-items:end' }, [
+        el('div', { class: 'field' }, [el('label', { text: 'Uji Endpoint GET Terbuka (/api/v1 + path)' }), testPathInput]),
+        el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
+          el('button', {
+            type: 'button', class: 'btn btn-primary btn-sm', text: 'Uji GET Endpoint',
+            onClick: async () => {
+              const p = testPathInput.value.trim();
+              if (!p.startsWith('/')) return toast('Path harus diawali /', 'err');
+              if (p.startsWith('/admin')) return toast('Uji ini khusus Open GET endpoint; gunakan modul menu admin untuk /admin/*', 'err');
+              testOut.value = 'Memanggil ' + apiBase + p + '...';
+              try {
+                const resp = await fetch('/api/v1' + p, { headers: { 'X-App-Id': 'APP-SKYZZ-001' } });
+                const txt = await resp.text();
+                testOut.value = `HTTP ${resp.status}\n` + txt.slice(0, 1500);
+              } catch (e) {
+                testOut.value = 'Error: ' + e.message;
+              }
+            },
+          }),
+        ]),
+      ]),
+      testOut,
+    ]));
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'OPEN API — Endpoint Terbuka untuk APK & Custom Pages' }),
+        pill('AMAN UNTUK CLIENT APK', 'ok'),
+      ]),
+      el('p', { class: 'muted', text: 'Endpoint di bawah ini boleh dipanggil oleh APK Kotlin maupun Custom Page HTML/JS via Skyzz.api() sesuai hak akses autentikasi member.' }),
+      makeTable(['Method & Endpoint', 'Akses', 'Permission Scope', 'Kegunaan'], [
+        ['GET /app/health & GET /app/config', pill('Publik', 'ok'), 'public', 'Cek kesehatan server, tema, navigasi, version control & profil'],
+        ['GET /pages/{page_id}', pill('Publik / Member', 'info'), 'pages.read', 'Render Custom Page HTML/CSS/JS + Shortcode'],
+        ['GET /categories & GET /products', pill('Publik', 'ok'), 'categories.read, products.read', 'Katalog kategori & daftar produk PPOB'],
+        ['GET /payment-methods & GET /notifications', pill('Publik / Member', 'info'), 'payment_methods.read, notifications.read', 'Metode bayar/QRIS & daftar notifikasi'],
+        ['POST /device/fcm-token', pill('Publik / Member', 'ok'), 'device.register', 'Registrasi Device UUID & Token FCM'],
+        ['POST /auth/register, /login, /google, /refresh', pill('Auth', 'info'), 'auth.*', 'Autentikasi akun member, token JWT/session & banding'],
+        ['GET /auth/me, /membership, /referral', pill('Bearer Member', 'warn'), 'member.read', 'Profil, saldo, poin, tier membership & komisi referral'],
+        ['POST /transactions & GET /transactions', pill('Bearer Member', 'warn'), 'transactions.create, transactions.read', 'Checkout PPOB (harga dihitung server!), riwayat, struk & rekap'],
+        ['POST /wallet/topup & GET /wallet/history', pill('Bearer Member', 'warn'), 'wallet.topup', 'Buat top up saldo, upload bukti & mutasi dompet'],
+        ['GET /daget/{code} & POST /daget/{code}/claim', pill('Bearer Member', 'warn'), 'daget.read, daget.claim', 'Cek & klaim tautan saldo Skyzz Daget atomik'],
+      ]),
+    ]));
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'CLOSED / TERLARANG API — Blokir dari Client APK & JS' }),
+        pill('KHUSUS SERVER ADMIN & WEBHOOK', 'err'),
+      ]),
+      el('p', { class: 'muted', text: 'Endpoint berikut DILARANG dipanggil dari aplikasi Android member, Custom Page JS, atau browser pihak ketiga tanpa otorisasi server. Semua dilindungi RBAC admin, CSRF Token, atau HMAC signature.' }),
+      makeTable(['Method & Endpoint Terlarang', 'Mekanisme Proteksi', 'Alasan Keamanan'], [
+        ['POST/DELETE /admin/* (semua rute admin)', 'Admin Bearer + Role RBAC + X-CSRF-Token', 'Kontrol penuh database, produk, member, halaman & konfigurasi'],
+        ['POST /admin/wallets/adjust', 'Role Finance/Admin + X-CSRF-Token', 'Cegah manipulasi/topup saldo ilegal dari sisi client'],
+        ['POST /admin/topups/{id}/process', 'Role Finance/Admin + Row Lock FOR UPDATE', 'Hanya admin atau webhook gateway terverifikasi yang boleh konfirmasi top up'],
+        ['POST /admin/transactions/{id}/status & check-h2h', 'Role Operator/Finance/Admin + X-CSRF-Token', 'Cegah pemalsuan status sukses & klaim refund ganda'],
+        ['POST /callbacks/digiflazz, /okeconnect, /payment-gateway', 'HMAC SHA-256 Signature / Secret Header', 'Khusus callback server-to-server provider H2H & Payment Gateway'],
+        ['POST /auth/profile/balance (TIDAK ADA)', 'Ditolak total oleh arsitektur Zero-Client-Trust', 'Nominal harga, diskon, dan saldo hanya mutasi lewat WalletService server'],
+      ]),
+    ]));
   });
 
   // 24. Firebase
@@ -452,7 +557,7 @@
       el('div', { class: 'card-head' }, [el('h3', { text: `Log Penghapusan Akun Otomatis (${(d.deletion_logs || []).length})` })]),
       el('p', { class: 'muted', text: 'Penghapusan akun member melalui APK maupun web /akun/account-deletion berjalan otomatis setelah re-autentikasi: seluruh sesi dicabut, data pribadi dianonimkan, dan catatan keuangan tetap aman untuk audit.' }),
       makeTable(['ID', 'User ID', 'Email (Hash/Anonym)', 'Alasan', 'Sumber', 'IP', 'Waktu'], (d.deletion_logs || []).map((r) => [
-        r.id, r.user_id || '-', r.email_hash ? String(r.email_hash).slice(0, 16) + '...' : '-', r.reason || '-', pill(r.channel || 'app', 'info'), r.ip_address || '-', r.deleted_at,
+        r.id, r.original_user_id || r.user_id || '-', r.email_hash ? String(r.email_hash).slice(0, 16) + '...' : '-', r.reason || '-', pill(r.source || r.channel || 'app_auto', 'info'), r.ip_address || '-', r.deleted_at,
       ])),
     ]));
     ws.appendChild(el('div', { class: 'card' }, [
@@ -524,8 +629,8 @@
         el('h3', { text: `Log Event Keamanan & Risk Policy (${(d.security_events || []).length})` }),
         el('button', { class: 'btn btn-outline btn-sm', text: 'Bersihkan (>30 Hari)', onClick: async () => { try { await api('/admin/logs/clear', { method: 'POST', json: { target: 'security_events' } }); toast('Log keamanan lama dibersihkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
       ]),
-      makeTable(['Waktu', 'Tipe', 'Severity', 'Device UUID', 'Aksi Diambil', 'IP', 'Detail'], (d.security_events || []).map((se) => [
-        se.created_at, pill(se.event_type, 'warn'), statusPill(se.severity === 'high' ? 'error' : 'ok'), se.device_uuid || '-', se.action_taken || '-', se.ip_address || '-', se.details_json || '-',
+      makeTable(['Waktu', 'Event Keamanan', 'Tindakan Policy', 'Device UUID', 'IP', 'Metadata'], (d.security_events || []).map((se) => [
+        se.created_at, pill(se.event_type, 'warn'), statusPill(se.action_taken === 'block_login' ? 'error' : se.action_taken), se.device_uuid || '-', se.ip_address || '-', se.meta_json || se.details_json || '-',
       ])),
     ]));
     ws.appendChild(el('div', { class: 'card' }, [
@@ -568,20 +673,22 @@
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: `Permintaan Banding Akun (${list.length})` })]),
       makeTable(['ID', 'Email / Nama', 'Pesan Banding', 'Status', 'Balasan Admin', 'Waktu', 'Aksi'], list.map((ap) => [
-        ap.id, `${ap.email} (${ap.user_name || '-'})`, ap.message, statusPill(ap.status), ap.admin_response || '-', ap.created_at,
+        ap.id, `${ap.email} (${ap.user_name || '-'})`, ap.message, statusPill(ap.status), ap.admin_note || ap.admin_response || '-', ap.created_at,
         ap.status === 'pending' ? el('div', { class: 'btn-group' }, [
           el('button', {
             class: 'btn btn-ok btn-sm', text: 'Setujui & Aktifkan',
             onClick: async () => {
-              const rep = prompt('Catatan balasan untuk member:', 'Banding disetujui, akun Anda telah diaktifkan kembali.') ?? '';
-              try { await api(`/admin/appeals/${ap.id}/process`, { method: 'POST', json: { status: 'approved', admin_response: rep } }); toast('Banding disetujui'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+              const rep = prompt('Catatan balasan untuk member:', 'Banding disetujui, akun Anda telah diaktifkan kembali.');
+              if (rep === null) return;
+              try { await api(`/admin/appeals/${ap.id}/process`, { method: 'POST', json: { status: 'approved', admin_note: rep } }); toast('Banding disetujui'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
             },
           }),
           el('button', {
             class: 'btn btn-danger btn-sm', text: 'Tolak',
             onClick: async () => {
-              const rep = prompt('Alasan penolakan banding:', 'Banding belum dapat disetujui.') ?? '';
-              try { await api(`/admin/appeals/${ap.id}/process`, { method: 'POST', json: { status: 'rejected', admin_response: rep } }); toast('Banding ditolak'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+              const rep = prompt('Alasan penolakan banding:', 'Banding belum dapat disetujui.');
+              if (rep === null) return;
+              try { await api(`/admin/appeals/${ap.id}/process`, { method: 'POST', json: { status: 'rejected', admin_note: rep } }); toast('Banding ditolak'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
             },
           }),
         ]) : pill('Selesai', 'info'),
@@ -598,7 +705,8 @@
         try {
           const obj = formToObj(form);
           obj.total_amount = Number(obj.total_amount);
-          obj.max_claims = Number(obj.max_claims);
+          obj.max_recipients = Number(obj.max_recipients);
+          obj.is_active = Boolean(obj.is_active);
           const r = await api('/admin/dagets/save', { method: 'POST', json: obj });
           toast(r.message + (r.data?.share_url ? ' — ' + r.data.share_url : ''));
           await refreshData();
@@ -609,30 +717,48 @@
       el('div', { class: 'form-row-3' }, [
         fieldInput('Judul Skyzz Daget', 'title', 'Daget Promo Skyzz Pedia', 'text', { required: true }),
         fieldInput('Kode Kustom (kosong = otomatis)', 'code', ''),
-        fieldSelect('Mode Pembagian', 'split_type', [['random', 'Acak (Random)'], ['equal', 'Rata (Equal)']], 'random'),
+        fieldSelect('Mode Pembagian', 'split_mode', [['random', 'Acak (Random)'], ['equal', 'Rata (Equal)']], 'random'),
       ]),
       el('div', { class: 'form-row-3' }, [
         fieldInput('Total Saldo Dibagikan (Rp)', 'total_amount', '50000', 'number', { required: true, min: '1000' }),
-        fieldInput('Maksimal Penerima (Kuota)', 'max_claims', '10', 'number', { required: true, min: '1' }),
+        fieldInput('Maksimal Penerima (Kuota)', 'max_recipients', '10', 'number', { required: true, min: '1' }),
         fieldInput('PIN Klaim Opsional (4-6 digit)', 'pin', '', 'password'),
       ]),
       el('div', { class: 'form-row-3' }, [
-        fieldInput('Catatan / Ucapan', 'note', 'Selamat mendapatkan saldo gratis dari Skyzz Pedia!'),
+        fieldInput('Catatan / Ucapan', 'description', 'Selamat mendapatkan saldo gratis dari Skyzz Pedia!'),
         fieldInput('Kedaluwarsa (YYYY-MM-DD HH:MM:SS)', 'expires_at', ''),
-        fieldSelect('Status', 'status', [['active', 'Aktif'], ['paused', 'Jeda'], ['disabled', 'Nonaktif']], 'active'),
+        fieldCheck('Status Daget Aktif', 'is_active', true),
       ]),
-      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Buat / Simpan Skyzz Daget' }),
+      el('div', { class: 'btn-group' }, [
+        el('button', { type: 'submit', class: 'btn btn-primary', text: 'Buat / Simpan Skyzz Daget' }),
+        el('button', { type: 'button', class: 'btn btn-outline', text: 'Reset Form', onClick: () => { form.reset(); form.elements.id.value = ''; } }),
+      ]),
     ]);
 
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Buat Tautan Saldo SKYZZ DAGET' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Skyzz Daget (${(d.dagets || []).length})` })]),
-      makeTable(['Kode & Tautan', 'Judul', 'Total / Sisa', 'Klaim', 'Tipe', 'Status', 'Aksi'], (d.dagets || []).map((dg) => [
+      makeTable(['Kode & Tautan', 'Judul', 'Total / Sisa', 'Klaim', 'Mode', 'Status', 'Aksi'], (d.dagets || []).map((dg) => [
         el('a', { href: `${baseUrl}/daget/${dg.code}`, target: '_blank', rel: 'noopener', text: dg.code }),
-        dg.title, `${A.fmtRp(dg.total_amount)} / ${A.fmtRp(dg.remaining_amount)}`, `${dg.claimed_count} / ${dg.max_claims}`,
-        pill(dg.split_type, 'info'), statusPill(dg.status),
+        dg.title, `${A.fmtRp(dg.total_amount)} / ${A.fmtRp(dg.remaining_amount)}`, `${dg.claimed_count} / ${dg.max_recipients}`,
+        pill(dg.split_mode || 'random', 'info'), statusPill(Number(dg.is_active) === 1 ? 'active' : 'inactive'),
         el('div', { class: 'btn-group' }, [
           el('button', { class: 'btn btn-outline btn-sm', text: 'Salin Link', onClick: () => { navigator.clipboard?.writeText(`${baseUrl}/daget/${dg.code}`); toast('Tautan Daget disalin'); } }),
+          el('button', {
+            class: 'btn btn-outline btn-sm', text: 'Edit',
+            onClick: () => {
+              form.elements.id.value = dg.id;
+              form.elements.title.value = dg.title || '';
+              form.elements.code.value = dg.code || '';
+              form.elements.split_mode.value = dg.split_mode || 'random';
+              form.elements.total_amount.value = dg.total_amount || 1000;
+              form.elements.max_recipients.value = dg.max_recipients || 1;
+              form.elements.description.value = dg.description || '';
+              form.elements.expires_at.value = dg.expires_at || '';
+              form.elements.is_active.checked = Number(dg.is_active) === 1;
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            },
+          }),
           el('button', { class: 'btn btn-danger btn-sm', text: 'Nonaktifkan', onClick: async () => { try { await api('/admin/dagets/' + dg.id, { method: 'DELETE' }); toast('Daget dinonaktifkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
         ]),
       ])),
@@ -674,13 +800,16 @@
     const catalog = d.shortcodes || {};
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: 'Referensi Lengkap Shortcode Custom Page Engine' })]),
-      el('p', { class: 'muted', text: 'Gunakan shortcode di bawah ini pada editor Custom Pages. Server akan merender variabel secara otomatis sebelum dikirim ke WebView Android dengan perlindungan anti-XSS.' }),
-      ...Object.entries(catalog).map(([group, list]) => el('div', { style: 'margin-bottom:16px' }, [
-        el('h4', { text: group.toUpperCase(), style: 'margin:0 0 8px;color:var(--primary)' }),
-        el('div', { class: 'chip-bar' }, (list || []).map((sc) => el('button', {
-          type: 'button', class: 'chip', text: sc,
-          onClick: () => { navigator.clipboard?.writeText(sc); toast('Disalin: ' + sc); },
-        }))),
+      el('p', { class: 'muted', text: 'Gunakan shortcode di bawah ini pada editor Custom Pages. Klik chip shortcode untuk menyalinnya ke clipboard.' }),
+      ...Object.entries(catalog).map(([group, groupObj]) => el('div', { style: 'margin-bottom:18px' }, [
+        el('h4', { text: group, style: 'margin:0 0 8px;color:var(--primary)' }),
+        makeTable(['Shortcode (Klik untuk Salin)', 'Fungsi / Output'], Object.entries(groupObj || {}).map(([sc, desc]) => [
+          el('button', {
+            type: 'button', class: 'chip', text: sc,
+            onClick: () => { navigator.clipboard?.writeText(sc); toast('Disalin: ' + sc); },
+          }),
+          desc,
+        ])),
       ])),
     ]));
   });
@@ -709,40 +838,65 @@
         ev.preventDefault();
         try {
           const r = await api('/admin/deeplinks/save', { method: 'POST', json: formToObj(form) });
-          toast('Deep Link tersimpan: ' + (r.data?.url || ''));
+          toast('App Link tersimpan: ' + (r.data?.url || ''));
           await refreshData();
         } catch (e) { toast(e.message, 'err'); }
       },
     }, [
       el('input', { type: 'hidden', name: 'id', value: '' }),
       el('div', { class: 'form-row-3' }, [
-        fieldInput('Alias (/open/<alias>)', 'alias', ''),
-        fieldSelect('Tipe Target Internal', 'target_type', [['page', 'Custom Page'], ['product', 'Produk (ID)'], ['category', 'Kategori (ID)'], ['daget', 'Skyzz Daget (Kode)'], ['topup', 'Halaman Top Up'], ['history', 'Riwayat Transaksi'], ['referral', 'Referral']], 'page'),
+        fieldInput('Alias (/open/<alias>)', 'alias_code', ''),
+        fieldSelect('Tipe Target Internal', 'target_type', [['custom_page', 'Custom Page'], ['product', 'Produk (ID)'], ['category', 'Kategori (ID)'], ['daget', 'Skyzz Daget (Kode)'], ['topup', 'Halaman Top Up'], ['transaction', 'Riwayat Transaksi'], ['profile', 'Profil Member'], ['home', 'Beranda Utama']], 'custom_page'),
         fieldInput('Target Value (page_id / ID / kode)', 'target_value', 'beranda', 'text', { required: true }),
       ]),
       el('div', { class: 'form-row-3' }, [
         fieldInput('Judul / Label', 'title', ''),
-        fieldInput('Campaign / UTM Source', 'utm_source', ''),
+        fieldSelect('Jenis Tautan', 'link_type', [['dynamic', 'Dynamic Link'], ['one_time', 'One-Time (Sekali Pakai)'], ['expiring', 'Expiring (Batas Waktu)'], ['campaign', 'Campaign Promo'], ['referral', 'Referral'], ['claim', 'Klaim Hadiah'], ['custom_page', 'Custom Page'], ['static', 'Static Link']], 'dynamic'),
         fieldInput('Maksimal Klik (kosong = tak terbatas)', 'max_uses', '', 'number'),
       ]),
       el('div', { class: 'form-row-3' }, [
+        fieldInput('UTM Source (opsional)', 'utm_source', ''),
         fieldInput('Kedaluwarsa (YYYY-MM-DD HH:MM:SS)', 'expires_at', ''),
-        fieldCheck('Sekali Pakai (One-Time Link)', 'one_time', false),
         fieldCheck('Aktif', 'is_active', true),
       ]),
-      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Deep Link' }),
+      el('div', { class: 'btn-group' }, [
+        el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan App Link' }),
+        el('button', { type: 'button', class: 'btn btn-outline', text: 'Reset Form', onClick: () => { form.reset(); form.elements.id.value = ''; } }),
+      ]),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Deep Link Builder (Anti Open-Redirect)' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Verified App Links Builder (Anti Open-Redirect)' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
-      makeTable(['Tautan /open/', 'Target', 'Klik', 'One-Time', 'Status', 'Aksi'], (d.deeplinks || []).map((dl) => [
-        el('a', { href: `${baseUrl}/open/${dl.alias}`, target: '_blank', rel: 'noopener', text: `/open/${dl.alias}` }),
-        `${dl.target_type}: ${dl.target_value}`, `${dl.click_count}${dl.max_uses ? ' / ' + dl.max_uses : ''}`,
-        dl.one_time ? 'Ya' : 'Tidak', statusPill(dl.is_active ? 'active' : 'inactive'),
-        el('div', { class: 'btn-group' }, [
-          el('button', { class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(`${baseUrl}/open/${dl.alias}`); toast('Link disalin'); } }),
-          el('button', { class: 'btn btn-danger btn-sm', text: 'Hapus', onClick: async () => { try { await api('/admin/deeplinks/' + dl.id, { method: 'DELETE' }); toast('Deep Link dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
-        ]),
-      ])),
+      makeTable(['Tautan /open/', 'Jenis', 'Target', 'Klik', 'Status', 'Aksi'], (d.deeplinks || []).map((dl) => {
+        const alias = dl.alias_code || dl.alias || '';
+        return [
+          el('a', { href: `${baseUrl}/open/${alias}`, target: '_blank', rel: 'noopener', text: `/open/${alias}` }),
+          pill(dl.link_type || 'dynamic', 'info'),
+          `${dl.target_type}: ${dl.target_value}`, `${dl.use_count || 0}${dl.max_uses ? ' / ' + dl.max_uses : ''}`,
+          statusPill(Number(dl.is_active) === 1 ? 'active' : 'inactive'),
+          el('div', { class: 'btn-group' }, [
+            el('button', { class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(`${baseUrl}/open/${alias}`); toast('Link disalin'); } }),
+            el('button', {
+              class: 'btn btn-outline btn-sm', text: 'Edit',
+              onClick: () => {
+                let parsedParams = {};
+                try { parsedParams = JSON.parse(dl.params_json || '{}') || {}; } catch (_) {}
+                form.elements.id.value = dl.id;
+                form.elements.alias_code.value = alias;
+                form.elements.target_type.value = dl.target_type || 'custom_page';
+                form.elements.target_value.value = dl.target_value || '';
+                form.elements.title.value = dl.title || '';
+                form.elements.link_type.value = dl.link_type || 'dynamic';
+                form.elements.max_uses.value = dl.max_uses || '';
+                form.elements.utm_source.value = parsedParams.utm_source || '';
+                form.elements.expires_at.value = dl.expires_at || '';
+                form.elements.is_active.checked = Number(dl.is_active) === 1;
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              },
+            }),
+            el('button', { class: 'btn btn-danger btn-sm', text: 'Hapus', onClick: async () => { try { await api('/admin/deeplinks/' + dl.id, { method: 'DELETE' }); toast('App Link dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+          ]),
+        ];
+      })),
     ]));
   });
 
