@@ -154,17 +154,29 @@ class AppController
                 'changelog' => [],
             ],
             'features' => [
-                'guest_mode_enabled' => ($settings['guest_mode_enabled'] ?? '1') === '1',
-                'guest_checkout_enabled' => ($settings['guest_checkout_enabled'] ?? '1') === '1',
+                'guest_mode_enabled' => false,
+                'guest_checkout_enabled' => false,
+                'registration_enabled' => ($settings['registration_enabled'] ?? '1') === '1',
                 'google_login_enabled' => ($settings['google_login_enabled'] ?? '1') === '1',
                 'pin_app_enabled' => ($settings['pin_app_enabled'] ?? '1') === '1',
                 'pin_trx_enabled' => ($settings['pin_trx_enabled'] ?? '1') === '1',
                 'biometric_enabled' => ($settings['biometric_enabled'] ?? '1') === '1',
                 'firebase_enabled' => ($settings['firebase_enabled'] ?? '0') === '1',
+                'default_topup_mode' => ($settings['default_topup_mode'] ?? 'manual') === 'auto' ? 'auto' : 'manual',
+                'default_transaction_mode' => ($settings['default_transaction_mode'] ?? 'manual') === 'auto' ? 'auto' : 'manual',
                 'point_name' => $settings['point_name'] ?? 'Skyzz Coin',
                 'store_open_hours' => $settings['store_open_hours'] ?? '00:00 - 23:59 WIB',
                 'home_page_id' => $settings['home_page_id'] ?? 'beranda',
             ],
+            'receipt' => [
+                'header' => $settings['receipt_header'] ?? 'SKYZZ PEDIA — STRUK RESMI',
+                'footer' => $settings['receipt_footer'] ?? 'Terima kasih telah bertransaksi di Skyzz Pedia.',
+                'paper_size' => $settings['receipt_paper_size'] ?? '58mm',
+                'show_qr' => ($settings['receipt_show_qr'] ?? '1') === '1',
+                'support_text' => $settings['receipt_support_text'] ?? ('Bantuan CS: ' . ($app['admin_whatsapp'] ?? '')),
+                'logo_url' => $app['logo_url'] ?: '/assets/img/logo.png',
+            ],
+            'security_risk' => Security::evaluateDeviceRisk($pdo, $app, $h, $user ? (int)$user['id'] : null, 'config'),
             'navigation' => $navigation,
             'pages_index' => array_map(static fn(array $p): array => [
                 'page_id' => $p['page_id'],
@@ -204,12 +216,26 @@ class AppController
 
         $extra = [];
         if (!empty($_GET['product_id'])) {
-            $pStmt = $pdo->prepare('SELECT p.name, p.selling_price, c.name AS cat_name FROM products p INNER JOIN categories c ON c.id = p.category_id WHERE p.id = :id LIMIT 1');
+            $pStmt = $pdo->prepare('SELECT p.code, p.name, p.selling_price, c.name AS cat_name FROM products p INNER JOIN categories c ON c.id = p.category_id WHERE p.id = :id LIMIT 1');
             $pStmt->execute([':id' => (int)$_GET['product_id']]);
             if ($prod = $pStmt->fetch()) {
+                $priceFmt = number_format((float)$prod['selling_price'], 0, ',', '.');
                 $extra['nama_produk'] = $prod['name'];
-                $extra['harga_produk'] = number_format((float)$prod['selling_price'], 0, ',', '.');
+                $extra['harga_produk'] = $priceFmt;
                 $extra['nama_kategori'] = $prod['cat_name'];
+                $extra['product.name'] = $prod['name'];
+                $extra['product.price'] = $priceFmt;
+                $extra['product.code'] = $prod['code'];
+            }
+        }
+        if (!empty($_GET['ref_id']) && $user) {
+            $tStmt = $pdo->prepare('SELECT ref_id, status FROM transactions WHERE ref_id = :r AND user_id = :uid LIMIT 1');
+            $tStmt->execute([':r' => (string)$_GET['ref_id'], ':uid' => $user['id']]);
+            if ($trx = $tStmt->fetch()) {
+                $extra['id_transaksi'] = $trx['ref_id'];
+                $extra['status_transaksi'] = $trx['status'];
+                $extra['transaction.id'] = $trx['ref_id'];
+                $extra['transaction.status'] = $trx['status'];
             }
         }
 
@@ -279,7 +305,11 @@ class AppController
         Response::ok(['read' => true], 'Notifikasi ditandai sudah dibaca');
     }
 
-    /** POST /api/v1/device/fcm-token */
+    /**
+     * POST /api/v1/device/fcm-token (and alias POST /api/v1/device/register)
+     * ALWAYS persists device_uuid + device metadata into firebase_devices (even before FCM token arrives),
+     * and updates fcm_token whenever Firebase Messaging issues or refreshes one.
+     */
     public static function registerFcmToken(PDO $pdo): never
     {
         $user = AuthMiddleware::optionalUser($pdo);
@@ -288,28 +318,65 @@ class AppController
 
         $deviceUuid = trim((string)($body['device_uuid'] ?? $h['device_uuid'] ?? ''));
         $fcmToken = trim((string)($body['fcm_token'] ?? ''));
-        if ($deviceUuid === '' || $fcmToken === '') {
-            Response::error('device_uuid dan fcm_token wajib diisi', 'MISSING_FCM_PARAMS', 400);
+        $deviceName = trim((string)($body['device_name'] ?? $h['device_model'] ?? 'Android Device'));
+        $osVersion = trim((string)($body['os_version'] ?? $h['os_version'] ?? ''));
+        $appVersion = trim((string)($body['app_version'] ?? $h['app_version'] ?? 'v1.0.0.0'));
+
+        if ($deviceUuid === '') {
+            Response::error('device_uuid wajib dikirim', 'MISSING_DEVICE_UUID', 400);
         }
 
+        $ip = Security::clientIp();
         $stmt = $pdo->prepare(
-            'INSERT INTO firebase_devices (user_id, device_uuid, fcm_token, notif_trx_enabled, notif_promo_enabled)
-             VALUES (:uid, :dev, :tok, :nt, :np)
+            'INSERT INTO firebase_devices (user_id, device_uuid, device_name, os_version, app_version, fcm_token, last_ip, notif_trx_enabled, notif_promo_enabled)
+             VALUES (:uid, :dev, :dname, :osv, :appv, :tok, :ip, :nt, :np)
              ON DUPLICATE KEY UPDATE
                user_id = COALESCE(VALUES(user_id), user_id),
-               fcm_token = VALUES(fcm_token),
+               device_name = VALUES(device_name),
+               os_version = VALUES(os_version),
+               app_version = VALUES(app_version),
+               fcm_token = IF(VALUES(fcm_token) <> "", VALUES(fcm_token), fcm_token),
+               last_ip = VALUES(last_ip),
                notif_trx_enabled = VALUES(notif_trx_enabled),
                notif_promo_enabled = VALUES(notif_promo_enabled)'
         );
         $stmt->execute([
             ':uid' => $user ? $user['id'] : null,
             ':dev' => mb_substr($deviceUuid, 0, 100),
+            ':dname' => mb_substr($deviceName, 0, 120),
+            ':osv' => mb_substr($osVersion, 0, 40),
+            ':appv' => mb_substr($appVersion, 0, 32),
             ':tok' => mb_substr($fcmToken, 0, 255),
+            ':ip' => $ip,
             ':nt' => isset($body['notif_trx_enabled']) ? ((int)(bool)$body['notif_trx_enabled']) : 1,
             ':np' => isset($body['notif_promo_enabled']) ? ((int)(bool)$body['notif_promo_enabled']) : 1,
         ]);
 
-        Response::ok(['registered' => true], 'Token FCM perangkat tersimpan');
+        if ($user) {
+            $pdo->prepare(
+                'INSERT INTO user_devices (user_id, device_uuid, device_name, os_version, app_version, last_ip)
+                 VALUES (:uid, :dev, :dname, :osv, :appv, :ip)
+                 ON DUPLICATE KEY UPDATE
+                   device_name = VALUES(device_name),
+                   os_version = VALUES(os_version),
+                   app_version = VALUES(app_version),
+                   last_ip = VALUES(last_ip)'
+            )->execute([
+                ':uid' => $user['id'],
+                ':dev' => mb_substr($deviceUuid, 0, 100),
+                ':dname' => mb_substr($deviceName, 0, 120),
+                ':osv' => mb_substr($osVersion, 0, 40),
+                ':appv' => mb_substr($appVersion, 0, 32),
+                ':ip' => $ip,
+            ]);
+        }
+
+        Response::ok([
+            'registered' => true,
+            'device_uuid' => $deviceUuid,
+            'has_fcm_token' => $fcmToken !== '',
+            'linked_user_id' => $user ? (int)$user['id'] : null,
+        ], 'ID Perangkat & Token FCM berhasil tersimpan');
     }
 
     public static function formatUserSummary(array $user): array

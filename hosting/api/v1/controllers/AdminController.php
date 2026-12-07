@@ -77,19 +77,41 @@ class AdminController
         $admin = AuthMiddleware::requireAdmin($pdo);
         $app = AuthMiddleware::getAppConfig($pdo);
 
+        $safeAll = static function (PDO $db, string $sql): array {
+            try {
+                return $db->query($sql)->fetchAll();
+            } catch (Throwable) {
+                return [];
+            }
+        };
+        $safeScalar = static function (PDO $db, string $sql): int {
+            try {
+                return (int)$db->query($sql)->fetchColumn();
+            } catch (Throwable) {
+                return 0;
+            }
+        };
+
         $stats = $pdo->query(
             'SELECT
                 (SELECT COUNT(*) FROM users WHERE status = "active") AS active_users,
+                (SELECT COUNT(*) FROM users WHERE status = "suspended") AS suspended_users,
+                (SELECT COUNT(*) FROM users WHERE status = "pending_moderation") AS pending_users,
                 (SELECT COUNT(*) FROM transactions) AS total_transactions,
                 (SELECT COUNT(*) FROM transactions WHERE status = "success") AS success_transactions,
-                (SELECT COUNT(*) FROM transactions WHERE status IN ("pending","processing","pending_review","waiting_confirmation")) AS pending_transactions,
+                (SELECT COUNT(*) FROM transactions WHERE status IN ("pending","processing","pending_review","waiting_confirmation","waiting_payment")) AS pending_transactions,
                 (SELECT COALESCE(SUM(total_amount),0) FROM transactions WHERE status = "success") AS total_revenue,
                 (SELECT COALESCE(SUM(selling_price - capital_price - discount_amount),0) FROM transactions WHERE status = "success") AS total_profit,
                 (SELECT COALESCE(SUM(balance),0) FROM wallets) AS total_member_balance,
-                (SELECT COUNT(*) FROM topups WHERE status IN ("pending","waiting_confirmation")) AS pending_topups,
+                (SELECT COUNT(*) FROM topups WHERE status IN ("pending","waiting_confirmation","processing")) AS pending_topups,
                 (SELECT COUNT(*) FROM products WHERE status = "active") AS active_products,
                 (SELECT COUNT(*) FROM account_deletion_requests WHERE status = "pending") AS pending_deletions'
         )->fetch();
+        $stats['pending_appeals'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM account_appeals WHERE status = "pending"');
+        $stats['active_dagets'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM dagets WHERE status = "active"');
+        $stats['active_deeplinks'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM deeplinks WHERE is_active = 1');
+        $stats['registered_devices'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM firebase_devices');
+        $stats['fcm_ready_devices'] = $safeScalar($pdo, 'SELECT COUNT(*) FROM firebase_devices WHERE fcm_token <> "" AND is_active = 1');
 
         $dailyChart = $pdo->query(
             'SELECT DATE(created_at) AS day, COUNT(*) AS trx_count,
@@ -99,14 +121,15 @@ class AdminController
              GROUP BY DATE(created_at) ORDER BY day ASC'
         )->fetchAll();
 
-        $users = $pdo->query(
-            'SELECT u.id, u.full_name, u.email, u.phone, u.photo_url, u.referral_code, u.membership_id, u.status, u.created_at,
+        $users = $safeAll($pdo,
+            'SELECT u.id, u.full_name, u.email, u.phone, u.photo_url, u.referral_code, u.membership_id, u.status,
+                    u.suspension_reason, u.suspension_type, u.suspended_at, u.created_at,
                     m.name AS membership_name, COALESCE(w.balance,0) AS balance, COALESCE(w.points,0) AS points
              FROM users u
              INNER JOIN memberships m ON m.id = u.membership_id
              LEFT JOIN wallets w ON w.user_id = u.id
-             ORDER BY u.id DESC LIMIT 150'
-        )->fetchAll();
+             ORDER BY u.id DESC LIMIT 200'
+        );
 
         $products = $pdo->query(
             'SELECT p.*, c.name AS category_name FROM products p INNER JOIN categories c ON c.id = p.category_id ORDER BY p.id DESC LIMIT 300'
@@ -152,6 +175,49 @@ class AdminController
              FROM admins a INNER JOIN admin_roles r ON r.id = a.role_id ORDER BY a.id ASC'
         )->fetchAll();
 
+        $providers = $safeAll($pdo,
+            'SELECT id, provider_code, display_name, base_url, auth_mode, member_id, username, sandbox_mode,
+                    processing_mode, maintenance_mode, last_balance, connection_status, last_checked_at, enabled
+             FROM providers ORDER BY id ASC'
+        );
+        if (empty($providers)) {
+            $providers = $pdo->query(
+                'SELECT id, provider_code, display_name, base_url, auth_mode, member_id, username, sandbox_mode, last_balance, connection_status, last_checked_at, enabled FROM providers ORDER BY id ASC'
+            )->fetchAll();
+        }
+
+        $dagets = $safeAll($pdo,
+            'SELECT dg.*, u.full_name AS creator_name
+             FROM dagets dg LEFT JOIN users u ON u.id = dg.creator_user_id
+             ORDER BY dg.id DESC LIMIT 120'
+        );
+        $dagetClaims = $safeAll($pdo,
+            'SELECT dc.*, dg.code AS daget_code, dg.title AS daget_title, u.full_name AS user_name
+             FROM daget_claims dc
+             INNER JOIN dagets dg ON dg.id = dc.daget_id
+             INNER JOIN users u ON u.id = dc.user_id
+             ORDER BY dc.id DESC LIMIT 120'
+        );
+        $deeplinks = $safeAll($pdo, 'SELECT * FROM deeplinks ORDER BY id DESC LIMIT 120');
+        $appeals = $safeAll($pdo,
+            'SELECT ap.*, u.full_name AS user_name, u.status AS user_status, u.suspension_reason
+             FROM account_appeals ap LEFT JOIN users u ON u.id = ap.user_id
+             ORDER BY ap.id DESC LIMIT 100'
+        );
+        $userDevices = $safeAll($pdo,
+            'SELECT d.*, u.full_name AS user_name, u.email AS user_email
+             FROM user_devices d LEFT JOIN users u ON u.id = d.user_id
+             ORDER BY d.last_seen_at DESC LIMIT 150'
+        );
+        $firebaseDevices = $safeAll($pdo,
+            'SELECT fd.*, u.full_name AS user_name, u.email AS user_email
+             FROM firebase_devices fd LEFT JOIN users u ON u.id = fd.user_id
+             ORDER BY fd.updated_at DESC LIMIT 150'
+        );
+        $securityEvents = $safeAll($pdo, 'SELECT * FROM security_events ORDER BY id DESC LIMIT 120');
+        $deletionLogs = $safeAll($pdo, 'SELECT * FROM account_deletion_logs ORDER BY id DESC LIMIT 100');
+        $dbTables = $safeAll($pdo, 'SHOW TABLE STATUS');
+
         Response::ok([
             'admin' => $admin,
             'csrf_token' => $admin['csrf_token'],
@@ -164,13 +230,22 @@ class AdminController
             'categories' => $pdo->query('SELECT * FROM categories ORDER BY sort_order ASC, id ASC')->fetchAll(),
             'products' => $products,
             'provider_products' => $providerProducts,
-            'providers' => $pdo->query('SELECT id, provider_code, display_name, base_url, auth_mode, member_id, username, sandbox_mode, last_balance, connection_status, last_checked_at, enabled FROM providers ORDER BY id ASC')->fetchAll(),
+            'providers' => $providers,
             'transactions' => $transactions,
             'topups' => $topups,
             'wallet_ledgers' => $walletLedgers,
             'payment_methods' => $pdo->query('SELECT * FROM payment_methods ORDER BY sort_order ASC, id ASC')->fetchAll(),
             'points_logs' => $pointsRows,
             'referrals' => $referrals,
+            'dagets' => $dagets,
+            'daget_claims' => $dagetClaims,
+            'deeplinks' => $deeplinks,
+            'appeals' => $appeals,
+            'user_devices' => $userDevices,
+            'firebase_devices' => $firebaseDevices,
+            'security_events' => $securityEvents,
+            'deletion_logs' => $deletionLogs,
+            'database_tables' => $dbTables,
             'custom_pages' => $pdo->query('SELECT * FROM custom_pages ORDER BY id ASC')->fetchAll(),
             'custom_navigation' => $pdo->query('SELECT * FROM custom_navigation ORDER BY sort_order ASC, id ASC')->fetchAll(),
             'announcements' => $pdo->query('SELECT * FROM announcements ORDER BY id DESC LIMIT 50')->fetchAll(),
@@ -208,10 +283,27 @@ class AdminController
         $phone = preg_replace('/[^0-9]/', '', (string)($b['phone'] ?? ''));
         $membershipId = max(1, (int)($b['membership_id'] ?? 1));
         $status = in_array($b['status'] ?? 'active', ['active', 'pending_moderation', 'suspended', 'deleted'], true) ? $b['status'] : 'active';
+        $suspReason = trim((string)($b['suspension_reason'] ?? ''));
+        $suspType = in_array($b['suspension_type'] ?? 'temporary', ['temporary', 'permanent'], true) ? $b['suspension_type'] : 'temporary';
 
         if ($id > 0) {
-            $pdo->prepare('UPDATE users SET full_name = :n, phone = :p, membership_id = :mid, status = :st WHERE id = :id')
-                ->execute([':n' => $fullName, ':p' => $phone ?: null, ':mid' => $membershipId, ':st' => $status, ':id' => $id]);
+            if ($status === 'suspended') {
+                $pdo->prepare(
+                    'UPDATE users SET full_name = :n, phone = :p, membership_id = :mid, status = :st,
+                     suspension_reason = :sr, suspension_type = :stype, suspended_at = COALESCE(suspended_at, NOW())
+                     WHERE id = :id'
+                )->execute([
+                    ':n' => $fullName, ':p' => $phone ?: null, ':mid' => $membershipId, ':st' => $status,
+                    ':sr' => $suspReason ?: 'Akun dinonaktifkan oleh administrator.', ':stype' => $suspType, ':id' => $id,
+                ]);
+                $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :id')->execute([':id' => $id]);
+            } else {
+                $pdo->prepare(
+                    'UPDATE users SET full_name = :n, phone = :p, membership_id = :mid, status = :st,
+                     suspension_reason = NULL, suspension_type = NULL, suspended_at = NULL
+                     WHERE id = :id'
+                )->execute([':n' => $fullName, ':p' => $phone ?: null, ':mid' => $membershipId, ':st' => $status, ':id' => $id]);
+            }
             if (!empty($b['password'])) {
                 $pdo->prepare('UPDATE users SET password_hash = :pw WHERE id = :id')
                     ->execute([':pw' => Security::hashPassword((string)$b['password']), ':id' => $id]);
@@ -335,20 +427,22 @@ class AdminController
         if ($name === '' || $slug === '') {
             Response::error('Nama & slug kategori wajib diisi', 'INVALID_CATEGORY', 422);
         }
+        $procMode = in_array($b['processing_mode'] ?? 'inherit', ['inherit', 'manual', 'auto'], true) ? $b['processing_mode'] : 'inherit';
         $params = [
             ':n' => $name, ':s' => $slug,
             ':in' => trim((string)($b['icon_name'] ?? 'fa-mobile-screen')),
             ':iu' => trim((string)($b['icon_url'] ?? '')) ?: null,
             ':it' => trim((string)($b['input_type'] ?? 'phone')),
             ':il' => trim((string)($b['input_label'] ?? 'Nomor Tujuan')),
+            ':pm' => $procMode,
             ':so' => (int)($b['sort_order'] ?? 0),
             ':en' => isset($b['enabled']) ? (int)(bool)$b['enabled'] : 1,
         ];
         if ($id > 0) {
             $params[':id'] = $id;
-            $pdo->prepare('UPDATE categories SET name=:n, slug=:s, icon_name=:in, icon_url=:iu, input_type=:it, input_label=:il, sort_order=:so, enabled=:en WHERE id=:id')->execute($params);
+            $pdo->prepare('UPDATE categories SET name=:n, slug=:s, icon_name=:in, icon_url=:iu, input_type=:it, input_label=:il, processing_mode=:pm, sort_order=:so, enabled=:en WHERE id=:id')->execute($params);
         } else {
-            $pdo->prepare('INSERT INTO categories (name,slug,icon_name,icon_url,input_type,input_label,sort_order,enabled) VALUES (:n,:s,:in,:iu,:it,:il,:so,:en)')->execute($params);
+            $pdo->prepare('INSERT INTO categories (name,slug,icon_name,icon_url,input_type,input_label,processing_mode,sort_order,enabled) VALUES (:n,:s,:in,:iu,:it,:il,:pm,:so,:en)')->execute($params);
             $id = (int)$pdo->lastInsertId();
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'category_save', "Simpan kategori {$name}");
@@ -380,6 +474,7 @@ class AdminController
         $provIdStmt->execute([':pc' => $provCode]);
         $provId = $provIdStmt->fetchColumn() ?: null;
 
+        $procMode = in_array($b['processing_mode'] ?? 'inherit', ['inherit', 'manual', 'auto'], true) ? $b['processing_mode'] : 'inherit';
         $params = [
             ':cid' => max(1, (int)($b['category_id'] ?? 1)),
             ':pid' => $provId,
@@ -389,6 +484,7 @@ class AdminController
             ':img' => trim((string)($b['image_url'] ?? '')) ?: null,
             ':pc' => $provCode,
             ':sku' => trim((string)($b['provider_sku'] ?? $code)),
+            ':pm' => $procMode,
             ':cap' => max(0, (int)($b['capital_price'] ?? 0)),
             ':sell' => max(1, (int)($b['selling_price'] ?? 0)),
             ':com' => max(0, (int)($b['commission'] ?? 0)),
@@ -398,9 +494,9 @@ class AdminController
         ];
         if ($id > 0) {
             $params[':id'] = $id;
-            $pdo->prepare('UPDATE products SET category_id=:cid, provider_id=:pid, code=:c, name=:n, description=:d, image_url=:img, provider_code=:pc, provider_sku=:sku, capital_price=:cap, selling_price=:sell, commission=:com, stock=:stk, is_popular=:pop, status=:st WHERE id=:id')->execute($params);
+            $pdo->prepare('UPDATE products SET category_id=:cid, provider_id=:pid, code=:c, name=:n, description=:d, image_url=:img, provider_code=:pc, provider_sku=:sku, processing_mode=:pm, capital_price=:cap, selling_price=:sell, commission=:com, stock=:stk, is_popular=:pop, status=:st WHERE id=:id')->execute($params);
         } else {
-            $pdo->prepare('INSERT INTO products (category_id,provider_id,code,name,description,image_url,provider_code,provider_sku,capital_price,selling_price,commission,stock,is_popular,status) VALUES (:cid,:pid,:c,:n,:d,:img,:pc,:sku,:cap,:sell,:com,:stk,:pop,:st)')->execute($params);
+            $pdo->prepare('INSERT INTO products (category_id,provider_id,code,name,description,image_url,provider_code,provider_sku,processing_mode,capital_price,selling_price,commission,stock,is_popular,status) VALUES (:cid,:pid,:c,:n,:d,:img,:pc,:sku,:pm,:cap,:sell,:com,:stk,:pop,:st)')->execute($params);
             $id = (int)$pdo->lastInsertId();
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'product_save', "Simpan produk {$code}");
@@ -479,9 +575,11 @@ class AdminController
             Response::error('Provider tidak didukung', 'INVALID_PROVIDER', 422);
         }
 
+        $procMode = in_array($b['processing_mode'] ?? 'inherit', ['inherit', 'manual', 'auto'], true) ? $b['processing_mode'] : 'inherit';
         $sets = [
             'display_name = :dn', 'base_url = :bu', 'auth_mode = :am',
-            'member_id = :mid', 'username = :un', 'sandbox_mode = :sb', 'enabled = :en',
+            'member_id = :mid', 'username = :un', 'sandbox_mode = :sb',
+            'processing_mode = :pm', 'maintenance_mode = :mm', 'enabled = :en',
         ];
         $params = [
             ':dn' => trim((string)($b['display_name'] ?? ucfirst($code))),
@@ -490,6 +588,8 @@ class AdminController
             ':mid' => trim((string)($b['member_id'] ?? '')),
             ':un' => trim((string)($b['username'] ?? '')),
             ':sb' => !empty($b['sandbox_mode']) ? 1 : 0,
+            ':pm' => $procMode,
+            ':mm' => !empty($b['maintenance_mode']) ? 1 : 0,
             ':en' => !empty($b['enabled']) ? 1 : 0,
             ':pc' => $code,
         ];
@@ -537,7 +637,7 @@ class AdminController
         $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'operator', 'admin'], true);
         $b = Response::jsonBody();
         $newStatus = trim((string)($b['status'] ?? ''));
-        $allowed = ['waiting_payment', 'waiting_confirmation', 'processing', 'pending', 'pending_review', 'success', 'failed', 'cancelled', 'refunded'];
+        $allowed = ['waiting_payment', 'waiting_confirmation', 'processing', 'pending', 'pending_review', 'success', 'failed', 'cancelled', 'expired', 'refunded'];
         if (!in_array($newStatus, $allowed, true)) {
             Response::error('Status transaksi tidak valid', 'INVALID_STATUS', 422);
         }
@@ -557,8 +657,14 @@ class AdminController
         }
 
         $payStatus = $newStatus === 'refunded' ? 'refunded' : ($newStatus === 'success' || $newStatus === 'processing' ? 'paid' : $trx['payment_status']);
-        $pdo->prepare('UPDATE transactions SET status = :st, payment_status = :ps, serial_number = :sn, customer_message = :msg WHERE id = :id')
-            ->execute([':st' => $newStatus, ':ps' => $payStatus, ':sn' => $sn ?: null, ':msg' => $note, ':id' => $id]);
+        $pdo->prepare(
+            'UPDATE transactions SET status = :st, payment_status = :ps, serial_number = :sn, customer_message = :msg,
+             admin_note = :an, refunded_at = CASE WHEN :st2 = "refunded" THEN NOW() ELSE refunded_at END
+             WHERE id = :id'
+        )->execute([
+            ':st' => $newStatus, ':st2' => $newStatus, ':ps' => $payStatus,
+            ':sn' => $sn ?: null, ':msg' => $note, ':an' => $note, ':id' => $id,
+        ]);
         $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, :a)')
             ->execute([':tid' => $id, ':sf' => $trx['status'], ':st' => $newStatus, ':n' => $note, ':a' => 'admin:' . $admin['username']]);
 
@@ -631,6 +737,11 @@ class AdminController
         try {
             $pdo->prepare('UPDATE topups SET status = :st, admin_note = :n, approved_by = :aid, approved_at = NOW() WHERE id = :id')
                 ->execute([':st' => $action, ':n' => $note, ':aid' => $admin['id'], ':id' => $id]);
+            try {
+                $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, :a)')
+                    ->execute([':tid' => $id, ':sf' => $topup['status'], ':st' => $action, ':n' => $note ?: ('Diproses admin: ' . $action), ':a' => 'admin:' . $admin['username']]);
+            } catch (Throwable) {
+            }
 
             if ($action === 'approved') {
                 WalletService::mutate(
@@ -671,9 +782,11 @@ class AdminController
         if ($code === '' || $name === '') {
             Response::error('Kode dan nama metode pembayaran wajib diisi', 'INVALID_PM', 422);
         }
+        $topupMode = in_array($b['topup_mode'] ?? 'inherit', ['inherit', 'manual', 'auto'], true) ? $b['topup_mode'] : 'inherit';
         $params = [
             ':c' => $code, ':n' => $name,
             ':mt' => trim((string)($b['method_type'] ?? 'qris_static')),
+            ':tm' => $topupMode,
             ':an' => trim((string)($b['account_number'] ?? '')) ?: null,
             ':nm' => trim((string)($b['account_name'] ?? '')) ?: null,
             ':qr' => trim((string)($b['qris_image_url'] ?? '')) ?: null,
@@ -691,9 +804,9 @@ class AdminController
         ];
         if ($id > 0) {
             $params[':id'] = $id;
-            $pdo->prepare('UPDATE payment_methods SET code=:c,name=:n,method_type=:mt,account_number=:an,account_name=:nm,qris_image_url=:qr,logo_url=:lg,admin_fee=:af,min_amount=:mn,max_amount=:mx,requires_login=:rl,requires_proof=:rp,allow_topup=:at,allow_checkout=:ac,instructions=:ins,sort_order=:so,enabled=:en WHERE id=:id')->execute($params);
+            $pdo->prepare('UPDATE payment_methods SET code=:c,name=:n,method_type=:mt,topup_mode=:tm,account_number=:an,account_name=:nm,qris_image_url=:qr,logo_url=:lg,admin_fee=:af,min_amount=:mn,max_amount=:mx,requires_login=:rl,requires_proof=:rp,allow_topup=:at,allow_checkout=:ac,instructions=:ins,sort_order=:so,enabled=:en WHERE id=:id')->execute($params);
         } else {
-            $pdo->prepare('INSERT INTO payment_methods (code,name,method_type,account_number,account_name,qris_image_url,logo_url,admin_fee,min_amount,max_amount,requires_login,requires_proof,allow_topup,allow_checkout,instructions,sort_order,enabled) VALUES (:c,:n,:mt,:an,:nm,:qr,:lg,:af,:mn,:mx,:rl,:rp,:at,:ac,:ins,:so,:en)')->execute($params);
+            $pdo->prepare('INSERT INTO payment_methods (code,name,method_type,topup_mode,account_number,account_name,qris_image_url,logo_url,admin_fee,min_amount,max_amount,requires_login,requires_proof,allow_topup,allow_checkout,instructions,sort_order,enabled) VALUES (:c,:n,:mt,:tm,:an,:nm,:qr,:lg,:af,:mn,:mx,:rl,:rp,:at,:ac,:ins,:so,:en)')->execute($params);
             $id = (int)$pdo->lastInsertId();
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'payment_method_save', "Simpan metode {$code}");

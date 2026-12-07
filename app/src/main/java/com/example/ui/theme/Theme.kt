@@ -17,9 +17,9 @@ fun SkyzzPediaTheme(
     content: @Composable () -> Unit
 ) {
     val primary = parseHexColor(primaryHex, SkyzzBlue)
-    val secondary = parseHexColor(accentHex, SkyzzOrange)
+    val secondary = parseHexColor(accentHex, SkyzzSky)
     val primaryContainer = parseHexColor(lightHex, SkyzzIce)
-    val darkPrimary = parseHexColor(darkHex, SkyzzCobalt)
+    val darkPrimary = parseHexColor(darkHex, SkyzzNavy)
 
     val colorScheme = if (darkTheme) {
         darkColorScheme(
@@ -29,15 +29,16 @@ fun SkyzzPediaTheme(
             onPrimaryContainer = Color.White,
             secondary = secondary,
             onSecondary = Color.White,
-            secondaryContainer = Color(0xFF3E220D),
-            onSecondaryContainer = SkyzzOrangeSoft,
+            secondaryContainer = Color(0xFF132D46),
+            onSecondaryContainer = SkyzzIce,
+            tertiary = SkyzzOrange,
             background = SurfaceDark,
             onBackground = InkLight,
             surface = CardDark,
             onSurface = InkLight,
-            surfaceVariant = Color(0xFF172D46),
+            surfaceVariant = Color(0xFF142A44),
             onSurfaceVariant = Color(0xFFA7BBD0),
-            outline = Color(0xFF28425E)
+            outline = Color(0xFF243F5C)
         )
     } else {
         lightColorScheme(
@@ -47,13 +48,14 @@ fun SkyzzPediaTheme(
             onPrimaryContainer = darkPrimary,
             secondary = secondary,
             onSecondary = Color.White,
-            secondaryContainer = SkyzzOrangeSoft,
-            onSecondaryContainer = Color(0xFF9A3E00),
+            secondaryContainer = Color(0xFFE0F2FE),
+            onSecondaryContainer = SkyzzNavy,
+            tertiary = SkyzzOrange,
             background = SurfaceLight,
             onBackground = InkDark,
             surface = CardWhite,
             onSurface = InkDark,
-            surfaceVariant = Color(0xFFEAF1F8),
+            surfaceVariant = Color(0xFFE9F0F8),
             onSurfaceVariant = InkMuted,
             outline = BorderSoft
         )

@@ -168,6 +168,9 @@ CREATE TABLE IF NOT EXISTS users (
     google_sub VARCHAR(128) DEFAULT NULL UNIQUE,
     biometric_enabled TINYINT(1) NOT NULL DEFAULT 0,
     status ENUM('active','pending_moderation','suspended','deleted') NOT NULL DEFAULT 'active',
+    suspension_reason VARCHAR(500) DEFAULT NULL,
+    suspension_type ENUM('temporary','permanent') DEFAULT 'temporary',
+    suspended_at DATETIME DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_users_status (status),
@@ -189,7 +192,7 @@ CREATE TABLE IF NOT EXISTS wallet_ledgers (
     wallet_id BIGINT UNSIGNED NOT NULL,
     user_id BIGINT UNSIGNED NOT NULL,
     idempotency_key VARCHAR(120) NOT NULL UNIQUE,
-    type ENUM('topup','debit_trx','refund','transfer_in','transfer_out','point_convert','referral_bonus','admin_credit','admin_debit') NOT NULL,
+    type ENUM('topup','debit_trx','refund','transfer_in','transfer_out','point_convert','referral_bonus','admin_credit','admin_debit','daget_create','daget_claim') NOT NULL,
     amount BIGINT NOT NULL,
     balance_before BIGINT NOT NULL,
     balance_after BIGINT NOT NULL,
@@ -246,8 +249,10 @@ CREATE TABLE IF NOT EXISTS user_devices (
     user_id BIGINT UNSIGNED NOT NULL,
     device_uuid VARCHAR(100) NOT NULL,
     device_name VARCHAR(120) DEFAULT 'Android',
+    os_version VARCHAR(40) DEFAULT NULL,
     app_version VARCHAR(32) DEFAULT 'v1.0.0.0',
     last_ip VARCHAR(45) DEFAULT NULL,
+    is_blocked TINYINT(1) NOT NULL DEFAULT 0,
     last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uniq_user_dev (user_id, device_uuid),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -257,10 +262,15 @@ CREATE TABLE IF NOT EXISTS firebase_devices (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     user_id BIGINT UNSIGNED DEFAULT NULL,
     device_uuid VARCHAR(100) NOT NULL UNIQUE,
-    fcm_token VARCHAR(255) NOT NULL,
+    device_name VARCHAR(120) DEFAULT 'Android Device',
+    os_version VARCHAR(40) DEFAULT NULL,
+    app_version VARCHAR(32) DEFAULT 'v1.0.0.0',
+    fcm_token VARCHAR(255) NOT NULL DEFAULT '',
+    last_ip VARCHAR(45) DEFAULT NULL,
     notif_trx_enabled TINYINT(1) NOT NULL DEFAULT 1,
     notif_promo_enabled TINYINT(1) NOT NULL DEFAULT 1,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_fcm_user (user_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -273,6 +283,7 @@ CREATE TABLE IF NOT EXISTS categories (
     icon_url VARCHAR(255) DEFAULT NULL,
     input_type VARCHAR(40) NOT NULL DEFAULT 'phone',
     input_label VARCHAR(80) NOT NULL DEFAULT 'Nomor Tujuan',
+    processing_mode ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit',
     sort_order INT NOT NULL DEFAULT 0,
     enabled TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -290,6 +301,8 @@ CREATE TABLE IF NOT EXISTS providers (
     password_val VARCHAR(255) DEFAULT '',
     webhook_secret VARCHAR(255) DEFAULT '',
     sandbox_mode TINYINT(1) NOT NULL DEFAULT 1,
+    processing_mode ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit',
+    maintenance_mode TINYINT(1) NOT NULL DEFAULT 0,
     last_balance BIGINT DEFAULT NULL,
     connection_status VARCHAR(32) DEFAULT 'untested',
     last_checked_at DATETIME DEFAULT NULL,
@@ -311,6 +324,7 @@ CREATE TABLE IF NOT EXISTS products (
     selling_price BIGINT UNSIGNED NOT NULL DEFAULT 0,
     commission BIGINT UNSIGNED NOT NULL DEFAULT 0,
     stock INT NOT NULL DEFAULT 9999,
+    processing_mode ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit',
     is_popular TINYINT(1) NOT NULL DEFAULT 0,
     status ENUM('active','inactive','empty') NOT NULL DEFAULT 'active',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -341,6 +355,7 @@ CREATE TABLE IF NOT EXISTS payment_methods (
     code VARCHAR(40) NOT NULL UNIQUE,
     name VARCHAR(100) NOT NULL,
     method_type ENUM('wallet','qris_static','qris_dynamic','bank_transfer','ewallet','virtual_account','gateway') NOT NULL,
+    topup_mode ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit',
     account_number VARCHAR(100) DEFAULT NULL,
     account_name VARCHAR(120) DEFAULT NULL,
     qris_image_url VARCHAR(255) DEFAULT NULL,
@@ -348,7 +363,7 @@ CREATE TABLE IF NOT EXISTS payment_methods (
     admin_fee BIGINT UNSIGNED NOT NULL DEFAULT 0,
     min_amount BIGINT UNSIGNED NOT NULL DEFAULT 10000,
     max_amount BIGINT UNSIGNED NOT NULL DEFAULT 10000000,
-    requires_login TINYINT(1) NOT NULL DEFAULT 0,
+    requires_login TINYINT(1) NOT NULL DEFAULT 1,
     requires_proof TINYINT(1) NOT NULL DEFAULT 1,
     allow_topup TINYINT(1) NOT NULL DEFAULT 1,
     allow_checkout TINYINT(1) NOT NULL DEFAULT 1,
@@ -377,19 +392,22 @@ CREATE TABLE IF NOT EXISTS transactions (
     total_amount BIGINT UNSIGNED NOT NULL,
     payment_method_code VARCHAR(40) NOT NULL,
     payment_status ENUM('unpaid','waiting_confirmation','paid','refunded','expired') NOT NULL DEFAULT 'unpaid',
+    processing_mode ENUM('manual','auto') NOT NULL DEFAULT 'manual',
     provider_code VARCHAR(40) NOT NULL DEFAULT 'okeconnect',
     provider_trx_id VARCHAR(100) DEFAULT NULL,
     provider_status VARCHAR(40) DEFAULT NULL,
-    status ENUM('waiting_payment','waiting_confirmation','processing','pending','pending_review','success','failed','cancelled','refunded') NOT NULL DEFAULT 'waiting_payment',
+    status ENUM('waiting_payment','waiting_confirmation','processing','pending','pending_review','success','failed','cancelled','refunded','expired') NOT NULL DEFAULT 'waiting_payment',
     serial_number VARCHAR(255) DEFAULT NULL,
     customer_message VARCHAR(255) DEFAULT NULL,
+    admin_note VARCHAR(255) DEFAULT NULL,
     provider_raw_response TEXT,
     proof_image_url VARCHAR(255) DEFAULT NULL,
+    refunded_at DATETIME DEFAULT NULL,
     expires_at DATETIME DEFAULT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_trx_user (user_id, created_at),
-    INDEX idx_trx_guest (guest_token),
+    INDEX idx_trx_mode_status (processing_mode, status),
     INDEX idx_trx_cat_status (category_id, status),
     FOREIGN KEY (product_id) REFERENCES products(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -410,12 +428,14 @@ CREATE TABLE IF NOT EXISTS topups (
     topup_code VARCHAR(64) NOT NULL UNIQUE,
     user_id BIGINT UNSIGNED NOT NULL,
     payment_method_code VARCHAR(40) NOT NULL,
+    processing_mode ENUM('manual','auto') NOT NULL DEFAULT 'manual',
     amount BIGINT UNSIGNED NOT NULL,
     admin_fee BIGINT UNSIGNED NOT NULL DEFAULT 0,
     unique_code INT UNSIGNED NOT NULL DEFAULT 0,
     total_pay BIGINT UNSIGNED NOT NULL,
-    status ENUM('pending','waiting_confirmation','approved','rejected','expired') NOT NULL DEFAULT 'pending',
+    status ENUM('pending','waiting_confirmation','processing','approved','rejected','expired') NOT NULL DEFAULT 'pending',
     proof_image_url VARCHAR(255) DEFAULT NULL,
+    payment_reference VARCHAR(120) DEFAULT NULL,
     linked_transaction_ref VARCHAR(64) DEFAULT NULL,
     admin_note VARCHAR(255) DEFAULT NULL,
     approved_by INT UNSIGNED DEFAULT NULL,
@@ -424,6 +444,17 @@ CREATE TABLE IF NOT EXISTS topups (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_topup_user (user_id, status),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS topup_logs (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    topup_id BIGINT UNSIGNED NOT NULL,
+    status_from VARCHAR(40) DEFAULT NULL,
+    status_to VARCHAR(40) NOT NULL,
+    note TEXT,
+    actor VARCHAR(64) DEFAULT 'system',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (topup_id) REFERENCES topups(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 7. Notifications, Notification Logs, Announcements, API Logs, Error Logs, Rate Limits, Account Deletion
@@ -504,6 +535,109 @@ CREATE TABLE IF NOT EXISTS account_deletion_requests (
     processed_at DATETIME DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS account_deletion_logs (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    original_user_id BIGINT UNSIGNED NOT NULL,
+    email_hash CHAR(64) NOT NULL,
+    reason TEXT,
+    source ENUM('app_auto','web_auto','admin') NOT NULL DEFAULT 'app_auto',
+    ip_address VARCHAR(45) DEFAULT NULL,
+    deleted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS account_appeals (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    email VARCHAR(160) NOT NULL,
+    message TEXT NOT NULL,
+    status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+    admin_note VARCHAR(500) DEFAULT NULL,
+    reviewed_by INT UNSIGNED DEFAULT NULL,
+    reviewed_at DATETIME DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_appeals_status (status),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 8. Deep Links & Android App Links Builder + Analytics
+CREATE TABLE IF NOT EXISTS deeplinks (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    alias_code VARCHAR(64) NOT NULL UNIQUE,
+    title VARCHAR(140) NOT NULL,
+    link_type ENUM('static','dynamic','temporary','one_time','expiring','campaign','referral','claim','custom_page') NOT NULL DEFAULT 'dynamic',
+    target_type ENUM('home','product','category','transaction','profile','custom_page','topup','daget') NOT NULL DEFAULT 'home',
+    target_value VARCHAR(160) NOT NULL DEFAULT '',
+    params_json TEXT,
+    max_uses INT UNSIGNED DEFAULT NULL,
+    use_count INT UNSIGNED NOT NULL DEFAULT 0,
+    claim_count INT UNSIGNED NOT NULL DEFAULT 0,
+    expires_at DATETIME DEFAULT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_by INT UNSIGNED DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_dl_active (is_active, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS deeplink_clicks (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    deeplink_id BIGINT UNSIGNED NOT NULL,
+    ip_address VARCHAR(45) DEFAULT NULL,
+    user_agent VARCHAR(255) DEFAULT NULL,
+    opened_in_app TINYINT(1) NOT NULL DEFAULT 0,
+    clicked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_dlc_link (deeplink_id, clicked_at),
+    FOREIGN KEY (deeplink_id) REFERENCES deeplinks(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 9. SKYZZ DAGET (Atomic Claimable Balance Links)
+CREATE TABLE IF NOT EXISTS dagets (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(32) NOT NULL UNIQUE,
+    creator_type ENUM('admin','user') NOT NULL DEFAULT 'admin',
+    creator_user_id BIGINT UNSIGNED DEFAULT NULL,
+    creator_admin_id INT UNSIGNED DEFAULT NULL,
+    title VARCHAR(140) NOT NULL,
+    description VARCHAR(500) DEFAULT '',
+    total_amount BIGINT UNSIGNED NOT NULL,
+    remaining_amount BIGINT UNSIGNED NOT NULL,
+    max_recipients INT UNSIGNED NOT NULL,
+    claimed_count INT UNSIGNED NOT NULL DEFAULT 0,
+    split_mode ENUM('equal','random') NOT NULL DEFAULT 'random',
+    pin_hash VARCHAR(255) DEFAULT NULL,
+    min_membership_id INT UNSIGNED DEFAULT NULL,
+    expires_at DATETIME DEFAULT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_daget_active (is_active, expires_at),
+    FOREIGN KEY (creator_user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS daget_claims (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    daget_id BIGINT UNSIGNED NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    idempotency_key VARCHAR(120) NOT NULL UNIQUE,
+    amount BIGINT UNSIGNED NOT NULL,
+    ip_address VARCHAR(45) DEFAULT NULL,
+    claimed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uniq_daget_user (daget_id, user_id),
+    FOREIGN KEY (daget_id) REFERENCES dagets(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 10. Multi-Layer Security Events Audit Table
+CREATE TABLE IF NOT EXISTS security_events (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED DEFAULT NULL,
+    device_uuid VARCHAR(100) DEFAULT NULL,
+    event_type VARCHAR(80) NOT NULL,
+    action_taken VARCHAR(40) NOT NULL DEFAULT 'warn',
+    ip_address VARCHAR(45) DEFAULT NULL,
+    meta_json TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_sec_time (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS cron_job_logs (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     job_name VARCHAR(80) NOT NULL,
@@ -514,15 +648,15 @@ CREATE TABLE IF NOT EXISTS cron_job_logs (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================================
--- INITIAL SEEDER DATA (SKYZZ PEDIA PRODUCTION DEFAULTS)
+-- INITIAL SEEDER DATA (SKYZZ PEDIA PRODUCTION DEFAULTS — ZERO DUMMY USERS)
 -- ============================================================================
 
 INSERT IGNORE INTO admin_roles (id, role_key, display_name, permissions_json) VALUES
 (1, 'super_admin', 'Super Administrator', '["*"]'),
-(2, 'admin',       'Administrator',       '["dashboard","products","transactions","topups","users","pages","navigation","notifications"]'),
-(3, 'finance',     'Finance & Verifikasi','["dashboard","topups","transactions","wallets","payment_methods"]'),
+(2, 'admin',       'Administrator',       '["dashboard","products","transactions","topups","users","pages","navigation","notifications","daget","deeplinks"]'),
+(3, 'finance',     'Finance & Verifikasi','["dashboard","topups","transactions","wallets","payment_methods","daget"]'),
 (4, 'operator',    'Operator Produk H2H', '["dashboard","products","categories","providers","transactions"]'),
-(5, 'cs',          'Customer Service',    '["dashboard","users","transactions","notifications","account_deletions"]');
+(5, 'cs',          'Customer Service',    '["dashboard","users","appeals","transactions","notifications","account_deletions"]');
 
 -- Default Super Admin (Username: admin | Password: SkyzzAdmin2026! — segera ganti setelah login)
 INSERT IGNORE INTO admins (id, role_id, username, email, full_name, password_hash, is_active) VALUES
@@ -535,8 +669,8 @@ INSERT IGNORE INTO app_configs (
     admin_whatsapp, admin_email, maintenance_mode, maintenance_message
 ) VALUES (
     'APP-SKYZZ-001', 'Skyzz Pedia', 'Skyzz Pedia', 'com.skyzzpediapay.app.id',
-    'v1.0.0.0', 1, 'skyzzpedia-v1',
-    '#1B8EF2', '#0B4D8C', '#E8F4FE', '#FF6B00',
+    'v1.0.0.0', 1, 'skyzzpedia-v2',
+    '#1B8EF2', '#0A2540', '#EAF4FF', '#0EA5E9',
     '/assets/img/logo.png', '/assets/img/logo.png',
     'https://app.septianfr.web.id',
     'https://app.septianfr.web.id/privacy-policy',
@@ -546,14 +680,25 @@ INSERT IGNORE INTO app_configs (
 );
 
 INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALUES
-('guest_mode_enabled', '1', 'auth'),
-('guest_checkout_enabled', '1', 'auth'),
+('guest_mode_enabled', '0', 'auth'),
+('guest_checkout_enabled', '0', 'auth'),
+('registration_enabled', '1', 'auth'),
 ('google_login_enabled', '1', 'auth'),
 ('google_web_client_id', '', 'auth'),
 ('registration_moderation', '0', 'auth'),
+('max_devices_per_user', '5', 'auth'),
+('max_login_attempts', '10', 'auth'),
+('default_topup_mode', 'manual', 'payment'),
+('default_transaction_mode', 'manual', 'payment'),
 ('pin_app_enabled', '1', 'security'),
 ('pin_trx_enabled', '1', 'security'),
 ('biometric_enabled', '1', 'security'),
+('risk_policy_root', 'warn', 'security'),
+('risk_policy_debugger', 'limit_trx', 'security'),
+('risk_policy_tamper', 'block_login', 'security'),
+('risk_policy_integrity_fail', 'warn', 'security'),
+('apk_expected_sha256', '', 'security'),
+('assetlinks_sha256_fingerprints', '', 'deeplink'),
 ('cache_enabled', '1', 'api'),
 ('theme_mode', 'system', 'theme'),
 ('home_page_id', 'beranda', 'api'),
@@ -561,6 +706,11 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('point_to_idr_rate', '10', 'api'),
 ('referral_bonus_points', '25', 'api'),
 ('store_open_hours', '00:00 - 23:59 WIB', 'api'),
+('receipt_header', 'SKYZZ PEDIA — STRUK RESMI', 'receipt'),
+('receipt_footer', 'Terima kasih telah bertransaksi di Skyzz Pedia. Simpan struk ini sebagai bukti sah.', 'receipt'),
+('receipt_paper_size', '58mm', 'receipt'),
+('receipt_show_qr', '1', 'receipt'),
+('receipt_support_text', 'Bantuan CS: WhatsApp 6281234567890', 'receipt'),
 ('firebase_enabled', '0', 'firebase'),
 ('fcm_project_id', '', 'firebase'),
 ('fcm_service_account_json', '', 'firebase');

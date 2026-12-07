@@ -11,69 +11,77 @@ window.SkyzzAdmin = (() => {
     renderers: {},
   };
 
-  // All 33 requested admin menu modules grouped cleanly (ZERO deeplink menu)
+  // Full Control Admin Panel Modules (41 modules grouped cleanly)
   const MENU_GROUPS = [
     {
       title: 'Ringkasan',
       items: [
-        { key: 'dashboard', label: '1. Dashboard', sub: 'Ringkasan utama sistem & transaksi' },
+        { key: 'dashboard', label: '1. Dashboard', sub: 'Ringkasan utama sistem, transaksi & server' },
         { key: 'statistik', label: '2. Statistik', sub: 'Grafik harian, profit & performa produk' },
       ],
     },
     {
-      title: 'Pengguna & Loyalitas',
+      title: 'Pengguna, Akun & Loyalitas',
       items: [
         { key: 'pengguna', label: '3. Pengguna', sub: 'Kelola member, status & moderasi' },
-        { key: 'membership', label: '4. Membership', sub: 'Tier diskon, cashback & multiplier poin' },
-        { key: 'poin', label: '17. Poin', sub: 'Riwayat poin reward member' },
-        { key: 'referral', label: '18. Referral', sub: 'Jaringan undangan & bonus referral' },
+        { key: 'akun_suspend', label: '4. Akun Dinonaktifkan', sub: 'Daftar akun tersuspend & alasan penangguhan' },
+        { key: 'banding', label: '5. Permintaan Banding', sub: 'Tinjau & proses banding akun dinonaktifkan' },
+        { key: 'membership', label: '6. Membership', sub: 'Tier diskon, cashback & multiplier poin' },
+        { key: 'poin', label: '7. Poin', sub: 'Riwayat poin reward member' },
+        { key: 'referral', label: '8. Referral', sub: 'Jaringan undangan & bonus referral' },
       ],
     },
     {
       title: 'Katalog & Provider H2H',
       items: [
-        { key: 'produk', label: '5. Produk', sub: 'Daftar semua produk PPOB & digital' },
-        { key: 'kategori', label: '6. Kategori', sub: 'Kelola kategori & tipe input nomor' },
-        { key: 'tambah_produk', label: '7. Tambah Produk', sub: 'Tambah atau edit produk manual' },
-        { key: 'bulk_produk', label: '8. Bulk Add Produk API', sub: 'Impor massal produk dari OkeConnect & Digiflazz' },
-        { key: 'provider_h2h', label: '9. Provider H2H', sub: 'Kredensial, test koneksi & sinkronisasi H2H' },
+        { key: 'produk', label: '9. Produk', sub: 'Daftar semua produk PPOB & mode proses' },
+        { key: 'kategori', label: '10. Kategori', sub: 'Kelola kategori, tipe input & mode manual/auto' },
+        { key: 'tambah_produk', label: '11. Tambah Produk', sub: 'Tambah atau edit produk manual' },
+        { key: 'bulk_produk', label: '12. Bulk Add Produk API', sub: 'Impor massal produk dari OkeConnect & Digiflazz' },
+        { key: 'provider_h2h', label: '13. Provider H2H', sub: 'Kredensial, mode proses, test & sinkronisasi H2H' },
       ],
     },
     {
-      title: 'Transaksi & Keuangan',
+      title: 'Transaksi, Keuangan & Daget',
       items: [
-        { key: 'transaksi', label: '10. Transaksi', sub: 'Pantau, ubah status, SN & refund' },
-        { key: 'riwayat', label: '11. Riwayat', sub: 'Arsip riwayat transaksi & mutasi saldo' },
-        { key: 'saldo', label: '12. Saldo Pengguna', sub: 'Kredit / debit manual dompet member' },
-        { key: 'topup', label: '13. Top Up', sub: 'Setujui atau tolak permintaan top up' },
-        { key: 'verifikasi_bayar', label: '14. Verifikasi Pembayaran', sub: 'Verifikasi bukti bayar transfer & QRIS' },
-        { key: 'metode_bayar', label: '15. Metode Pembayaran', sub: 'Kelola metode pembayaran & biaya admin' },
-        { key: 'qris', label: '16. QRIS', sub: 'Upload & atur gambar QRIS resmi toko' },
+        { key: 'transaksi', label: '14. Transaksi', sub: 'Pantau, ubah status, SN, refund & cek H2H' },
+        { key: 'riwayat', label: '15. Riwayat Mutasi', sub: 'Arsip ledger double-entry saldo member' },
+        { key: 'saldo', label: '16. Saldo Pengguna', sub: 'Kredit / debit manual dompet member' },
+        { key: 'topup', label: '17. Top Up', sub: 'Setujui atau tolak permintaan top up saldo' },
+        { key: 'verifikasi_bayar', label: '18. Verifikasi Pembayaran', sub: 'Verifikasi bukti bayar transfer & QRIS' },
+        { key: 'metode_bayar', label: '19. Metode Pembayaran', sub: 'Kelola metode pembayaran & mode topup' },
+        { key: 'qris', label: '20. QRIS', sub: 'Upload & atur gambar QRIS resmi toko' },
+        { key: 'daget', label: '21. Skyzz Daget', sub: 'Buat, kelola & pantau klaim tautan saldo bagi-bagi' },
+        { key: 'struk_mode', label: '22. Struk & Mode Proses', sub: 'Pengaturan default Manual/Auto & template struk' },
       ],
     },
     {
-      title: 'Dynamic App & Konten',
+      title: 'Dynamic App, Deep Link & Konten',
       items: [
-        { key: 'custom_pages', label: '19. Custom Pages', sub: 'Editor 1-form HTML/CSS/JS/Shortcode & rollback' },
-        { key: 'custom_nav', label: '20. Custom Navigation', sub: 'Atur bottom navigation & tombol bulat tengah QRIS' },
-        { key: 'custom_theme', label: '21. Custom Theme', sub: 'Warna utama, gelap, terang, aksen & mode tema' },
-        { key: 'pengumuman', label: '25. Pengumuman', sub: 'Banner pengumuman dinamis di aplikasi' },
-        { key: 'notifikasi', label: '26. Notifikasi', sub: 'Kirim push notification FCM & log pengiriman' },
+        { key: 'custom_pages', label: '23. Custom Pages', sub: 'Editor 1-form HTML/CSS/JS/Shortcode & rollback' },
+        { key: 'shortcode_docs', label: '24. Dokumentasi Shortcode', sub: 'Panduan lengkap variabel & komponen dinamis' },
+        { key: 'custom_nav', label: '25. Custom Navigation', sub: 'Atur bottom navigation & tombol bulat tengah QRIS' },
+        { key: 'custom_theme', label: '26. Custom Theme', sub: 'Warna utama, gelap, terang, aksen & mode tema' },
+        { key: 'deeplink', label: '27. Deep Link & App Links', sub: 'Builder link /open/, UTM tracking & assetlinks.json' },
+        { key: 'pengumuman', label: '28. Pengumuman', sub: 'Banner pengumuman dinamis di aplikasi' },
+        { key: 'notifikasi', label: '29. Notifikasi Push', sub: 'Kirim push notification FCM & log pengiriman' },
       ],
     },
     {
-      title: 'Sistem, Keamanan & Audit',
+      title: 'Sistem, Perangkat, Keamanan & Audit',
       items: [
-        { key: 'pengaturan_app', label: '22. Pengaturan Aplikasi', sub: 'Identitas toko, maintenance & versi APK' },
-        { key: 'pengaturan_api', label: '23. Pengaturan API', sub: 'Endpoint, cache ID, poin & jam operasional' },
-        { key: 'firebase', label: '24. Firebase', sub: 'Konfigurasi Firebase Cloud Messaging HTTP v1' },
-        { key: 'login_guest', label: '27. Login & Guest', sub: 'Mode tamu, moderasi registrasi & Google Sign-In' },
-        { key: 'keamanan', label: '28. Keamanan', sub: 'Kebijakan PIN aplikasi, PIN transaksi & biometrik' },
-        { key: 'privacy_policy', label: '29. Privacy Policy', sub: 'URL & konten Kebijakan Privasi dan Layanan' },
-        { key: 'hapus_akun', label: '30. Penghapusan Akun', sub: 'Proses permintaan penghapusan akun Play Store' },
-        { key: 'admin_rbac', label: '31. Admin & Hak Akses', sub: 'Kelola akun admin & pembagian role' },
-        { key: 'log_aktivitas', label: '32. Log Aktivitas', sub: 'Audit aksi admin, trafik API & cron job' },
-        { key: 'log_error', label: '33. Log Error', sub: 'Pemantauan error server, H2H & FCM' },
+        { key: 'devices', label: '30. Perangkat & FCM Device', sub: 'Pantau Device ID, Token FCM & blokir perangkat' },
+        { key: 'pengaturan_app', label: '31. Pengaturan Aplikasi', sub: 'Identitas toko, maintenance & versi APK' },
+        { key: 'pengaturan_api', label: '32. Pengaturan API', sub: 'Endpoint, cache ID, poin & jam operasional' },
+        { key: 'firebase', label: '33. Firebase FCM', sub: 'Konfigurasi Firebase Cloud Messaging HTTP v1' },
+        { key: 'login_guest', label: '34. Login & Registrasi', sub: 'Kebijakan login wajib transaksi, moderasi & Google' },
+        { key: 'keamanan', label: '35. Keamanan & Risk Policy', sub: 'PIN, Biometrik, Root/Tamper Policy & SHA-256' },
+        { key: 'privacy_policy', label: '36. Privacy Policy & Legal', sub: 'URL & konten Kebijakan Privasi dan Layanan' },
+        { key: 'hapus_akun', label: '37. Penghapusan Akun', sub: 'Log penghapusan otomatis & permintaan Play Store' },
+        { key: 'admin_rbac', label: '38. Admin & Hak Akses', sub: 'Kelola akun admin & pembagian role' },
+        { key: 'diagnostik', label: '39. Diagnostik & Backup', sub: 'Cek kesehatan server, tabel DB & export SQL' },
+        { key: 'log_aktivitas', label: '40. Log Aktivitas', sub: 'Audit aksi admin, trafik API & cron job' },
+        { key: 'log_error', label: '41. Log Error & Keamanan', sub: 'Pemantauan error server, H2H, FCM & anomali' },
       ],
     },
   ];
@@ -201,8 +209,10 @@ window.SkyzzAdmin = (() => {
     const d = state.data || {};
     const badges = {
       topup: Number(d.stats?.pending_topups || 0),
-      verifikasi_bayar: (d.transactions || []).filter((t) => t.status === 'waiting_confirmation').length,
+      verifikasi_bayar: (d.transactions || []).filter((t) => ['waiting_confirmation', 'waiting_payment'].includes(t.status)).length,
       hapus_akun: Number(d.stats?.pending_deletions || 0),
+      banding: Number(d.stats?.pending_appeals || 0),
+      akun_suspend: Number(d.stats?.suspended_users || 0),
     };
 
     MENU_GROUPS.forEach((g) => {

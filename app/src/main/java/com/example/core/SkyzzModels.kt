@@ -1,0 +1,205 @@
+package com.example.core
+
+import android.net.Uri
+import java.text.NumberFormat
+import java.util.Locale
+
+data class ReceiptSettingsConfig(
+    val header: String = "SKYZZ PEDIA — STRUK RESMI",
+    val footer: String = "Terima kasih telah bertransaksi di Skyzz Pedia.",
+    val supportText: String = "Bantuan: https://app.septianfr.web.id",
+    val paperSize: String = "58mm",
+    val showQr: Boolean = true
+)
+
+data class SecurityRiskInfo(
+    val action: String = "allow",
+    val flags: List<String> = emptyList(),
+    val message: String = ""
+)
+
+data class SuspendedAccountInfo(
+    val email: String,
+    val reason: String,
+    val suspensionType: String, // temporary | permanent
+    val suspendedAt: String,
+    val supportWhatsapp: String = ""
+)
+
+data class StatusTimelineItem(
+    val statusFrom: String,
+    val statusTo: String,
+    val note: String,
+    val actor: String,
+    val createdAt: String
+)
+
+data class TransactionItem(
+    val id: Long,
+    val refId: String,
+    val productName: String,
+    val productCode: String,
+    val destination: String,
+    val totalAmount: Long,
+    val sellingPrice: Long,
+    val discountAmount: Long,
+    val adminFee: Long,
+    val paymentMethodCode: String,
+    val processingMode: String,
+    val status: String,
+    val paymentStatus: String,
+    val serialNumber: String,
+    val customerMessage: String,
+    val createdAt: String
+)
+
+data class TransactionDetailData(
+    val item: TransactionItem,
+    val logs: List<StatusTimelineItem>,
+    val canPay: Boolean,
+    val canUploadProof: Boolean,
+    val canCancel: Boolean,
+    val canPrintReceipt: Boolean,
+    val canBuyAgain: Boolean
+)
+
+data class TopupItem(
+    val id: Long,
+    val topupCode: String,
+    val paymentMethodCode: String,
+    val processingMode: String,
+    val amount: Long,
+    val adminFee: Long,
+    val uniqueCode: Int,
+    val totalPay: Long,
+    val status: String,
+    val proofImageUrl: String,
+    val adminNote: String,
+    val createdAt: String,
+    val approvedAt: String
+)
+
+data class TopupDetailData(
+    val item: TopupItem,
+    val logs: List<StatusTimelineItem>,
+    val canUploadProof: Boolean,
+    val canPrintReceipt: Boolean
+)
+
+data class ReceiptPayload(
+    val receiptId: String,
+    val type: String, // transaction | topup
+    val title: String,
+    val storeName: String,
+    val header: String,
+    val footer: String,
+    val supportText: String,
+    val paperSize: String,
+    val showQr: Boolean,
+    val qrPayload: String,
+    val status: String,
+    val amountFormatted: String,
+    val createdAt: String,
+    val rows: List<Pair<String, String>>
+)
+
+data class DagetInfo(
+    val code: String,
+    val title: String,
+    val note: String,
+    val creatorName: String,
+    val totalAmount: Long,
+    val remainingAmount: Long,
+    val maxClaims: Int,
+    val claimedCount: Int,
+    val splitType: String,
+    val requiresPin: Boolean,
+    val status: String,
+    val expiresAt: String,
+    val alreadyClaimed: Boolean,
+    val myClaimAmount: Long,
+    val shareUrl: String
+)
+
+data class DagetClaimResult(
+    val amount: Long,
+    val newBalance: Long,
+    val message: String
+)
+
+data class DagetHistoryItem(
+    val code: String,
+    val title: String,
+    val amount: Long,
+    val status: String,
+    val date: String,
+    val isCreator: Boolean,
+    val shareUrl: String = ""
+)
+
+data class DeeplinkResolution(
+    val targetType: String,
+    val targetValue: String,
+    val title: String
+)
+
+sealed class AppLinkRoute {
+    data class OpenAlias(val alias: String) : AppLinkRoute()
+    data class OpenDaget(val code: String) : AppLinkRoute()
+    data class OpenCustomPage(val pageId: String) : AppLinkRoute()
+    data class OpenNative(val screen: String, val param: String = "") : AppLinkRoute()
+}
+
+object SkyzzFormatters {
+    private val idLocale = Locale("id", "ID")
+
+    fun formatIdr(amount: Long): String {
+        val nf = NumberFormat.getNumberInstance(idLocale)
+        return "Rp ${nf.format(amount)}"
+    }
+
+    fun formatReceiptFilename(receiptId: String, ext: String = "pdf"): String {
+        val cleanId = receiptId.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank { "TRX" }
+        val cleanExt = ext.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "pdf" }
+        return "SkyzzPedia_Receipt_${cleanId}.$cleanExt"
+    }
+
+    fun parseAppLink(uri: Uri?): AppLinkRoute? = parseAppLinkUrl(uri?.toString())
+
+    fun parseAppLinkUrl(rawUrl: String?): AppLinkRoute? {
+        if (rawUrl.isNullOrBlank()) return null
+        val parsed = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return null
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return null
+        if (!parsed.host.equals("app.septianfr.web.id", ignoreCase = true)) return null
+        val segments = parsed.path.orEmpty().split('/').filter { it.isNotBlank() }
+        if (segments.size < 2) return null
+        val head = segments[0].lowercase()
+        val value = segments[1].trim()
+        if (value.isBlank()) return null
+        return when (head) {
+            "open" -> {
+                if (segments.size >= 3 && value.lowercase() in setOf("daget", "page", "history", "topup", "receipt")) {
+                    val sub = segments[2].trim()
+                    when (value.lowercase()) {
+                        "daget" -> AppLinkRoute.OpenDaget(sub)
+                        "page" -> AppLinkRoute.OpenCustomPage(sub)
+                        else -> AppLinkRoute.OpenNative(value.lowercase(), sub)
+                    }
+                } else {
+                    AppLinkRoute.OpenAlias(value)
+                }
+            }
+            "daget" -> AppLinkRoute.OpenDaget(value)
+            "kustom" -> AppLinkRoute.OpenCustomPage(value)
+            else -> null
+        }
+    }
+
+    fun extractDagetCodeFromInput(input: String): String {
+        val trimmed = input.trim()
+        if (trimmed.contains("/daget/")) {
+            return trimmed.substringAfter("/daget/").substringBefore("?").substringBefore("/").replace(Regex("[^A-Za-z0-9]"), "")
+        }
+        return trimmed.replace(Regex("[^A-Za-z0-9]"), "")
+    }
+}

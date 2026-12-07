@@ -621,18 +621,35 @@ fun FullCustomWebView(
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val url = request?.url?.toString() ?: return false
-                        if (url.startsWith(baseUrl) && url.contains("/kustom/")) {
-                            val pageId = url.substringAfter("/kustom/").substringBefore("?").substringBefore("/")
-                            if (pageId.isNotBlank()) {
-                                bridgeActions.onOpenPage(pageId, "{}")
-                                return true
+                        if (url.startsWith(baseUrl)) {
+                            when {
+                                url.contains("/kustom/") -> {
+                                    val pageId = url.substringAfter("/kustom/").substringBefore("?").substringBefore("/")
+                                    if (pageId.isNotBlank()) {
+                                        bridgeActions.onOpenPage(pageId, "{}")
+                                        return true
+                                    }
+                                }
+                                url.contains("/daget/") -> {
+                                    val code = url.substringAfter("/daget/").substringBefore("?").substringBefore("/")
+                                    if (code.isNotBlank()) {
+                                        bridgeActions.onOpenDaget(code)
+                                        return true
+                                    }
+                                }
+                                url.contains("/open/") -> {
+                                    val alias = url.substringAfter("/open/").substringBefore("?").substringBefore("/")
+                                    if (alias.isNotBlank()) {
+                                        bridgeActions.onOpenNative("deeplink", alias)
+                                        return true
+                                    }
+                                }
                             }
                         }
                         if (url.startsWith("https://") || url.startsWith("mailto:") || url.startsWith("tel:")) {
                             bridgeActions.onOpenExternalUrl(url)
                             return true
                         }
-                        // Block all non-https/custom deeplink schemes cleanly
                         return true
                     }
                 }
@@ -665,6 +682,11 @@ interface SkyzzJsBridgeActions {
     fun onCopy(text: String)
     fun onShare(title: String, text: String)
     fun onOpenExternalUrl(url: String)
+    fun onOpenNative(screen: String, param: String)
+    fun onOpenDaget(code: String)
+    fun onOpenReceipt(type: String, refId: String)
+    fun onOpenPermissions()
+    fun onSyncDeviceFcm()
 }
 
 class SkyzzJsBridge(private val actions: SkyzzJsBridgeActions) {
@@ -685,6 +707,11 @@ class SkyzzJsBridge(private val actions: SkyzzJsBridgeActions) {
     @JavascriptInterface fun copy(text: String) = actions.onCopy(text)
     @JavascriptInterface fun share(title: String, text: String) = actions.onShare(title, text)
     @JavascriptInterface fun openExternalUrl(url: String) = actions.onOpenExternalUrl(url)
+    @JavascriptInterface fun openNative(screen: String, param: String) = actions.onOpenNative(screen, param)
+    @JavascriptInterface fun openDaget(code: String) = actions.onOpenDaget(code)
+    @JavascriptInterface fun openReceipt(type: String, refId: String) = actions.onOpenReceipt(type, refId)
+    @JavascriptInterface fun openPermissions() = actions.onOpenPermissions()
+    @JavascriptInterface fun syncDeviceFcm() = actions.onSyncDeviceFcm()
 }
 
 /**

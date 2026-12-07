@@ -5,11 +5,8 @@ declare(strict_types=1);
  * Skyzz Pedia — Hardened JSON REST API v1 Front Controller
  * Subdomain    : https://app.septianfr.web.id
  * Hosting Root : /home/caspedia/app.septianfr.web.id/
- * Dual route resolution (GET route + REQUEST_URI) guarantees zero 404 on Apache/LiteSpeed cPanel.
  */
 $startTime = microtime(true);
-
-// Always return JSON even on unexpected PHP warnings/notices
 ini_set('display_errors', '0');
 
 require_once __DIR__ . '/../../core/Database.php';
@@ -24,6 +21,8 @@ require_once __DIR__ . '/../../core/FcmService.php';
 require_once __DIR__ . '/controllers/AppController.php';
 require_once __DIR__ . '/controllers/AuthController.php';
 require_once __DIR__ . '/controllers/TransactionController.php';
+require_once __DIR__ . '/controllers/DagetController.php';
+require_once __DIR__ . '/controllers/DeeplinkController.php';
 require_once __DIR__ . '/controllers/AdminController.php';
 require_once __DIR__ . '/controllers/AdminSystemController.php';
 
@@ -37,7 +36,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
 
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 
-// Robust route extraction: works with .htaccess ?route=..., PATH_INFO, AND raw REQUEST_URI!
 $rawRoute = trim((string)($_GET['route'] ?? ''), '/');
 if ($rawRoute === '') {
     $uriPath = (string)(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '');
@@ -49,7 +47,7 @@ if ($rawRoute === '') {
 }
 $route = '/' . $rawRoute;
 
-// Root /api/v1/ ping — never 404
+// Root /api/v1/ health ping — never 404
 if ($method === 'GET' && ($route === '/' || $route === '/index.php')) {
     $dbTest = Database::testConnection();
     Response::ok([
@@ -58,7 +56,7 @@ if ($method === 'GET' && ($route === '/' || $route === '/index.php')) {
         'configured' => Database::isConfigured(),
         'database_connected' => $dbTest['ok'],
         'tables_count' => $dbTest['tables'],
-        'endpoints' => ['/app/health', '/app/config', '/categories', '/products', '/admin/login'],
+        'endpoints' => ['/app/health', '/app/config', '/categories', '/products', '/daget/{code}', '/deeplinks/resolve/{alias}', '/admin/login'],
     ], 'Skyzz Pedia API v1 aktif');
 }
 
@@ -86,21 +84,22 @@ try {
         }
     });
 
-    // 1. Dynamic App Health, Config, Custom Pages, Payment Methods, Notifications & FCM
+    // 1. Dynamic App Health, Config, Custom Pages, Payment Methods, Notifications & Device/FCM Registration
     if ($method === 'GET'  && $route === '/app/health') AppController::health($pdo);
     if ($method === 'GET'  && $route === '/app/config') AppController::config($pdo);
     if ($method === 'GET'  && preg_match('#^/pages/([a-zA-Z0-9_-]+)$#', $route, $m)) AppController::getPage($pdo, $m[1]);
     if ($method === 'GET'  && $route === '/payment-methods') AppController::paymentMethods($pdo);
     if ($method === 'GET'  && $route === '/notifications') AppController::notifications($pdo);
     if ($method === 'POST' && preg_match('#^/notifications/(\d+)/read$#', $route, $m)) AppController::markNotificationRead($pdo, (int)$m[1]);
-    if ($method === 'POST' && $route === '/device/fcm-token') AppController::registerFcmToken($pdo);
+    if ($method === 'POST' && ($route === '/device/fcm-token' || $route === '/device/register')) AppController::registerFcmToken($pdo);
 
-    // 2. Authentication, Session Rotation, Google Sign-In, Profile, PIN, Membership & Referral
+    // 2. Authentication, Appeals, Automatic Account Deletion, Profile, PIN, Membership & Referral
     if ($method === 'POST' && $route === '/auth/register') AuthController::register($pdo);
     if ($method === 'POST' && $route === '/auth/login') AuthController::login($pdo);
     if ($method === 'POST' && $route === '/auth/google') AuthController::googleLogin($pdo);
     if ($method === 'POST' && $route === '/auth/refresh') AuthController::refresh($pdo);
     if ($method === 'POST' && $route === '/auth/logout') AuthController::logout($pdo);
+    if ($method === 'POST' && $route === '/auth/appeal') AuthController::submitAppeal($pdo);
     if ($method === 'GET'  && $route === '/auth/me') AuthController::me($pdo);
     if ($method === 'POST' && $route === '/auth/profile') AuthController::updateProfile($pdo);
     if ($method === 'POST' && $route === '/auth/profile/photo') AuthController::uploadProfilePhoto($pdo);
@@ -110,7 +109,7 @@ try {
     if ($method === 'GET'  && $route === '/membership') AuthController::membershipInfo($pdo);
     if ($method === 'GET'  && $route === '/referral') AuthController::referralInfo($pdo);
 
-    // 3. Catalog, Transactions, Wallet, Topup, Recap & Points
+    // 3. Catalog, Manual/Auto Transactions, Receipts, Wallet, Topup History/Detail & Points
     if ($method === 'GET'  && $route === '/categories') TransactionController::categories($pdo);
     if ($method === 'GET'  && preg_match('#^/categories/(\d+)/products$#', $route, $m)) TransactionController::products($pdo, (int)$m[1]);
     if ($method === 'GET'  && $route === '/products') TransactionController::products($pdo, null);
@@ -119,25 +118,40 @@ try {
     if ($method === 'GET'  && $route === '/transactions') TransactionController::transactions($pdo);
     if ($method === 'GET'  && ($route === '/transactions/recap' || $route === '/recap')) TransactionController::recap($pdo);
     if ($method === 'POST' && preg_match('#^/transactions/([A-Za-z0-9_-]+)/proof$#', $route, $m)) TransactionController::uploadTransactionProof($pdo, $m[1]);
+    if ($method === 'POST' && preg_match('#^/transactions/([A-Za-z0-9_-]+)/cancel$#', $route, $m)) TransactionController::cancelTransaction($pdo, $m[1]);
+    if ($method === 'GET'  && preg_match('#^/transactions/([A-Za-z0-9_-]+)/receipt$#', $route, $m)) TransactionController::transactionReceipt($pdo, $m[1]);
     if ($method === 'GET'  && preg_match('#^/transactions/([A-Za-z0-9_-]+)$#', $route, $m)) TransactionController::transactionDetail($pdo, $m[1]);
     if ($method === 'GET'  && $route === '/wallet/history') TransactionController::walletHistory($pdo);
+    if ($method === 'GET'  && $route === '/wallet/topups') TransactionController::topupHistory($pdo);
+    if ($method === 'GET'  && preg_match('#^/wallet/topups/([A-Za-z0-9_-]+)/receipt$#', $route, $m)) TransactionController::topupReceipt($pdo, $m[1]);
+    if ($method === 'GET'  && preg_match('#^/wallet/topups/([A-Za-z0-9_-]+)$#', $route, $m)) TransactionController::topupDetail($pdo, $m[1]);
     if ($method === 'POST' && $route === '/wallet/topup') TransactionController::createTopup($pdo);
     if ($method === 'POST' && preg_match('#^/wallet/topup/([A-Za-z0-9_-]+)/proof$#', $route, $m)) TransactionController::uploadTopupProof($pdo, $m[1]);
     if ($method === 'POST' && $route === '/points/convert') TransactionController::convertPoints($pdo);
 
-    // 4. H2H Provider Webhooks / Callbacks
+    // 4. SKYZZ DAGET & Verified Deep Link Resolver
+    if ($method === 'GET'  && $route === '/daget/history/mine') DagetController::myHistory($pdo);
+    if ($method === 'POST' && $route === '/daget/create') DagetController::createByMember($pdo);
+    if ($method === 'POST' && preg_match('#^/daget/([A-Za-z0-9]+)/claim$#', $route, $m)) DagetController::claim($pdo, $m[1]);
+    if ($method === 'GET'  && preg_match('#^/daget/([A-Za-z0-9]+)$#', $route, $m)) DagetController::detail($pdo, $m[1]);
+    if ($method === 'GET'  && preg_match('#^/deeplinks/resolve/([A-Za-z0-9_-]+)$#', $route, $m)) DeeplinkController::resolve($pdo, $m[1]);
+
+    // 5. H2H Provider Webhooks / Callbacks
     if ($method === 'POST' && $route === '/callbacks/digiflazz') TransactionController::digiflazzCallback($pdo);
     if (($method === 'GET' || $method === 'POST') && $route === '/callbacks/okeconnect') TransactionController::okeconnectCallback($pdo);
 
-    // 5. Admin Dashboard API (RBAC + CSRF protected)
+    // 6. Admin Dashboard API (RBAC + CSRF protected)
     if ($method === 'POST'   && $route === '/admin/login') AdminController::login($pdo);
     if ($method === 'POST'   && $route === '/admin/logout') AdminController::logout($pdo);
     if ($method === 'GET'    && $route === '/admin/bootstrap') AdminController::bootstrap($pdo);
     if ($method === 'GET'    && $route === '/admin/system-diagnostics') AdminSystemController::systemDiagnostics($pdo);
+    if ($method === 'GET'    && $route === '/admin/backup/export') AdminSystemController::exportBackupSql($pdo);
     if ($method === 'POST'   && $route === '/admin/cache/bump') AdminSystemController::forceCacheBump($pdo);
     if ($method === 'POST'   && $route === '/admin/logs/clear') AdminSystemController::clearLogs($pdo);
     if ($method === 'POST'   && $route === '/admin/users/save') AdminController::saveUser($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/users/(\d+)$#', $route, $m)) AdminController::deleteUser($pdo, (int)$m[1]);
+    if ($method === 'POST'   && preg_match('#^/admin/appeals/(\d+)/process$#', $route, $m)) AdminSystemController::processAppeal($pdo, (int)$m[1]);
+    if ($method === 'POST'   && preg_match('#^/admin/devices/(\d+)/toggle$#', $route, $m)) AdminSystemController::toggleDeviceBlock($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/wallets/adjust') AdminController::adjustWallet($pdo);
     if ($method === 'POST'   && $route === '/admin/memberships/save') AdminController::saveMembership($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/memberships/(\d+)$#', $route, $m)) AdminController::deleteMembership($pdo, (int)$m[1]);
@@ -155,8 +169,12 @@ try {
     if ($method === 'POST'   && $route === '/admin/payment-methods/save') AdminController::savePaymentMethod($pdo);
     if ($method === 'POST'   && $route === '/admin/payment-methods/upload-qris') AdminController::uploadQrisImage($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/payment-methods/(\d+)$#', $route, $m)) AdminController::deletePaymentMethod($pdo, (int)$m[1]);
+    if ($method === 'POST'   && $route === '/admin/dagets/save') AdminSystemController::saveDaget($pdo);
+    if ($method === 'DELETE' && preg_match('#^/admin/dagets/(\d+)$#', $route, $m)) AdminSystemController::deleteDaget($pdo, (int)$m[1]);
+    if ($method === 'POST'   && $route === '/admin/deeplinks/save') AdminSystemController::saveDeeplink($pdo);
+    if ($method === 'DELETE' && preg_match('#^/admin/deeplinks/(\d+)$#', $route, $m)) AdminSystemController::deleteDeeplink($pdo, (int)$m[1]);
 
-    // 6. Admin System, Custom Pages, Navigation, Theme, Firebase, Notifications & RBAC
+    // 7. Admin System, Custom Pages, Navigation, Theme, Firebase, Notifications & RBAC
     if ($method === 'POST'   && $route === '/admin/pages/save') AdminSystemController::saveCustomPage($pdo);
     if ($method === 'GET'    && preg_match('#^/admin/pages/([a-zA-Z0-9_-]+)/versions$#', $route, $m)) AdminSystemController::getPageVersions($pdo, $m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/pages/([a-zA-Z0-9_-]+)/rollback$#', $route, $m)) AdminSystemController::rollbackCustomPage($pdo, $m[1]);

@@ -371,43 +371,60 @@
     ]));
   });
 
-  // 27. Login & Guest
+  // 34. Login & Registrasi (No Guest Transactions)
   registerRenderer('login_guest', (ws, d) => {
     const st = d.app_config?.settings || {};
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
-        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'auth', settings: formToObj(form) } }); toast('Pengaturan Login & Guest disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'auth', settings: formToObj(form) } }); toast('Pengaturan Login & Registrasi disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
       },
     }, [
-      fieldCheck('Izinkan Mode Tamu (Guest Mode)', 'guest_mode_enabled', (st.guest_mode_enabled ?? '1') === '1'),
-      fieldCheck('Izinkan Checkout Tamu (Non-Saldo: QRIS / Transfer)', 'guest_checkout_enabled', (st.guest_checkout_enabled ?? '1') === '1'),
-      fieldCheck('Moderasi Pendaftaran Baru (Admin harus menyetujui akun baru)', 'registration_moderation', st.registration_moderation === '1'),
+      el('p', { class: 'muted', text: 'Skyzz Pedia menerapkan sistem tanpa Akun Tamu (Guest Account). Pengunjung tanpa login hanya dapat melihat beranda publik, katalog, dan halaman informasi. Semua transaksi, top up, saldo, Daget, dan profil wajib login.' }),
+      fieldCheck('Buka Pendaftaran Member Baru', 'registration_enabled', (st.registration_enabled ?? '1') === '1'),
+      fieldCheck('Moderasi Pendaftaran Baru (Admin menyetujui akun baru)', 'registration_moderation', st.registration_moderation === '1'),
       fieldCheck('Aktifkan Login dengan Google', 'google_login_enabled', (st.google_login_enabled ?? '1') === '1'),
-      fieldInput('Google OAuth Web Client ID (untuk verifikasi audience ID Token)', 'google_web_client_id', st.google_web_client_id || ''),
+      fieldInput('Google OAuth Web Client ID (verifikasi ID Token)', 'google_web_client_id', st.google_web_client_id || ''),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengaturan Autentikasi' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Pengaturan Login, Registrasi & Guest Mode' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Pengaturan Login, Registrasi & Google Sign-In' })]), form]));
   });
 
-  // 28. Keamanan
+  // 35. Keamanan & Risk Policy Engine
   registerRenderer('keamanan', (ws, d) => {
     const st = d.app_config?.settings || {};
+    const policyOpts = [['allow', 'Allow (Izinkan)'], ['warn', 'Warn (Peringatan)'], ['limit_trx', 'Limit Trx (Batasi Transaksi)'], ['extra_verify', 'Extra Verify (Wajib PIN/Verifikasi)'], ['block_login', 'Block Login (Tolak Akses)']];
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
-        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'security', settings: formToObj(form) } }); toast('Pengaturan keamanan disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'security', settings: formToObj(form) } }); toast('Kebijakan keamanan & risk policy disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
       },
     }, [
-      fieldCheck('Aktifkan Fitur PIN Kunci Aplikasi', 'pin_app_enabled', (st.pin_app_enabled ?? '1') === '1'),
-      fieldCheck('Aktifkan Fitur PIN Transaksi Saldo', 'pin_trx_enabled', (st.pin_trx_enabled ?? '1') === '1'),
-      fieldCheck('Aktifkan Kunci Biometrik (Sidik Jari / Face Unlock)', 'biometric_enabled', (st.biometric_enabled ?? '1') === '1'),
+      el('div', { class: 'btn-group' }, [
+        fieldCheck('PIN Kunci Aplikasi', 'pin_app_enabled', (st.pin_app_enabled ?? '1') === '1'),
+        fieldCheck('PIN Transaksi Saldo', 'pin_trx_enabled', (st.pin_trx_enabled ?? '1') === '1'),
+        fieldCheck('Kunci Biometrik (Sidik Jari/Face)', 'biometric_enabled', (st.biometric_enabled ?? '1') === '1'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Maksimal Perangkat / Akun', 'max_devices_per_user', st.max_devices_per_user || '3', 'number'),
+        fieldInput('Maksimal Gagal Login (per 15m)', 'max_login_attempts', st.max_login_attempts || '5', 'number'),
+        fieldInput('APK Signing SHA-256 Resmi (opsional)', 'apk_expected_sha256', st.apk_expected_sha256 || ''),
+      ]),
+      el('div', { class: 'form-row' }, [
+        fieldSelect('Kebijakan Perangkat Rooted', 'risk_policy_root', policyOpts, st.risk_policy_root || 'warn'),
+        fieldSelect('Kebijakan Debugger / Hooking', 'risk_policy_debugger', policyOpts, st.risk_policy_debugger || 'limit_trx'),
+      ]),
+      el('div', { class: 'form-row' }, [
+        fieldSelect('Kebijakan Emulator', 'risk_policy_emulator', policyOpts, st.risk_policy_emulator || 'warn'),
+        fieldSelect('Kebijakan APK Signature Tamper', 'risk_policy_tamper', policyOpts, st.risk_policy_tamper || 'block_login'),
+      ]),
+      el('p', { class: 'muted', text: 'Catatan: Opsi Pengembang (Developer Options) semata tidak pernah diblokir. Kebijakan risiko hanya bertindak pada indikator ancaman nyata (root, debugger, emulator, repackage).' }),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Kebijakan Keamanan' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Keamanan Aplikasi & Transaksi' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Keamanan Aplikasi & Risk Policy Engine' })]), form]));
   });
 
-  // 29. Privacy Policy & Terms
+  // 36. Privacy Policy & Terms
   registerRenderer('privacy_policy', (ws, d) => {
     const ac = d.app_config || {};
     const form = el('form', {
@@ -429,10 +446,17 @@
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Kebijakan Privasi, Layanan & Kepatuhan Google Play' })]), form]));
   });
 
-  // 30. Penghapusan Akun
+  // 37. Penghapusan Akun (Otomatis + Audit Log)
   registerRenderer('hapus_akun', (ws, d) => {
     ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [el('h3', { text: `Permintaan Penghapusan Akun (${(d.account_deletions || []).length})` })]),
+      el('div', { class: 'card-head' }, [el('h3', { text: `Log Penghapusan Akun Otomatis (${(d.deletion_logs || []).length})` })]),
+      el('p', { class: 'muted', text: 'Penghapusan akun member melalui APK maupun web /akun/account-deletion berjalan otomatis setelah re-autentikasi: seluruh sesi dicabut, data pribadi dianonimkan, dan catatan keuangan tetap aman untuk audit.' }),
+      makeTable(['ID', 'User ID', 'Email (Hash/Anonym)', 'Alasan', 'Sumber', 'IP', 'Waktu'], (d.deletion_logs || []).map((r) => [
+        r.id, r.user_id || '-', r.email_hash ? String(r.email_hash).slice(0, 16) + '...' : '-', r.reason || '-', pill(r.channel || 'app', 'info'), r.ip_address || '-', r.deleted_at,
+      ])),
+    ]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Permintaan Penghapusan Akun Manual (${(d.account_deletions || []).length})` })]),
       makeTable(['ID', 'Email', 'Alasan', 'Status', 'Diajukan', 'Aksi'], (d.account_deletions || []).map((r) => [
         r.id, r.email, r.reason || '-', statusPill(r.status), r.requested_at,
         r.status === 'pending' ? el('div', { class: 'btn-group' }, [
@@ -443,7 +467,7 @@
     ]));
   });
 
-  // 31. Admin & Hak Akses
+  // 38. Admin & Hak Akses
   registerRenderer('admin_rbac', (ws, d) => {
     const roles = (d.admin_roles || []).map((r) => [r.id, `${r.display_name} (${r.role_key})`]);
     const form = el('form', {
@@ -474,7 +498,7 @@
     ]));
   });
 
-  // 32. Log Aktivitas (Admin + API + Cron)
+  // 40. Log Aktivitas (Admin + API + Cron)
   registerRenderer('log_aktivitas', (ws, d) => {
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: 'Log Audit Admin' })]),
@@ -493,8 +517,17 @@
     ]));
   });
 
-  // 33. Log Error
+  // 41. Log Error & Anomali Keamanan
   registerRenderer('log_error', (ws, d) => {
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Log Event Keamanan & Risk Policy (${(d.security_events || []).length})` }),
+        el('button', { class: 'btn btn-outline btn-sm', text: 'Bersihkan (>30 Hari)', onClick: async () => { try { await api('/admin/logs/clear', { method: 'POST', json: { target: 'security_events' } }); toast('Log keamanan lama dibersihkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+      ]),
+      makeTable(['Waktu', 'Tipe', 'Severity', 'Device UUID', 'Aksi Diambil', 'IP', 'Detail'], (d.security_events || []).map((se) => [
+        se.created_at, pill(se.event_type, 'warn'), statusPill(se.severity === 'high' ? 'error' : 'ok'), se.device_uuid || '-', se.action_taken || '-', se.ip_address || '-', se.details_json || '-',
+      ])),
+    ]));
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
         el('h3', { text: `Log Error Sistem (${(d.error_logs || []).length})` }),
@@ -502,6 +535,290 @@
       ]),
       makeTable(['Waktu', 'Sumber', 'Level', 'Pesan Error', 'Konteks'], (d.error_logs || []).map((e) => [
         e.created_at, pill(e.source, 'err'), e.level, e.message, e.context_json || '-',
+      ])),
+    ]));
+  });
+
+  // 4. Akun Dinonaktifkan / Suspended
+  registerRenderer('akun_suspend', (ws, d) => {
+    const list = (d.users || []).filter((u) => u.status === 'suspended');
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Akun Dinonaktifkan / Tersuspend (${list.length})` })]),
+      makeTable(['ID', 'Nama', 'Email', 'Tipe', 'Alasan Suspend', 'Tanggal', 'Aksi'], list.map((u) => [
+        u.id, u.full_name, u.email, pill(u.suspension_type || 'temporary', u.suspension_type === 'permanent' ? 'err' : 'warn'),
+        u.suspension_reason || '-', u.suspended_at || '-',
+        el('button', {
+          class: 'btn btn-ok btn-sm', text: 'Aktifkan Kembali',
+          onClick: async () => {
+            if (!confirm('Aktifkan kembali akun ' + u.email + '?')) return;
+            try {
+              await api('/admin/users/save', { method: 'POST', json: { id: u.id, full_name: u.full_name, email: u.email, phone: u.phone || '', membership_id: u.membership_id, status: 'active' } });
+              toast('Akun diaktifkan kembali');
+              await refreshData();
+            } catch (e) { toast(e.message, 'err'); }
+          },
+        }),
+      ])),
+    ]));
+  });
+
+  // 5. Permintaan Banding
+  registerRenderer('banding', (ws, d) => {
+    const list = d.appeals || [];
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Permintaan Banding Akun (${list.length})` })]),
+      makeTable(['ID', 'Email / Nama', 'Pesan Banding', 'Status', 'Balasan Admin', 'Waktu', 'Aksi'], list.map((ap) => [
+        ap.id, `${ap.email} (${ap.user_name || '-'})`, ap.message, statusPill(ap.status), ap.admin_response || '-', ap.created_at,
+        ap.status === 'pending' ? el('div', { class: 'btn-group' }, [
+          el('button', {
+            class: 'btn btn-ok btn-sm', text: 'Setujui & Aktifkan',
+            onClick: async () => {
+              const rep = prompt('Catatan balasan untuk member:', 'Banding disetujui, akun Anda telah diaktifkan kembali.') ?? '';
+              try { await api(`/admin/appeals/${ap.id}/process`, { method: 'POST', json: { status: 'approved', admin_response: rep } }); toast('Banding disetujui'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+          el('button', {
+            class: 'btn btn-danger btn-sm', text: 'Tolak',
+            onClick: async () => {
+              const rep = prompt('Alasan penolakan banding:', 'Banding belum dapat disetujui.') ?? '';
+              try { await api(`/admin/appeals/${ap.id}/process`, { method: 'POST', json: { status: 'rejected', admin_response: rep } }); toast('Banding ditolak'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+        ]) : pill('Selesai', 'info'),
+      ])),
+    ]));
+  });
+
+  // 21. Skyzz Daget
+  registerRenderer('daget', (ws, d) => {
+    const baseUrl = (d.system_info?.base_url || 'https://app.septianfr.web.id').replace(/\/$/, '');
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try {
+          const obj = formToObj(form);
+          obj.total_amount = Number(obj.total_amount);
+          obj.max_claims = Number(obj.max_claims);
+          const r = await api('/admin/dagets/save', { method: 'POST', json: obj });
+          toast(r.message + (r.data?.share_url ? ' — ' + r.data.share_url : ''));
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('input', { type: 'hidden', name: 'id', value: '' }),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Judul Skyzz Daget', 'title', 'Daget Promo Skyzz Pedia', 'text', { required: true }),
+        fieldInput('Kode Kustom (kosong = otomatis)', 'code', ''),
+        fieldSelect('Mode Pembagian', 'split_type', [['random', 'Acak (Random)'], ['equal', 'Rata (Equal)']], 'random'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Total Saldo Dibagikan (Rp)', 'total_amount', '50000', 'number', { required: true, min: '1000' }),
+        fieldInput('Maksimal Penerima (Kuota)', 'max_claims', '10', 'number', { required: true, min: '1' }),
+        fieldInput('PIN Klaim Opsional (4-6 digit)', 'pin', '', 'password'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Catatan / Ucapan', 'note', 'Selamat mendapatkan saldo gratis dari Skyzz Pedia!'),
+        fieldInput('Kedaluwarsa (YYYY-MM-DD HH:MM:SS)', 'expires_at', ''),
+        fieldSelect('Status', 'status', [['active', 'Aktif'], ['paused', 'Jeda'], ['disabled', 'Nonaktif']], 'active'),
+      ]),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Buat / Simpan Skyzz Daget' }),
+    ]);
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Buat Tautan Saldo SKYZZ DAGET' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Skyzz Daget (${(d.dagets || []).length})` })]),
+      makeTable(['Kode & Tautan', 'Judul', 'Total / Sisa', 'Klaim', 'Tipe', 'Status', 'Aksi'], (d.dagets || []).map((dg) => [
+        el('a', { href: `${baseUrl}/daget/${dg.code}`, target: '_blank', rel: 'noopener', text: dg.code }),
+        dg.title, `${A.fmtRp(dg.total_amount)} / ${A.fmtRp(dg.remaining_amount)}`, `${dg.claimed_count} / ${dg.max_claims}`,
+        pill(dg.split_type, 'info'), statusPill(dg.status),
+        el('div', { class: 'btn-group' }, [
+          el('button', { class: 'btn btn-outline btn-sm', text: 'Salin Link', onClick: () => { navigator.clipboard?.writeText(`${baseUrl}/daget/${dg.code}`); toast('Tautan Daget disalin'); } }),
+          el('button', { class: 'btn btn-danger btn-sm', text: 'Nonaktifkan', onClick: async () => { try { await api('/admin/dagets/' + dg.id, { method: 'DELETE' }); toast('Daget dinonaktifkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+        ]),
+      ])),
+    ]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Riwayat Klaim Daget Terbaru (${(d.daget_claims || []).length})` })]),
+      makeTable(['Kode Daget', 'Penerima', 'Nominal', 'Waktu'], (d.daget_claims || []).map((c) => [c.daget_code, c.user_name, A.fmtRp(c.amount), c.claimed_at])),
+    ]));
+  });
+
+  // 22. Struk & Mode Proses Default (Manual/Auto)
+  registerRenderer('struk_mode', (ws, d) => {
+    const st = d.app_config?.settings || {};
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'operations', settings: formToObj(form) } }); toast('Mode proses & template struk tersimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('div', { class: 'form-row' }, [
+        fieldSelect('Mode Default Top Up Saldo', 'default_topup_mode', [['manual', 'MANUAL (Default — Wajib Verifikasi Admin)'], ['auto', 'AUTO (Gateway Otomatis)']], st.default_topup_mode || 'manual'),
+        fieldSelect('Mode Default Transaksi PPOB', 'default_transaction_mode', [['manual', 'MANUAL (Default — Verifikasi Admin)'], ['auto', 'AUTO (Kirim H2H Otomatis)']], st.default_transaction_mode || 'manual'),
+      ]),
+      el('p', { class: 'muted', text: 'Prioritas resolusi mode PPOB: Produk -> Kategori -> Provider -> Default Global di atas. Prioritas Top Up: Metode Pembayaran -> Default Global di atas.' }),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Header Struk', 'receipt_header', st.receipt_header || 'SKYZZ PEDIA — STRUK RESMI'),
+        fieldInput('Teks Support Struk', 'receipt_support_text', st.receipt_support_text || 'Bantuan: https://app.septianfr.web.id'),
+        fieldSelect('Ukuran Kertas Thermal Default', 'receipt_paper_size', [['58mm', 'Thermal 58mm'], ['80mm', 'Thermal 80mm']], st.receipt_paper_size || '58mm'),
+      ]),
+      fieldInput('Footer Struk', 'receipt_footer', st.receipt_footer || 'Terima kasih telah bertransaksi di Skyzz Pedia. Simpan struk ini sebagai bukti pembayaran sah.'),
+      fieldCheck('Tampilkan QR Verifikasi pada Struk PDF/Gambar', 'receipt_show_qr', (st.receipt_show_qr ?? '1') === '1'),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengaturan Mode & Struk' }),
+    ]);
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Pengaturan Default Manual/Auto & Template Struk' })]), form]));
+  });
+
+  // 24. Dokumentasi Shortcode
+  registerRenderer('shortcode_docs', (ws, d) => {
+    const catalog = d.shortcodes || {};
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: 'Referensi Lengkap Shortcode Custom Page Engine' })]),
+      el('p', { class: 'muted', text: 'Gunakan shortcode di bawah ini pada editor Custom Pages. Server akan merender variabel secara otomatis sebelum dikirim ke WebView Android dengan perlindungan anti-XSS.' }),
+      ...Object.entries(catalog).map(([group, list]) => el('div', { style: 'margin-bottom:16px' }, [
+        el('h4', { text: group.toUpperCase(), style: 'margin:0 0 8px;color:var(--primary)' }),
+        el('div', { class: 'chip-bar' }, (list || []).map((sc) => el('button', {
+          type: 'button', class: 'chip', text: sc,
+          onClick: () => { navigator.clipboard?.writeText(sc); toast('Disalin: ' + sc); },
+        }))),
+      ])),
+    ]));
+  });
+
+  // 27. Deep Link & Verified Android App Links Builder
+  registerRenderer('deeplink', (ws, d) => {
+    const baseUrl = (d.system_info?.base_url || 'https://app.septianfr.web.id').replace(/\/$/, '');
+    const st = d.app_config?.settings || {};
+
+    const alForm = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'applinks', settings: formToObj(alForm) } }); toast('SHA-256 AssetLinks tersimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      fieldInput('SHA-256 Cert Fingerprints untuk /.well-known/assetlinks.json (pisahkan koma jika >1)', 'assetlinks_sha256_fingerprints', st.assetlinks_sha256_fingerprints || ''),
+      el('div', { class: 'btn-group' }, [
+        el('button', { type: 'submit', class: 'btn btn-primary btn-sm', text: 'Simpan Fingerprints App Links' }),
+        el('a', { class: 'btn btn-outline btn-sm', href: '/.well-known/assetlinks.json', target: '_blank', rel: 'noopener', text: 'Buka /.well-known/assetlinks.json' }),
+      ]),
+    ]);
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Verifikasi Android App Links (assetlinks.json)' })]), alForm]));
+
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try {
+          const r = await api('/admin/deeplinks/save', { method: 'POST', json: formToObj(form) });
+          toast('Deep Link tersimpan: ' + (r.data?.url || ''));
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('input', { type: 'hidden', name: 'id', value: '' }),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Alias (/open/<alias>)', 'alias', ''),
+        fieldSelect('Tipe Target Internal', 'target_type', [['page', 'Custom Page'], ['product', 'Produk (ID)'], ['category', 'Kategori (ID)'], ['daget', 'Skyzz Daget (Kode)'], ['topup', 'Halaman Top Up'], ['history', 'Riwayat Transaksi'], ['referral', 'Referral']], 'page'),
+        fieldInput('Target Value (page_id / ID / kode)', 'target_value', 'beranda', 'text', { required: true }),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Judul / Label', 'title', ''),
+        fieldInput('Campaign / UTM Source', 'utm_source', ''),
+        fieldInput('Maksimal Klik (kosong = tak terbatas)', 'max_uses', '', 'number'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Kedaluwarsa (YYYY-MM-DD HH:MM:SS)', 'expires_at', ''),
+        fieldCheck('Sekali Pakai (One-Time Link)', 'one_time', false),
+        fieldCheck('Aktif', 'is_active', true),
+      ]),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Deep Link' }),
+    ]);
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Deep Link Builder (Anti Open-Redirect)' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      makeTable(['Tautan /open/', 'Target', 'Klik', 'One-Time', 'Status', 'Aksi'], (d.deeplinks || []).map((dl) => [
+        el('a', { href: `${baseUrl}/open/${dl.alias}`, target: '_blank', rel: 'noopener', text: `/open/${dl.alias}` }),
+        `${dl.target_type}: ${dl.target_value}`, `${dl.click_count}${dl.max_uses ? ' / ' + dl.max_uses : ''}`,
+        dl.one_time ? 'Ya' : 'Tidak', statusPill(dl.is_active ? 'active' : 'inactive'),
+        el('div', { class: 'btn-group' }, [
+          el('button', { class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(`${baseUrl}/open/${dl.alias}`); toast('Link disalin'); } }),
+          el('button', { class: 'btn btn-danger btn-sm', text: 'Hapus', onClick: async () => { try { await api('/admin/deeplinks/' + dl.id, { method: 'DELETE' }); toast('Deep Link dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+        ]),
+      ])),
+    ]));
+  });
+
+  // 30. Perangkat & FCM Device ID Management
+  registerRenderer('devices', (ws, d) => {
+    const fcmList = d.firebase_devices || [];
+    const devList = d.user_devices || [];
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Perangkat Terdaftar & Token FCM (${fcmList.length})` }),
+        pill('Siap Push: ' + (d.stats?.fcm_ready_devices || 0), 'ok'),
+      ]),
+      makeTable(['Device UUID', 'Member', 'Model & OS', 'Versi APK', 'Token FCM', 'IP', 'Update Terakhir'], fcmList.map((fd) => [
+        fd.device_uuid, fd.user_name ? `${fd.user_name} (${fd.user_email})` : 'Pengunjung (Belum Login)',
+        `${fd.device_name || '-'} (${fd.os_version || 'Android'})`, fd.app_version || '-',
+        fd.fcm_token ? pill(String(fd.fcm_token).slice(0, 18) + '...', 'ok') : pill('Menunggu Token FCM', 'warn'),
+        fd.last_ip || '-', fd.updated_at,
+      ])),
+    ]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Manajemen Perangkat Member & Blokir (${devList.length})` })]),
+      makeTable(['Device UUID', 'Member', 'Model', 'OS', 'IP Terakhir', 'Status', 'Aksi'], devList.map((dv) => [
+        dv.device_uuid, dv.user_name || '-', dv.device_name || '-', dv.os_version || '-', dv.last_ip || '-',
+        statusPill(dv.is_blocked ? 'suspended' : 'active'),
+        el('button', {
+          class: dv.is_blocked ? 'btn btn-ok btn-sm' : 'btn btn-danger btn-sm',
+          text: dv.is_blocked ? 'Buka Blokir' : 'Blokir Device',
+          onClick: async () => {
+            try { const r = await api(`/admin/devices/${dv.id}/toggle`, { method: 'POST' }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+          },
+        }),
+      ])),
+    ]));
+  });
+
+  // 39. Diagnostik Sistem, Tabel Database & Backup SQL
+  registerRenderer('diagnostik', (ws, d) => {
+    const diagHost = el('div');
+    const runDiag = async () => {
+      clearEl(diagHost);
+      diagHost.appendChild(el('p', { class: 'muted', text: 'Memeriksa sistem...' }));
+      try {
+        const r = await api('/admin/system-diagnostics');
+        clearEl(diagHost);
+        diagHost.appendChild(makeTable(['Pemeriksaan', 'Status'], (r.data.checks || []).map((c) => [c.name, statusPill(c.ok ? 'ok' : 'error')])));
+      } catch (e) { diagHost.textContent = e.message; }
+    };
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Diagnostik Server & Backup SQL Konfigurasi' }),
+        el('div', { class: 'btn-group' }, [
+          el('button', { class: 'btn btn-outline btn-sm', text: 'Jalankan Diagnostik', onClick: runDiag }),
+          el('button', {
+            class: 'btn btn-primary btn-sm', text: 'Download Backup SQL',
+            onClick: async () => {
+              try {
+                const resp = await fetch('/api/v1/admin/backup/export', { headers: { Authorization: 'Bearer ' + A.state.token } });
+                if (!resp.ok) throw new Error('Gagal mengunduh backup SQL');
+                const blob = await resp.blob();
+                const url = URL.createObjectURL(blob);
+                const a = el('a', { href: url, download: 'skyzz_pedia_backup.sql' });
+                document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+                toast('Backup SQL berhasil diunduh');
+              } catch (e) { toast(e.message, 'err'); }
+            },
+          }),
+        ]),
+      ]),
+      diagHost,
+    ]));
+    runDiag();
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Diagnostik Tabel Database (${(d.database_tables || []).length} Tabel)` })]),
+      makeTable(['Nama Tabel', 'Engine', 'Jumlah Baris', 'Ukuran Data', 'Collation'], (d.database_tables || []).map((t) => [
+        t.Name, t.Engine || '-', String(t.Rows || 0), Math.round(Number(t.Data_length || 0) / 1024) + ' KB', t.Collation || '-',
       ])),
     ]));
   });

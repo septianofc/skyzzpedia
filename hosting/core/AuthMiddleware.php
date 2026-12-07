@@ -2,14 +2,14 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia — App Identification, User Bearer Token, Admin RBAC & CSRF Middleware
+ * Skyzz Pedia — App Identification, Security Headers, User Bearer Token, Admin RBAC & CSRF Middleware
  * Hardened for cPanel Shared Hosting (Apache CGI / PHP-FPM / LiteSpeed header forwarding).
  */
 class AuthMiddleware
 {
     private static ?array $allHeadersCache = null;
 
-    private static function getHeader(string $name): string
+    public static function getHeader(string $name): string
     {
         $upper = strtoupper(str_replace('-', '_', $name));
         foreach (['HTTP_' . $upper, 'REDIRECT_HTTP_' . $upper, $upper] as $k) {
@@ -50,6 +50,11 @@ class AuthMiddleware
             'version_code' => (int)(self::getHeader('X-App-Version-Code') ?: 1),
             'cache_id' => self::getHeader('X-App-Cache-Id'),
             'device_uuid' => self::getHeader('X-Device-Uuid'),
+            'device_model' => self::getHeader('X-Device-Model') ?: 'Android Device',
+            'os_version' => self::getHeader('X-Os-Version') ?: '',
+            'app_signature' => self::getHeader('X-App-Signature'),
+            'security_flags' => self::getHeader('X-Security-Flags'),
+            'integrity_token' => self::getHeader('X-Play-Integrity-Token'),
         ];
     }
 
@@ -80,6 +85,7 @@ class AuthMiddleware
         $stmt = $pdo->prepare(
             'SELECT u.id, u.full_name, u.email, u.phone, u.photo_url, u.referral_code,
                     u.membership_id, u.biometric_enabled, u.status,
+                    u.suspension_reason, u.suspension_type, u.suspended_at,
                     (u.app_pin_hash IS NOT NULL) AS has_app_pin,
                     (u.trx_pin_hash IS NOT NULL) AS has_trx_pin,
                     w.id AS wallet_id, COALESCE(w.balance, 0) AS balance,
@@ -106,11 +112,11 @@ class AuthMiddleware
     {
         $token = self::getBearerToken();
         if (!$token) {
-            Response::error('Token akses diperlukan. Silakan login terlebih dahulu.', 'TOKEN_REQUIRED', 401);
+            Response::error('Fitur ini memerlukan login akun Skyzz Pedia.', 'LOGIN_REQUIRED', 401);
         }
         $user = self::optionalUser($pdo);
         if (!$user) {
-            Response::error('Sesi login tidak valid atau telah berakhir.', 'TOKEN_INVALID', 401);
+            Response::error('Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.', 'TOKEN_INVALID', 401);
         }
         return $user;
     }

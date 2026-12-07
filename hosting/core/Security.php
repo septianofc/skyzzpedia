@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia - Security, Rate Limiting, CSRF & Upload Validation Utilities
+ * Skyzz Pedia — Hardened Multi-Layer Security, Risk Policy, Anti-Replay & Upload Service
  */
 class Security
 {
@@ -23,6 +23,17 @@ class Security
     public static function generateToken(int $bytes = 32): string
     {
         return rtrim(strtr(base64_encode(random_bytes($bytes)), '+/', '-_'), '=');
+    }
+
+    public static function generateCryptoCode(int $length = 10): string
+    {
+        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        $max = strlen($alphabet) - 1;
+        $out = '';
+        for ($i = 0; $i < $length; $i++) {
+            $out .= $alphabet[random_int(0, $max)];
+        }
+        return $out;
     }
 
     public static function hashToken(string $token): string
@@ -63,8 +74,146 @@ class Security
                 Response::error('Terlalu banyak permintaan. Coba lagi dalam 1 menit.', 'RATE_LIMITED', 429);
             }
         } catch (Throwable) {
-            // Non-fatal if rate_limits table not yet migrated
         }
+    }
+
+    /**
+     * Optional timestamp + nonce anti-replay guard for sensitive POST/DELETE calls.
+     * Enforces replay protection whenever client supplies X-Request-Nonce & X-Request-Timestamp.
+     */
+    public static function verifyAntiReplay(PDO $pdo): void
+    {
+        $ts = trim((string)($_SERVER['HTTP_X_REQUEST_TIMESTAMP'] ?? ''));
+        $nonce = trim((string)($_SERVER['HTTP_X_REQUEST_NONCE'] ?? ''));
+        if ($ts === '' || $nonce === '') {
+            return;
+        }
+        $tsInt = (int)$ts;
+        if (abs(time() - $tsInt) > 300) {
+            Response::error('Permintaan kedaluwarsa. Periksa jam perangkat Anda lalu coba lagi.', 'REPLAY_TIMESTAMP_EXPIRED', 400);
+        }
+        $bucket = 'nonce:' . substr(preg_replace('/[^A-Za-z0-9_-]/', '', $nonce), 0, 80);
+        try {
+            $check = $pdo->prepare('SELECT hit_count FROM rate_limits WHERE bucket_key = :k LIMIT 1');
+            $check->execute([':k' => $bucket]);
+            if ($check->fetchColumn()) {
+                Response::error('Permintaan duplikat terdeteksi (anti-replay).', 'REPLAY_DETECTED', 409);
+            }
+            $pdo->prepare('INSERT INTO rate_limits (bucket_key, hit_count, window_start) VALUES (:k, 1, NOW())')
+                ->execute([':k' => $bucket]);
+        } catch (Throwable) {
+        }
+    }
+
+    /**
+     * Server-side Risk Assessment Engine (Section E).
+     * Never blocks solely because Developer Options is enabled.
+     * Evaluates root/debugger/tamper/signature/integrity signals against admin-configured policies:
+     * allow | warn | limit_trx | extra_verify | block_login
+     */
+    public static function evaluateDeviceRisk(PDO $pdo, array $app, array $headers, ?int $userId, string $context = 'general'): array
+    {
+        $settings = $app['settings'] ?? [];
+        $flagsRaw = strtolower((string)($headers['security_flags'] ?? ''));
+        $flags = array_filter(array_map('trim', explode(',', $flagsRaw)));
+        $apkSig = strtoupper(trim((string)($headers['app_signature'] ?? '')));
+        $expectedSig = strtoupper(trim((string)($settings['apk_expected_sha256'] ?? '')));
+
+        $triggers = [];
+        if (in_array('root', $flags, true)) {
+            $triggers['root'] = (string)($settings['risk_policy_root'] ?? 'warn');
+        }
+        if (in_array('debugger', $flags, true)) {
+            $triggers['debugger'] = (string)($settings['risk_policy_debugger'] ?? 'limit_trx');
+        }
+        if (in_array('tamper', $flags, true) || in_array('hook', $flags, true)) {
+            $triggers['tamper'] = (string)($settings['risk_policy_tamper'] ?? 'block_login');
+        }
+        if (in_array('integrity_fail', $flags, true)) {
+            $triggers['integrity_fail'] = (string)($settings['risk_policy_integrity_fail'] ?? 'warn');
+        }
+        if ($expectedSig !== '' && $apkSig !== '' && !hash_equals($expectedSig, $apkSig)) {
+            $triggers['signature_mismatch'] = (string)($settings['risk_policy_tamper'] ?? 'block_login');
+        }
+
+        if (empty($triggers)) {
+            return ['action' => 'allow', 'triggers' => [], 'warning' => null];
+        }
+
+        $severityOrder = ['allow' => 0, 'warn' => 1, 'extra_verify' => 2, 'limit_trx' => 3, 'block_login' => 4];
+        $highest = 'allow';
+        foreach ($triggers as $act) {
+            if (($severityOrder[$act] ?? 0) > ($severityOrder[$highest] ?? 0)) {
+                $highest = $act;
+            }
+        }
+
+        self::logSecurityEvent($pdo, $userId, $headers['device_uuid'] ?? '', implode(',', array_keys($triggers)), $highest, [
+            'context' => $context,
+            'flags' => $flags,
+            'app_version' => $headers['app_version'] ?? '',
+        ]);
+
+        if ($highest === 'block_login' && in_array($context, ['login', 'register', 'transaction', 'topup', 'daget'], true)) {
+            Response::error(
+                'Perangkat Anda tidak memenuhi kebijakan keamanan Skyzz Pedia (' . implode(', ', array_keys($triggers)) . '). Hubungi support jika ini kekeliruan.',
+                'SECURITY_POLICY_BLOCKED',
+                403,
+                ['policy_action' => $highest, 'triggers' => array_keys($triggers)]
+            );
+        }
+        if ($highest === 'limit_trx' && in_array($context, ['transaction', 'daget'], true)) {
+            Response::error(
+                'Transaksi dibatasi pada perangkat dengan indikator risiko tinggi (' . implode(', ', array_keys($triggers)) . ').',
+                'SECURITY_TRX_LIMITED',
+                403,
+                ['policy_action' => $highest, 'triggers' => array_keys($triggers)]
+            );
+        }
+
+        $warning = $highest !== 'allow'
+            ? 'Peringatan keamanan perangkat terdeteksi (' . implode(', ', array_keys($triggers)) . ').'
+            : null;
+        return ['action' => $highest, 'triggers' => array_keys($triggers), 'warning' => $warning];
+    }
+
+    public static function logSecurityEvent(PDO $pdo, ?int $userId, string $deviceUuid, string $eventType, string $actionTaken, array $meta = []): void
+    {
+        try {
+            $pdo->prepare(
+                'INSERT INTO security_events (user_id, device_uuid, event_type, action_taken, ip_address, meta_json)
+                 VALUES (:uid, :dev, :et, :act, :ip, :meta)'
+            )->execute([
+                ':uid' => $userId,
+                ':dev' => mb_substr($deviceUuid, 0, 100),
+                ':et' => mb_substr($eventType, 0, 80),
+                ':act' => mb_substr($actionTaken, 0, 40),
+                ':ip' => self::clientIp(),
+                ':meta' => json_encode($meta),
+            ]);
+        } catch (Throwable) {
+        }
+    }
+
+    /** Prevent open redirect to foreign untrusted domains */
+    public static function assertSafeInternalTarget(string $target, string $baseUrl): string
+    {
+        $t = trim($target);
+        if ($t === '') {
+            return '/';
+        }
+        if (str_starts_with($t, '/')) {
+            return str_starts_with($t, '//') ? '/' : $t;
+        }
+        $baseHost = strtolower((string)(parse_url($baseUrl, PHP_URL_HOST) ?: 'app.septianfr.web.id'));
+        $parsed = parse_url($t);
+        if (!$parsed || empty($parsed['host']) || strtolower((string)($parsed['scheme'] ?? '')) !== 'https') {
+            Response::error('Target URL tidak valid atau tidak menggunakan HTTPS', 'INVALID_TARGET_URL', 400);
+        }
+        if (strtolower((string)$parsed['host']) !== $baseHost) {
+            Response::error('Open redirect ke domain asing dilarang oleh kebijakan keamanan', 'OPEN_REDIRECT_BLOCKED', 400);
+        }
+        return $t;
     }
 
     public static function assertExternalProviderUrl(string $url, array $allowedHosts): string

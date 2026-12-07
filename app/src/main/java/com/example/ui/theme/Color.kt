@@ -2,22 +2,23 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Skyzz Pedia SP Brand Palette (derived from SP Blue & Orange Logo)
+// Skyzz Pedia Modern Fintech Palette (Navy + Electric Blue + Sky Accent + Clean Neutral Surfaces)
+val SkyzzNavy = Color(0xFF0A2540)
 val SkyzzBlue = Color(0xFF1B8EF2)
-val SkyzzCobalt = Color(0xFF0B4D8C)
-val SkyzzIce = Color(0xFFE8F4FE)
+val SkyzzSky = Color(0xFF0EA5E9)
+val SkyzzIce = Color(0xFFE6F4FE)
 val SkyzzOrange = Color(0xFFFF6B00)
-val SkyzzOrangeSoft = Color(0xFFFFF1E6)
+val SkyzzOrangeSoft = Color(0xFFFFF2E8)
 
-val SurfaceLight = Color(0xFFF4F8FC)
+val SurfaceLight = Color(0xFFF3F6FA)
 val CardWhite = Color(0xFFFFFFFF)
-val InkDark = Color(0xFF0F1F33)
-val InkMuted = Color(0xFF5A6D82)
-val BorderSoft = Color(0xFFE1EBF5)
+val InkDark = Color(0xFF0A1929)
+val InkMuted = Color(0xFF52657A)
+val BorderSoft = Color(0xFFDFE7F1)
 
-val SurfaceDark = Color(0xFF091422)
-val CardDark = Color(0xFF102236)
-val InkLight = Color(0xFFF0F6FC)
+val SurfaceDark = Color(0xFF06111F)
+val CardDark = Color(0xFF0E1F35)
+val InkLight = Color(0xFFF1F6FC)
 
 val StatusSuccess = Color(0xFF10B981)
 val StatusSuccessBg = Color(0xFFECFDF5)

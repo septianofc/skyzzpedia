@@ -13,6 +13,10 @@ class AuthController
         $b = Response::jsonBody();
         $app = AuthMiddleware::getAppConfig($pdo);
         $settings = $app['settings'] ?? [];
+        if (($settings['registration_enabled'] ?? '1') !== '1') {
+            Response::error('Registrasi akun baru sedang ditutup sementara oleh admin', 'REGISTRATION_DISABLED', 403);
+        }
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'register');
 
         $fullName = trim((string)($b['full_name'] ?? ''));
         $email = strtolower(trim((string)($b['email'] ?? '')));
@@ -90,7 +94,11 @@ class AuthController
     /** POST /api/v1/auth/login */
     public static function login(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'auth_login', 30);
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $maxLogin = max(5, (int)($app['settings']['max_login_attempts'] ?? 10));
+        Security::enforceRateLimit($pdo, 'auth_login', $maxLogin);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'login');
+
         $b = Response::jsonBody();
         $identity = strtolower(trim((string)($b['identifier'] ?? $b['email'] ?? $b['identity'] ?? '')));
         $password = (string)($b['password'] ?? '');
@@ -110,8 +118,22 @@ class AuthController
         if ($user['status'] === 'pending_moderation') {
             Response::error('Akun Anda masih menunggu moderasi admin', 'ACCOUNT_PENDING', 403);
         }
-        if ($user['status'] !== 'active') {
-            Response::error('Akun Anda sedang dinonaktifkan atau dihapus', 'ACCOUNT_SUSPENDED', 403);
+        if ($user['status'] === 'deleted') {
+            Response::error('Akun ini telah dihapus permanen dan tidak dapat digunakan kembali', 'ACCOUNT_DELETED', 403);
+        }
+        if ($user['status'] === 'suspended') {
+            Response::error('Akun Anda sedang dinonaktifkan oleh administrator', 'ACCOUNT_SUSPENDED', 403, [
+                'account_status' => [
+                    'status' => 'suspended',
+                    'email' => $user['email'],
+                    'reason' => $user['suspension_reason'] ?: 'Pelanggaran ketentuan layanan Skyzz Pedia',
+                    'suspension_type' => $user['suspension_type'] ?: 'temporary',
+                    'suspended_at' => $user['suspended_at'] ?: $user['updated_at'],
+                    'can_appeal' => true,
+                    'support_whatsapp' => $app['admin_whatsapp'] ?? '',
+                    'support_email' => $app['admin_email'] ?? '',
+                ],
+            ]);
         }
 
         $session = self::issueSession($pdo, (int)$user['id'], $b);
@@ -339,17 +361,106 @@ class AuthController
         Response::ok(['verified' => true], 'PIN valid');
     }
 
-    /** POST /api/v1/auth/account-deletion */
+    /** POST /api/v1/auth/appeal — Submit account reactivation appeal for suspended accounts */
+    public static function submitAppeal(PDO $pdo): never
+    {
+        Security::enforceRateLimit($pdo, 'auth_appeal', 5);
+        $b = Response::jsonBody();
+        $email = strtolower(trim((string)($b['email'] ?? '')));
+        $message = trim((string)($b['message'] ?? ''));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($message) < 10) {
+            Response::error('Masukkan email akun dan penjelasan banding minimal 10 karakter', 'INVALID_APPEAL', 422);
+        }
+        $stmt = $pdo->prepare('SELECT id, status FROM users WHERE email = :e LIMIT 1');
+        $stmt->execute([':e' => $email]);
+        $u = $stmt->fetch();
+        if (!$u || $u['status'] !== 'suspended') {
+            Response::error('Akun tidak ditemukan atau tidak dalam status dinonaktifkan', 'APPEAL_NOT_ELIGIBLE', 404);
+        }
+        $pdo->prepare('INSERT INTO account_appeals (user_id, email, message, status) VALUES (:uid, :e, :m, "pending")')
+            ->execute([':uid' => $u['id'], ':e' => $email, ':m' => mb_substr($message, 0, 1500)]);
+        Response::ok(['submitted' => true], 'Permintaan banding Anda telah dikirim dan akan ditinjau oleh admin.', 201);
+    }
+
+    /**
+     * POST /api/v1/auth/account-deletion — Automatic Immediate Account Deletion (Section D)
+     * Verifies password or PIN, revokes all sessions immediately, removes PII/devices/FCM/photo,
+     * preserves legally required financial records in anonymized form, and logs deletion audit.
+     */
     public static function requestAccountDeletion(PDO $pdo): never
     {
+        Security::enforceRateLimit($pdo, 'auth_delete', 5);
         $user = AuthMiddleware::requireUser($pdo);
         $b = Response::jsonBody();
-        $reason = trim((string)($b['reason'] ?? 'Permintaan penghapusan akun dari aplikasi'));
+        $reason = trim((string)($b['reason'] ?? 'Penghapusan akun otomatis oleh pengguna'));
+        $password = (string)($b['password'] ?? '');
+        $pin = trim((string)($b['pin'] ?? ''));
 
-        $pdo->prepare('INSERT INTO account_deletion_requests (user_id, email, reason, status) VALUES (:uid, :e, :r, "pending")')
-            ->execute([':uid' => $user['id'], ':e' => $user['email'], ':r' => mb_substr($reason, 0, 500)]);
+        $credStmt = $pdo->prepare('SELECT password_hash, app_pin_hash, photo_url FROM users WHERE id = :id LIMIT 1');
+        $credStmt->execute([':id' => $user['id']]);
+        $cred = $credStmt->fetch();
+        if (!$cred) {
+            Response::error('Akun sudah tidak tersedia', 'USER_NOT_FOUND', 404);
+        }
 
-        Response::ok(['requested' => true], 'Permintaan penghapusan akun berhasil dicatat. Tim kami akan memproses maksimal 7 hari kerja.');
+        $verified = false;
+        if ($password !== '' && Security::verifyPassword($password, (string)$cred['password_hash'])) {
+            $verified = true;
+        } elseif ($pin !== '' && !empty($cred['app_pin_hash']) && Security::verifyPassword($pin, (string)$cred['app_pin_hash'])) {
+            $verified = true;
+        }
+        if (!$verified) {
+            Response::error('Konfirmasi password atau PIN aplikasi Anda untuk menghapus akun secara permanen', 'REAUTH_REQUIRED', 403);
+        }
+
+        $uid = (int)$user['id'];
+        $emailHash = hash('sha256', strtolower((string)$user['email']));
+
+        // Delete local uploaded avatar safely if present
+        if (!empty($cred['photo_url']) && str_starts_with((string)$cred['photo_url'], '/uploads/avatars/')) {
+            $baseUpload = realpath(Database::config()['security']['upload_dir'] ?? '');
+            $filePath = $baseUpload ? realpath($baseUpload . '/avatars/' . basename((string)$cred['photo_url'])) : false;
+            if ($baseUpload && $filePath && str_starts_with($filePath, $baseUpload . DIRECTORY_SEPARATOR) && is_file($filePath)) {
+                @unlink($filePath);
+            }
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :uid')->execute([':uid' => $uid]);
+            $pdo->prepare('DELETE FROM user_devices WHERE user_id = :uid')->execute([':uid' => $uid]);
+            $pdo->prepare('DELETE FROM firebase_devices WHERE user_id = :uid')->execute([':uid' => $uid]);
+
+            $anonEmail = 'deleted_' . $uid . '_' . bin2hex(random_bytes(4)) . '@deleted.local';
+            $pdo->prepare(
+                'UPDATE users SET full_name = "Pengguna Dihapus", email = :em, phone = NULL,
+                                  password_hash = "!DELETED!", app_pin_hash = NULL, trx_pin_hash = NULL,
+                                  photo_url = NULL, google_sub = NULL, biometric_enabled = 0,
+                                  status = "deleted", suspension_reason = NULL
+                 WHERE id = :uid'
+            )->execute([':em' => $anonEmail, ':uid' => $uid]);
+
+            $pdo->prepare(
+                'INSERT INTO account_deletion_logs (original_user_id, email_hash, reason, source, ip_address)
+                 VALUES (:uid, :eh, :r, "app_auto", :ip)'
+            )->execute([':uid' => $uid, ':eh' => $emailHash, ':r' => mb_substr($reason, 0, 500), ':ip' => Security::clientIp()]);
+
+            $pdo->prepare(
+                'INSERT INTO account_deletion_requests (user_id, email, reason, status, processed_at)
+                 VALUES (:uid, :e, :r, "completed", NOW())'
+            )->execute([':uid' => $uid, ':e' => $emailHash, ':r' => mb_substr($reason, 0, 500)]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            Security::logError($pdo, 'account_deletion', $e->getMessage(), ['user_id' => $uid]);
+            Response::error('Gagal memproses penghapusan akun otomatis', 'DELETE_FAILED', 500);
+        }
+
+        Response::ok([
+            'deleted' => true,
+            'logged_out' => true,
+        ], 'Akun Anda telah dihapus permanen secara otomatis dan seluruh sesi telah dicabut.');
     }
 
     /** GET /api/v1/membership */

@@ -369,6 +369,205 @@ class AdminSystemController
         Response::ok(['deleted' => true], 'Akun admin dihapus');
     }
 
+    /** POST /api/v1/admin/appeals/{id}/process */
+    public static function processAppeal(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin', 'cs'], true);
+        $b = Response::jsonBody();
+        $decision = ($b['status'] ?? '') === 'approved' ? 'approved' : 'rejected';
+        $reply = trim((string)($b['admin_response'] ?? ''));
+
+        $stmt = $pdo->prepare('SELECT * FROM account_appeals WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        $ap = $stmt->fetch();
+        if (!$ap) {
+            Response::error('Permintaan banding tidak ditemukan', 'APPEAL_NOT_FOUND', 404);
+        }
+
+        $pdo->prepare('UPDATE account_appeals SET status = :st, admin_response = :rep, processed_by = :aid, processed_at = NOW() WHERE id = :id')
+            ->execute([':st' => $decision, ':rep' => $reply ?: ($decision === 'approved' ? 'Banding disetujui, akun diaktifkan kembali.' : 'Banding ditolak.'), ':aid' => $admin['id'], ':id' => $id]);
+
+        if ($decision === 'approved' && !empty($ap['user_id'])) {
+            $pdo->prepare('UPDATE users SET status = "active", suspension_reason = NULL, suspension_type = NULL, suspended_at = NULL WHERE id = :uid')
+                ->execute([':uid' => $ap['user_id']]);
+        }
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'appeal_' . $decision, "Banding #{$id} ({$ap['email']}) -> {$decision}");
+        Response::ok(['id' => $id, 'status' => $decision], $decision === 'approved' ? 'Banding disetujui dan akun diaktifkan kembali' : 'Banding ditolak');
+    }
+
+    /** POST /api/v1/admin/devices/{id}/toggle */
+    public static function toggleDeviceBlock(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $stmt = $pdo->prepare('SELECT * FROM user_devices WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        $dev = $stmt->fetch();
+        if (!$dev) {
+            Response::error('Perangkat tidak ditemukan', 'DEVICE_NOT_FOUND', 404);
+        }
+        $next = !empty($dev['is_blocked']) ? 0 : 1;
+        $pdo->prepare('UPDATE user_devices SET is_blocked = :b WHERE id = :id')->execute([':b' => $next, ':id' => $id]);
+        if ($next === 1) {
+            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE device_uuid = :du')->execute([':du' => $dev['device_uuid']]);
+        }
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], $next ? 'device_block' : 'device_unblock', "Device {$dev['device_uuid']} -> " . ($next ? 'BLOCKED' : 'ACTIVE'));
+        Response::ok(['id' => $id, 'is_blocked' => (bool)$next], $next ? 'Perangkat diblokir & sesi dicabut' : 'Blokir perangkat dibuka');
+    }
+
+    /** POST /api/v1/admin/dagets/save */
+    public static function saveDaget(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin', 'finance'], true);
+        $b = Response::jsonBody();
+        $id = (int)($b['id'] ?? 0);
+        $title = trim((string)($b['title'] ?? ''));
+        $note = trim((string)($b['note'] ?? ''));
+        $splitType = ($b['split_type'] ?? 'random') === 'equal' ? 'equal' : 'random';
+        $totalAmount = max(1000, (int)($b['total_amount'] ?? 0));
+        $maxClaims = max(1, min(1000, (int)($b['max_claims'] ?? 10)));
+        $status = in_array($b['status'] ?? 'active', ['active', 'paused', 'depleted', 'expired', 'disabled'], true) ? $b['status'] : 'active';
+        $expiresAt = trim((string)($b['expires_at'] ?? ''));
+        $pinPlain = preg_replace('/[^0-9]/', '', (string)($b['pin'] ?? ''));
+
+        if ($title === '') {
+            Response::error('Judul Skyzz Daget wajib diisi', 'INVALID_DAGET', 422);
+        }
+
+        if ($id > 0) {
+            $sets = ['title = :t', 'note = :n', 'status = :st', 'expires_at = :ex'];
+            $params = [':t' => $title, ':n' => $note ?: null, ':st' => $status, ':ex' => $expiresAt ?: null, ':id' => $id];
+            if ($pinPlain !== '' && strlen($pinPlain) >= 4) {
+                $sets[] = 'pin_hash = :ph';
+                $params[':ph'] = Security::hashPassword($pinPlain);
+            }
+            $pdo->prepare('UPDATE dagets SET ' . implode(', ', $sets) . ' WHERE id = :id')->execute($params);
+            AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_update', "Update Daget #{$id} ({$status})");
+            Response::ok(['id' => $id], 'Skyzz Daget diperbarui');
+        }
+
+        $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', trim((string)($b['code'] ?? ''))));
+        if (strlen($code) < 6) {
+            $code = 'DG' . Security::generateCryptoCode(10);
+        }
+        $pdo->prepare(
+            'INSERT INTO dagets (code, creator_type, creator_admin_id, title, note, total_amount, remaining_amount, max_claims, split_type, pin_hash, status, expires_at)
+             VALUES (:c, "admin", :aid, :t, :n, :ta, :ra, :mc, :sp, :ph, :st, :ex)'
+        )->execute([
+            ':c' => $code, ':aid' => $admin['id'], ':t' => $title, ':n' => $note ?: null,
+            ':ta' => $totalAmount, ':ra' => $totalAmount, ':mc' => $maxClaims, ':sp' => $splitType,
+            ':ph' => ($pinPlain !== '' && strlen($pinPlain) >= 4) ? Security::hashPassword($pinPlain) : null,
+            ':st' => $status, ':ex' => $expiresAt ?: null,
+        ]);
+        $newId = (int)$pdo->lastInsertId();
+        $baseUrl = rtrim((string)(Database::config()['base_url'] ?? 'https://app.septianfr.web.id'), '/');
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_create', "Buat Daget {$code} Rp {$totalAmount}");
+        Response::ok(['id' => $newId, 'code' => $code, 'share_url' => $baseUrl . '/daget/' . $code], 'Skyzz Daget berhasil dibuat', 201);
+    }
+
+    /** DELETE /api/v1/admin/dagets/{id} */
+    public static function deleteDaget(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $pdo->prepare('UPDATE dagets SET status = "disabled" WHERE id = :id')->execute([':id' => $id]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_disable', "Nonaktifkan Daget #{$id}");
+        Response::ok(['disabled' => true], 'Skyzz Daget dinonaktifkan');
+    }
+
+    /** POST /api/v1/admin/deeplinks/save */
+    public static function saveDeeplink(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $b = Response::jsonBody();
+        $id = (int)($b['id'] ?? 0);
+        $alias = strtolower(preg_replace('/[^a-zA-Z0-9_-]/', '', trim((string)($b['alias'] ?? ''))));
+        $targetType = trim((string)($b['target_type'] ?? 'page'));
+        $targetValue = trim((string)($b['target_value'] ?? 'beranda'));
+
+        if ($alias === '') {
+            $alias = strtolower(Security::generateCryptoCode(8));
+        }
+        if (!Security::assertSafeInternalTarget($targetType, $targetValue)) {
+            Response::error('Target deep link tidak diizinkan (anti open-redirect)', 'UNSAFE_TARGET', 422);
+        }
+
+        $params = [
+            ':al' => $alias,
+            ':tt' => $targetType,
+            ':tv' => $targetValue,
+            ':tl' => trim((string)($b['title'] ?? $alias)),
+            ':cp' => trim((string)($b['campaign'] ?? '')) ?: null,
+            ':us' => trim((string)($b['utm_source'] ?? '')) ?: null,
+            ':um' => trim((string)($b['utm_medium'] ?? '')) ?: null,
+            ':uc' => trim((string)($b['utm_campaign'] ?? '')) ?: null,
+            ':mu' => !empty($b['max_uses']) ? max(1, (int)$b['max_uses']) : null,
+            ':ot' => !empty($b['one_time']) ? 1 : 0,
+            ':ex' => trim((string)($b['expires_at'] ?? '')) ?: null,
+            ':ac' => isset($b['is_active']) ? (int)(bool)$b['is_active'] : 1,
+        ];
+
+        if ($id > 0) {
+            $params[':id'] = $id;
+            $pdo->prepare(
+                'UPDATE deeplinks SET alias=:al, target_type=:tt, target_value=:tv, title=:tl, campaign=:cp,
+                 utm_source=:us, utm_medium=:um, utm_campaign=:uc, max_uses=:mu, one_time=:ot, expires_at=:ex, is_active=:ac
+                 WHERE id=:id'
+            )->execute($params);
+        } else {
+            $params[':cb'] = $admin['id'];
+            $pdo->prepare(
+                'INSERT INTO deeplinks (alias, target_type, target_value, title, campaign, utm_source, utm_medium, utm_campaign, max_uses, one_time, expires_at, is_active, created_by)
+                 VALUES (:al, :tt, :tv, :tl, :cp, :us, :um, :uc, :mu, :ot, :ex, :ac, :cb)'
+            )->execute($params);
+            $id = (int)$pdo->lastInsertId();
+        }
+        $baseUrl = rtrim((string)(Database::config()['base_url'] ?? 'https://app.septianfr.web.id'), '/');
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'deeplink_save', "Simpan Deep Link /open/{$alias} -> {$targetType}:{$targetValue}");
+        Response::ok(['id' => $id, 'alias' => $alias, 'url' => $baseUrl . '/open/' . $alias], 'Deep Link berhasil disimpan');
+    }
+
+    /** DELETE /api/v1/admin/deeplinks/{id} */
+    public static function deleteDeeplink(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $pdo->prepare('DELETE FROM deeplinks WHERE id = :id')->execute([':id' => $id]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'deeplink_delete', "Hapus Deep Link #{$id}");
+        Response::ok(['deleted' => true], 'Deep Link dihapus');
+    }
+
+    /** GET /api/v1/admin/backup/export — Lightweight SQL backup download for cPanel */
+    public static function exportBackupSql(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin']);
+        $tables = [
+            'app_configs', 'app_settings', 'memberships', 'categories', 'products',
+            'payment_methods', 'custom_pages', 'custom_navigation', 'announcements', 'deeplinks', 'dagets',
+        ];
+        $sql = "-- Skyzz Pedia SQL Configuration Backup\n-- Generated: " . date('Y-m-d H:i:s') . " WIB\n\nSET FOREIGN_KEY_CHECKS=0;\n\n";
+        foreach ($tables as $t) {
+            try {
+                $rows = $pdo->query("SELECT * FROM `{$t}` LIMIT 1000")->fetchAll();
+                if (empty($rows)) {
+                    continue;
+                }
+                $sql .= "-- Table: {$t}\n";
+                foreach ($rows as $row) {
+                    $cols = array_map(static fn ($c) => "`{$c}`", array_keys($row));
+                    $vals = array_map(static fn ($v) => $v === null ? 'NULL' : $pdo->quote((string)$v), array_values($row));
+                    $sql .= "REPLACE INTO `{$t}` (" . implode(',', $cols) . ") VALUES (" . implode(',', $vals) . ");\n";
+                }
+                $sql .= "\n";
+            } catch (Throwable) {
+            }
+        }
+        $sql .= "SET FOREIGN_KEY_CHECKS=1;\n";
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'backup_export', 'Download backup SQL konfigurasi');
+        header('Content-Type: application/sql; charset=utf-8');
+        header('Content-Disposition: attachment; filename="skyzz_pedia_backup_' . date('Ymd_His') . '.sql"');
+        echo $sql;
+        exit;
+    }
+
     /** GET /api/v1/admin/system-diagnostics */
     public static function systemDiagnostics(PDO $pdo): never
     {
@@ -376,6 +575,9 @@ class AdminSystemController
         $cfg = Database::config();
         $root = $cfg['hosting_root'];
         $dbTest = Database::testConnection();
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $st = $app['settings'] ?? [];
+        $hasAssetlinks = trim((string)($st['assetlinks_sha256_fingerprints'] ?? '')) !== '';
         Response::ok([
             'php_version' => PHP_VERSION,
             'hosting_root' => $root,
@@ -389,6 +591,7 @@ class AdminSystemController
                 ['name' => 'Folder uploads/ writable', 'ok' => is_writable($cfg['security']['upload_dir'])],
                 ['name' => 'Ekstensi cURL', 'ok' => extension_loaded('curl')],
                 ['name' => 'Ekstensi OpenSSL', 'ok' => extension_loaded('openssl')],
+                ['name' => 'Android App Links SHA-256 terisi', 'ok' => $hasAssetlinks],
                 ['name' => 'Installer sudah dihapus (aman)', 'ok' => !file_exists($root . '/install.php')],
             ],
             'cron_command' => '/usr/local/bin/php ' . $root . '/cron/runner.php >/dev/null 2>&1',
@@ -414,6 +617,8 @@ class AdminSystemController
             $pdo->exec('DELETE FROM api_logs WHERE created_at < DATE_SUB(NOW(), INTERVAL 7 DAY)');
         } elseif ($target === 'error_logs') {
             $pdo->exec('TRUNCATE TABLE error_logs');
+        } elseif ($target === 'security_events') {
+            $pdo->exec('DELETE FROM security_events WHERE created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)');
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'logs_clear', 'Bersihkan log: ' . $target);
         Response::ok(['cleared' => $target], 'Log berhasil dibersihkan');

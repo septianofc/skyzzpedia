@@ -1,0 +1,109 @@
+package com.example
+
+import com.example.core.AppLinkRoute
+import com.example.core.BluetoothPrinterManager
+import com.example.core.ReceiptPayload
+import com.example.core.SecurityAuditor
+import com.example.core.SkyzzFormatters
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SkyzzPediaUnitTest {
+
+    @Test
+    fun parseAppLinkUrl_validOpenAlias() {
+        val route = SkyzzFormatters.parseAppLinkUrl("https://app.septianfr.web.id/open/promo-lebaran")
+        assertEquals(AppLinkRoute.OpenAlias("promo-lebaran"), route)
+    }
+
+    @Test
+    fun parseAppLinkUrl_validOpenDagetAndDirectDaget() {
+        val route1 = SkyzzFormatters.parseAppLinkUrl("https://app.septianfr.web.id/open/daget/DG9988AA")
+        val route2 = SkyzzFormatters.parseAppLinkUrl("https://app.septianfr.web.id/daget/DG9988AA")
+        assertEquals(AppLinkRoute.OpenDaget("DG9988AA"), route1)
+        assertEquals(AppLinkRoute.OpenDaget("DG9988AA"), route2)
+    }
+
+    @Test
+    fun parseAppLinkUrl_validCustomPage() {
+        val route1 = SkyzzFormatters.parseAppLinkUrl("https://app.septianfr.web.id/kustom/beranda")
+        val route2 = SkyzzFormatters.parseAppLinkUrl("https://app.septianfr.web.id/open/page/promo")
+        assertEquals(AppLinkRoute.OpenCustomPage("beranda"), route1)
+        assertEquals(AppLinkRoute.OpenCustomPage("promo"), route2)
+    }
+
+    @Test
+    fun parseAppLinkUrl_rejectsUntrustedHostsAndSchemes() {
+        assertNull(SkyzzFormatters.parseAppLinkUrl("http://app.septianfr.web.id/daget/DG1234"))
+        assertNull(SkyzzFormatters.parseAppLinkUrl("https://evil.example.com/daget/DG1234"))
+        assertNull(SkyzzFormatters.parseAppLinkUrl("https://app.septianfr.web.id/unknown/abc"))
+        assertNull(SkyzzFormatters.parseAppLinkUrl(null))
+    }
+
+    @Test
+    fun extractDagetCodeFromInput_handlesRawAndUrl() {
+        assertEquals("DGABC123", SkyzzFormatters.extractDagetCodeFromInput("DGABC123"))
+        assertEquals(
+            "DGABC123",
+            SkyzzFormatters.extractDagetCodeFromInput("https://app.septianfr.web.id/daget/DGABC123?utm=wa")
+        )
+        assertEquals(
+            "DGXYZ99",
+            SkyzzFormatters.extractDagetCodeFromInput("  https://app.septianfr.web.id/daget/DGXYZ99/  ")
+        )
+    }
+
+    @Test
+    fun formatReceiptFilename_sanitizesAndMatchesRequiredPattern() {
+        assertEquals("SkyzzPedia_Receipt_TRX-2026_01.pdf", SkyzzFormatters.formatReceiptFilename("TRX-2026_01", "pdf"))
+        assertEquals("SkyzzPedia_Receipt_TOPUP99.png", SkyzzFormatters.formatReceiptFilename("TOPUP/../../99", "png"))
+        assertEquals("SkyzzPedia_Receipt_TRX.pdf", SkyzzFormatters.formatReceiptFilename("!!!", "pdf"))
+    }
+
+    @Test
+    fun securityAuditor_sanitizeFlagsExcludesDeveloperOptionsAndUnknowns() {
+        val result = SecurityAuditor.sanitizeFlags(
+            listOf("ROOTED", "developer_options", "usb_debugging", "emulator", "rooted", "random_flag")
+        )
+        assertEquals(listOf("rooted", "emulator"), result)
+        assertFalse(result.contains("developer_options"))
+        assertFalse(result.contains("usb_debugging"))
+    }
+
+    @Test
+    fun bluetoothPrinter_buildEscPosBytesProducesValidPayloadFor58mmAnd80mm() {
+        val payload = ReceiptPayload(
+            receiptId = "TRX-1001",
+            type = "transaction",
+            title = "Struk Transaksi PPOB",
+            storeName = "Skyzz Pedia",
+            header = "SKYZZ PEDIA — STRUK RESMI",
+            footer = "Terima kasih.",
+            supportText = "https://app.septianfr.web.id",
+            paperSize = "58mm",
+            showQr = true,
+            qrPayload = "https://app.septianfr.web.id/open/receipt/TRX-1001",
+            status = "SUKSES",
+            amountFormatted = "Rp 25.000",
+            createdAt = "2026-12-07 10:00:00",
+            rows = listOf(
+                "ID Transaksi" to "TRX-1001",
+                "Produk" to "Pulsa Telkomsel 25K",
+                "Tujuan" to "081234567890"
+            )
+        )
+        val bytes58 = BluetoothPrinterManager.buildEscPosBytes(payload, 58)
+        val bytes80 = BluetoothPrinterManager.buildEscPosBytes(payload, 80)
+
+        assertTrue(bytes58.isNotEmpty())
+        assertTrue(bytes80.isNotEmpty())
+        assertEquals(0x1B.toByte(), bytes58[0])
+        assertEquals(0x40.toByte(), bytes58[1])
+        assertEquals(0x1B.toByte(), bytes80[0])
+        assertEquals(0x40.toByte(), bytes80[1])
+        assertTrue(bytes80.size > bytes58.size)
+    }
+}

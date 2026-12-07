@@ -26,7 +26,7 @@
 
     // Live cPanel Subdomain Diagnostic & API Tester Card
     const probeResult = el('div', { class: 'muted', style: 'margin-top:8px;font-family:monospace;font-size:12px' });
-    const testEndpoints = ['/api/v1/app/health', '/api/v1/app/config', '/api/v1/categories', '/api/v1/products', '/kustom/beranda'];
+    const testEndpoints = ['/api/v1/app/health', '/api/v1/app/config', '/api/v1/categories', '/api/v1/products', '/kustom/beranda', '/.well-known/assetlinks.json'];
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
         el('h3', { text: 'Status Server Subdomain & Uji Endpoint APK' }),
@@ -122,8 +122,12 @@
       ]),
       el('div', { class: 'form-row-3' }, [
         fieldSelect('Tier Membership', 'membership_id', memberships, 1),
-        fieldSelect('Status Akun', 'status', [['active', 'Aktif'], ['pending_moderation', 'Moderasi'], ['suspended', 'Suspend'], ['deleted', 'Dihapus']], 'active'),
+        fieldSelect('Status Akun', 'status', [['active', 'Aktif'], ['pending_moderation', 'Moderasi'], ['suspended', 'Suspend / Dinonaktifkan'], ['deleted', 'Dihapus']], 'active'),
         fieldInput('Password Baru (kosongkan jika tidak ubah)', 'password', '', 'password'),
+      ]),
+      el('div', { class: 'form-row' }, [
+        fieldSelect('Tipe Suspend (jika Suspend)', 'suspension_type', [['temporary', 'Sementara (Bisa Banding)'], ['permanent', 'Permanen']], 'temporary'),
+        fieldInput('Alasan Penangguhan / Suspend', 'suspension_reason', ''),
       ]),
       el('div', { class: 'btn-group' }, [
         el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengguna' }),
@@ -147,6 +151,8 @@
             onClick: () => {
               form.elements.id.value = u.id; form.elements.full_name.value = u.full_name; form.elements.email.value = u.email;
               form.elements.phone.value = u.phone || ''; form.elements.membership_id.value = u.membership_id; form.elements.status.value = u.status;
+              form.elements.suspension_type.value = u.suspension_type || 'temporary';
+              form.elements.suspension_reason.value = u.suspension_reason || '';
               window.scrollTo({ top: 0, behavior: 'smooth' });
             },
           }),
@@ -295,23 +301,27 @@
       el('div', { class: 'form-row-3' }, [
         fieldSelect('Tipe Input', 'input_type', [['phone', 'Nomor HP'], ['pln', 'ID Pelanggan PLN'], ['game', 'User ID Game'], ['ewallet', 'Nomor E-Wallet'], ['text', 'Teks Bebas']], 'phone'),
         fieldInput('Label Input', 'input_label', 'Nomor Tujuan'),
-        fieldInput('Urutan', 'sort_order', '0', 'number'),
+        fieldSelect('Mode Proses Kategori', 'processing_mode', [['inherit', 'Ikuti Global/Provider'], ['manual', 'MANUAL (Verifikasi Admin)'], ['auto', 'AUTO (Kirim H2H Otomatis)']], 'inherit'),
       ]),
-      fieldCheck('Kategori Aktif', 'enabled', true),
+      el('div', { class: 'form-row' }, [
+        fieldInput('Urutan', 'sort_order', '0', 'number'),
+        fieldCheck('Kategori Aktif', 'enabled', true),
+      ]),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Kategori' }),
     ]);
 
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Tambah / Edit Kategori' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
-      makeTable(['Urutan', 'Nama', 'Slug', 'Input', 'Icon', 'Status', 'Aksi'], (d.categories || []).map((c) => [
-        c.sort_order, c.name, c.slug, `${c.input_type} (${c.input_label})`, c.icon_name, statusPill(c.enabled ? 'active' : 'inactive'),
+      makeTable(['Urutan', 'Nama', 'Slug', 'Input', 'Mode Proses', 'Status', 'Aksi'], (d.categories || []).map((c) => [
+        c.sort_order, c.name, c.slug, `${c.input_type} (${c.input_label})`, pill((c.processing_mode || 'inherit').toUpperCase(), c.processing_mode === 'auto' ? 'ok' : 'info'), statusPill(c.enabled ? 'active' : 'inactive'),
         el('div', { class: 'btn-group' }, [
           el('button', {
             class: 'btn btn-outline btn-sm', text: 'Edit',
             onClick: () => {
               form.elements.id.value = c.id; form.elements.name.value = c.name; form.elements.slug.value = c.slug;
               form.elements.icon_name.value = c.icon_name || ''; form.elements.input_type.value = c.input_type;
-              form.elements.input_label.value = c.input_label; form.elements.sort_order.value = c.sort_order;
+              form.elements.input_label.value = c.input_label; form.elements.processing_mode.value = c.processing_mode || 'inherit';
+              form.elements.sort_order.value = c.sort_order;
               form.elements.enabled.checked = Boolean(Number(c.enabled));
             },
           }),
@@ -357,10 +367,13 @@
       el('div', { class: 'form-row-3' }, [
         fieldInput('Harga Modal (Rp)', 'capital_price', p.capital_price || 0, 'number'),
         fieldInput('Harga Jual (Rp)', 'selling_price', p.selling_price || 0, 'number', { required: true }),
+        fieldSelect('Mode Proses Produk', 'processing_mode', [['inherit', 'Ikuti Kategori/Global'], ['manual', 'MANUAL (Wajib Admin)'], ['auto', 'AUTO (Otomatis H2H)']], p.processing_mode || 'inherit'),
+      ]),
+      el('div', { class: 'form-row' }, [
         fieldInput('Stok', 'stock', p.stock ?? 9999, 'number'),
+        fieldCheck('Tampilkan sebagai Produk Populer', 'is_popular', Boolean(Number(p.is_popular || 0))),
       ]),
       fieldInput('Deskripsi Produk', 'description', p.description || '', 'textarea'),
-      fieldCheck('Tampilkan sebagai Produk Populer', 'is_popular', Boolean(Number(p.is_popular || 0))),
       el('div', { class: 'btn-group' }, [
         el('button', { type: 'submit', class: 'btn btn-primary', text: p.id ? 'Update Produk' : 'Simpan Produk Baru' }),
         el('button', { type: 'button', class: 'btn btn-outline', text: 'Batal', onClick: () => { A.state.editProduct = null; A.selectMenu('produk'); } }),
@@ -439,9 +452,13 @@
           fieldInput('Password H2H (isi untuk ubah)', 'password_val', '', 'password'),
           fieldInput('Webhook Secret (isi untuk ubah)', 'webhook_secret', '', 'password'),
         ]),
-        el('div', { class: 'btn-group' }, [
+        el('div', { class: 'form-row-3' }, [
+          fieldSelect('Mode Proses Provider', 'processing_mode', [['inherit', 'Ikuti Global (Default Manual)'], ['manual', 'MANUAL'], ['auto', 'AUTO']], pr.processing_mode || 'inherit'),
           fieldCheck('Mode Sandbox', 'sandbox_mode', Boolean(Number(pr.sandbox_mode))),
-          fieldCheck('Aktif', 'enabled', Boolean(Number(pr.enabled))),
+          fieldCheck('Maintenance Provider', 'maintenance_mode', Boolean(Number(pr.maintenance_mode || 0))),
+        ]),
+        el('div', { class: 'btn-group' }, [
+          fieldCheck('Provider Aktif', 'enabled', Boolean(Number(pr.enabled))),
         ]),
         el('div', { class: 'btn-group' }, [
           el('button', { type: 'submit', class: 'btn btn-primary btn-sm', text: 'Simpan Kredensial' }),
@@ -609,8 +626,9 @@
       el('div', { class: 'form-row-3' }, [
         fieldInput('Minimal (Rp)', 'min_amount', '10000', 'number'),
         fieldInput('Maksimal (Rp)', 'max_amount', '10000000', 'number'),
-        fieldInput('URL Gambar QRIS', 'qris_image_url', ''),
+        fieldSelect('Mode Top Up', 'topup_mode', [['inherit', 'Ikuti Global (Default Manual)'], ['manual', 'MANUAL'], ['auto', 'AUTO']], 'inherit'),
       ]),
+      fieldInput('URL Gambar QRIS', 'qris_image_url', ''),
       fieldInput('Instruksi Pembayaran', 'instructions', '', 'textarea'),
       el('div', { class: 'btn-group' }, [
         fieldCheck('Untuk Top Up', 'allow_topup', true),
@@ -623,14 +641,15 @@
 
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Tambah / Edit Metode Pembayaran' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
-      makeTable(['Kode', 'Nama', 'Tipe', 'Rekening', 'Biaya', 'Status', 'Aksi'], (d.payment_methods || []).map((pm) => [
-        pm.code, pm.name, pm.method_type, `${pm.account_number || '-'} (${pm.account_name || '-'})`, fmtRp(pm.admin_fee), statusPill(pm.enabled ? 'active' : 'inactive'),
+      makeTable(['Kode', 'Nama', 'Tipe', 'Mode Top Up', 'Rekening', 'Biaya', 'Status', 'Aksi'], (d.payment_methods || []).map((pm) => [
+        pm.code, pm.name, pm.method_type, pill((pm.topup_mode || 'inherit').toUpperCase(), pm.topup_mode === 'auto' ? 'ok' : 'info'), `${pm.account_number || '-'} (${pm.account_name || '-'})`, fmtRp(pm.admin_fee), statusPill(pm.enabled ? 'active' : 'inactive'),
         el('div', { class: 'btn-group' }, [
           el('button', {
             class: 'btn btn-outline btn-sm', text: 'Edit',
             onClick: () => {
               form.elements.id.value = pm.id; form.elements.code.value = pm.code; form.elements.name.value = pm.name;
-              form.elements.method_type.value = pm.method_type; form.elements.account_number.value = pm.account_number || '';
+              form.elements.method_type.value = pm.method_type; form.elements.topup_mode.value = pm.topup_mode || 'inherit';
+              form.elements.account_number.value = pm.account_number || '';
               form.elements.account_name.value = pm.account_name || ''; form.elements.admin_fee.value = pm.admin_fee;
               form.elements.min_amount.value = pm.min_amount; form.elements.max_amount.value = pm.max_amount;
               form.elements.qris_image_url.value = pm.qris_image_url || ''; form.elements.instructions.value = pm.instructions || '';

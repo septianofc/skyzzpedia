@@ -19,6 +19,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -27,6 +29,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * Typed Online Connection Errors matching strict online-only specification.
@@ -94,13 +98,16 @@ data class VersionControlConfig(
 )
 
 data class FeatureFlags(
-    val guestModeEnabled: Boolean = true,
-    val guestCheckoutEnabled: Boolean = true,
+    val guestModeEnabled: Boolean = false,
+    val guestCheckoutEnabled: Boolean = false,
+    val registrationEnabled: Boolean = true,
     val googleLoginEnabled: Boolean = true,
     val pinAppEnabled: Boolean = true,
     val pinTrxEnabled: Boolean = true,
     val biometricEnabled: Boolean = true,
     val firebaseEnabled: Boolean = false,
+    val defaultTopupMode: String = "manual",
+    val defaultTransactionMode: String = "manual",
     val homePageId: String = "beranda"
 )
 
@@ -135,6 +142,8 @@ data class AppBootstrapConfig(
     val theme: ThemeConfig,
     val versionControl: VersionControlConfig,
     val features: FeatureFlags,
+    val receiptSettings: ReceiptSettingsConfig = ReceiptSettingsConfig(),
+    val securityRisk: SecurityRiskInfo = SecurityRiskInfo(),
     val navigation: List<NavItemConfig>,
     val unreadNotifications: Int,
     val user: UserProfile?
@@ -190,6 +199,25 @@ class SkyzzEngine(private val context: Context) {
     fun getAccessToken(): String = prefs.getString("access_token", "") ?: ""
     fun getRefreshToken(): String = prefs.getString("refresh_token", "") ?: ""
     fun getCacheId(): String = prefs.getString("cache_id", "") ?: ""
+    fun getSavedFcmToken(): String = prefs.getString("fcm_token", "") ?: ""
+
+    fun saveFcmTokenLocally(token: String) {
+        if (token.isNotBlank()) {
+            prefs.edit().putString("fcm_token", token.trim()).apply()
+        }
+    }
+
+    fun getPreferredPrinterAddress(): String = prefs.getString("bt_printer_addr", "") ?: ""
+    fun getPreferredPrinterName(): String = prefs.getString("bt_printer_name", "") ?: ""
+    fun getPreferredPaperWidth(): Int = prefs.getInt("bt_paper_mm", 58)
+
+    fun savePreferredPrinter(address: String, name: String, paperMm: Int = 58) {
+        prefs.edit()
+            .putString("bt_printer_addr", address)
+            .putString("bt_printer_name", name)
+            .putInt("bt_paper_mm", if (paperMm == 80) 80 else 58)
+            .apply()
+    }
 
     fun saveSession(accessToken: String, refreshToken: String) {
         prefs.edit()
@@ -254,6 +282,9 @@ class SkyzzEngine(private val context: Context) {
         extraHeaders: Map<String, String> = emptyMap()
     ): Request {
         val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val audit = SecurityAuditor.collect(context)
+        val ts = (System.currentTimeMillis() / 1000L).toString()
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(16)
         val builder = Request.Builder()
             .url(apiBaseUrl + cleanPath)
             .header("Accept", "application/json")
@@ -264,6 +295,12 @@ class SkyzzEngine(private val context: Context) {
             .header("X-App-Version-Code", BuildConfig.VERSION_CODE.toString())
             .header("X-App-Cache-Id", getCacheId())
             .header("X-Device-Uuid", getDeviceUuid())
+            .header("X-Device-Model", audit.deviceModel)
+            .header("X-Os-Version", audit.osVersion)
+            .header("X-App-Signature", audit.signatureSha256)
+            .header("X-Security-Flags", audit.flagsHeader)
+            .header("X-Request-Timestamp", ts)
+            .header("X-Request-Nonce", nonce)
 
         val token = getAccessToken()
         if (token.isNotBlank()) {
@@ -316,10 +353,53 @@ class SkyzzEngine(private val context: Context) {
         try {
             val parsed = parseBootstrapConfig(data)
             prefs.edit().putString("cache_id", parsed.cacheId).apply()
+            // Always register Device UUID + real FCM token (if available) immediately on boot
+            runCatching { syncDeviceAndFcmToken() }
             EngineResult.Success(parsed)
         } catch (e: Exception) {
             EngineResult.Failure(ConnectionError.InvalidConfig("Struktur JSON konfigurasi aplikasi tidak valid."))
         }
+    }
+
+    /**
+     * Always persists Device UUID + hardware metadata + real FCM token (when Firebase is configured)
+     * to /device/fcm-token so Admin Panel -> Perangkat & FCM Device always records every device.
+     */
+    suspend fun syncDeviceAndFcmToken(explicitToken: String? = null): Boolean = withContext(Dispatchers.IO) {
+        if (!isInternetAvailable()) return@withContext false
+        var token = explicitToken?.trim().orEmpty()
+        if (token.isBlank()) {
+            token = fetchFirebaseTokenSafely()
+        }
+        if (token.isNotBlank()) {
+            saveFcmTokenLocally(token)
+        } else {
+            token = getSavedFcmToken()
+        }
+        val audit = SecurityAuditor.collect(context)
+        val payload = JSONObject().apply {
+            put("device_uuid", getDeviceUuid())
+            put("fcm_token", token)
+            put("platform", "android")
+            put("device_name", audit.deviceModel)
+            put("os_version", audit.osVersion)
+            put("app_version", BuildConfig.VERSION_NAME)
+        }.toString()
+        runCatching {
+            httpClient.newCall(buildRequest("/device/fcm-token", "POST", payload)).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    private suspend fun fetchFirebaseTokenSafely(): String {
+        val hasApp = runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+        if (!hasApp) return ""
+        return runCatching {
+            suspendCancellableCoroutine<String> { cont ->
+                FirebaseMessaging.getInstance().token
+                    .addOnSuccessListener { tok -> if (cont.isActive) cont.resume(tok ?: "") }
+                    .addOnFailureListener { if (cont.isActive) cont.resume("") }
+            }
+        }.getOrDefault("")
     }
 
     /** Fetch a single dynamic Custom Page from server (strictly online, using cache only if server permits) */
@@ -407,7 +487,10 @@ class SkyzzEngine(private val context: Context) {
                     val d = parsed.optJSONObject("data")
                     val at = d?.optString("access_token", "").orEmpty()
                     val rt = d?.optString("refresh_token", "").orEmpty()
-                    if (at.isNotBlank() && rt.isNotBlank()) saveSession(at, rt)
+                    if (at.isNotBlank() && rt.isNotBlank()) {
+                        saveSession(at, rt)
+                        syncDeviceAndFcmToken()
+                    }
                 }
             } else if (cleanPath == "/auth/logout") {
                 clearSession()
@@ -646,18 +729,418 @@ class SkyzzEngine(private val context: Context) {
                 changelog = changelog
             ),
             features = FeatureFlags(
-                guestModeEnabled = featObj.optBoolean("guest_mode_enabled", true),
-                guestCheckoutEnabled = featObj.optBoolean("guest_checkout_enabled", true),
+                guestModeEnabled = featObj.optBoolean("guest_mode_enabled", false),
+                guestCheckoutEnabled = featObj.optBoolean("guest_checkout_enabled", false),
+                registrationEnabled = featObj.optBoolean("registration_enabled", true),
                 googleLoginEnabled = featObj.optBoolean("google_login_enabled", true),
                 pinAppEnabled = featObj.optBoolean("pin_app_enabled", true),
                 pinTrxEnabled = featObj.optBoolean("pin_trx_enabled", true),
                 biometricEnabled = featObj.optBoolean("biometric_enabled", true),
                 firebaseEnabled = featObj.optBoolean("firebase_enabled", false),
+                defaultTopupMode = featObj.optString("default_topup_mode", "manual"),
+                defaultTransactionMode = featObj.optString("default_transaction_mode", "manual"),
                 homePageId = featObj.optString("home_page_id", "beranda")
             ),
+            receiptSettings = data.optJSONObject("receipt")?.let { r ->
+                ReceiptSettingsConfig(
+                    header = r.optString("header", "SKYZZ PEDIA — STRUK RESMI"),
+                    footer = r.optString("footer", "Terima kasih telah bertransaksi di Skyzz Pedia."),
+                    supportText = r.optString("support_text", "Bantuan: $webBaseUrl"),
+                    paperSize = r.optString("paper_size", "58mm"),
+                    showQr = r.optBoolean("show_qr", true)
+                )
+            } ?: ReceiptSettingsConfig(),
+            securityRisk = data.optJSONObject("security_risk")?.let { sr ->
+                val fArr = sr.optJSONArray("flags") ?: JSONArray()
+                val fList = (0 until fArr.length()).map { fArr.optString(it) }.filter { it.isNotBlank() }
+                SecurityRiskInfo(
+                    action = sr.optString("action", "allow"),
+                    flags = fList,
+                    message = sr.optString("message", "")
+                )
+            } ?: SecurityRiskInfo(),
             navigation = navList,
             unreadNotifications = data.optInt("unread_notifications", 0),
             user = user
         )
+    }
+
+    // ==================== NATIVE FINTECH API HELPERS ====================
+
+    suspend fun fetchTransactions(status: String = "", mode: String = "", query: String = ""): Pair<List<TransactionItem>, String?> {
+        val qs = buildList {
+            if (status.isNotBlank()) add("status=${Uri.encode(status)}")
+            if (mode.isNotBlank()) add("mode=${Uri.encode(mode)}")
+            if (query.isNotBlank()) add("q=${Uri.encode(query)}")
+        }.joinToString("&")
+        val path = if (qs.isBlank()) "/transactions" else "/transactions?$qs"
+        val (code, raw) = callApiRaw(path)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return emptyList<TransactionItem>() to root.optString("message", "Gagal memuat riwayat transaksi")
+            }
+            val arr = root.optJSONObject("data")?.optJSONArray("transactions") ?: JSONArray()
+            val list = (0 until arr.length()).map { parseTransactionObj(arr.getJSONObject(it)) }
+            list to null
+        }.getOrElse { emptyList<TransactionItem>() to "Gagal membaca data transaksi" }
+    }
+
+    suspend fun fetchTransactionDetail(refId: String): Pair<TransactionDetailData?, String?> {
+        val (code, raw) = callApiRaw("/transactions/${Uri.encode(refId)}")
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Detail transaksi tidak ditemukan")
+            }
+            val d = root.getJSONObject("data")
+            val trx = parseTransactionObj(d.getJSONObject("transaction"))
+            val logsArr = d.optJSONArray("logs") ?: JSONArray()
+            val logs = (0 until logsArr.length()).map {
+                val l = logsArr.getJSONObject(it)
+                StatusTimelineItem(
+                    statusFrom = l.optString("status_from", ""),
+                    statusTo = l.optString("status_to", ""),
+                    note = l.optString("note", ""),
+                    actor = l.optString("actor", ""),
+                    createdAt = l.optString("created_at", "")
+                )
+            }
+            val act = d.optJSONObject("actions") ?: JSONObject()
+            TransactionDetailData(
+                item = trx,
+                logs = logs,
+                canPay = act.optBoolean("can_pay", false),
+                canUploadProof = act.optBoolean("can_upload_proof", false),
+                canCancel = act.optBoolean("can_cancel", false),
+                canPrintReceipt = act.optBoolean("can_print_receipt", trx.status == "success"),
+                canBuyAgain = act.optBoolean("can_buy_again", true)
+            ) to null
+        }.getOrElse { null to "Gagal memuat detail transaksi" }
+    }
+
+    suspend fun cancelTransaction(refId: String): Pair<Boolean, String> {
+        val (code, raw) = callApiRaw("/transactions/${Uri.encode(refId)}/cancel", "POST", "{}")
+        val msg = runCatching { JSONObject(raw).optString("message") }.getOrDefault("Gagal membatalkan transaksi")
+        return (code in 200..299 && runCatching { JSONObject(raw).optBoolean("success", false) }.getOrDefault(false)) to msg
+    }
+
+    suspend fun fetchTransactionReceipt(refId: String): Pair<ReceiptPayload?, String?> {
+        val (code, raw) = callApiRaw("/transactions/${Uri.encode(refId)}/receipt")
+        return parseReceiptResponse(code, raw, "transaction")
+    }
+
+    suspend fun fetchTopups(status: String = "", query: String = ""): Pair<List<TopupItem>, String?> {
+        val qs = buildList {
+            if (status.isNotBlank()) add("status=${Uri.encode(status)}")
+            if (query.isNotBlank()) add("q=${Uri.encode(query)}")
+        }.joinToString("&")
+        val path = if (qs.isBlank()) "/wallet/topups" else "/wallet/topups?$qs"
+        val (code, raw) = callApiRaw(path)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return emptyList<TopupItem>() to root.optString("message", "Gagal memuat riwayat top up")
+            }
+            val arr = root.optJSONObject("data")?.optJSONArray("topups") ?: JSONArray()
+            val list = (0 until arr.length()).map { parseTopupObj(arr.getJSONObject(it)) }
+            list to null
+        }.getOrElse { emptyList<TopupItem>() to "Gagal membaca data top up" }
+    }
+
+    suspend fun fetchTopupDetail(topupCode: String): Pair<TopupDetailData?, String?> {
+        val (code, raw) = callApiRaw("/wallet/topups/${Uri.encode(topupCode)}")
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Detail top up tidak ditemukan")
+            }
+            val d = root.getJSONObject("data")
+            val tp = parseTopupObj(d.getJSONObject("topup"))
+            val logsArr = d.optJSONArray("logs") ?: JSONArray()
+            val logs = (0 until logsArr.length()).map {
+                val l = logsArr.getJSONObject(it)
+                StatusTimelineItem(
+                    statusFrom = l.optString("status_from", ""),
+                    statusTo = l.optString("status_to", ""),
+                    note = l.optString("note", ""),
+                    actor = l.optString("actor", ""),
+                    createdAt = l.optString("created_at", "")
+                )
+            }
+            val act = d.optJSONObject("actions") ?: JSONObject()
+            TopupDetailData(
+                item = tp,
+                logs = logs,
+                canUploadProof = act.optBoolean("can_upload_proof", false),
+                canPrintReceipt = act.optBoolean("can_print_receipt", tp.status == "approved")
+            ) to null
+        }.getOrElse { null to "Gagal memuat detail top up" }
+    }
+
+    suspend fun fetchTopupReceipt(topupCode: String): Pair<ReceiptPayload?, String?> {
+        val (code, raw) = callApiRaw("/wallet/topups/${Uri.encode(topupCode)}/receipt")
+        return parseReceiptResponse(code, raw, "topup")
+    }
+
+    suspend fun fetchDagetDetail(codeStr: String): Pair<DagetInfo?, String?> {
+        val clean = SkyzzFormatters.extractDagetCodeFromInput(codeStr)
+        val (code, raw) = callApiRaw("/daget/${Uri.encode(clean)}")
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Skyzz Daget tidak ditemukan")
+            }
+            val d = root.getJSONObject("data")
+            val dg = d.optJSONObject("daget") ?: d
+            DagetInfo(
+                code = dg.optString("code", clean),
+                title = dg.optString("title", "Skyzz Daget"),
+                note = dg.optString("note", ""),
+                creatorName = dg.optString("creator_name", "Skyzz Pedia"),
+                totalAmount = dg.optLong("total_amount", 0L),
+                remainingAmount = dg.optLong("remaining_amount", 0L),
+                maxClaims = dg.optInt("max_claims", 1),
+                claimedCount = dg.optInt("claimed_count", 0),
+                splitType = dg.optString("split_type", "random"),
+                requiresPin = dg.optBoolean("requires_pin", false),
+                status = dg.optString("status", "active"),
+                expiresAt = dg.optString("expires_at", ""),
+                alreadyClaimed = dg.optBoolean("already_claimed", false),
+                myClaimAmount = dg.optLong("my_claim_amount", 0L),
+                shareUrl = dg.optString("share_url", "$webBaseUrl/daget/$clean")
+            ) to null
+        }.getOrElse { null to "Gagal memuat detail Skyzz Daget" }
+    }
+
+    suspend fun claimDaget(codeStr: String, pin: String = ""): Pair<DagetClaimResult?, String?> {
+        val clean = SkyzzFormatters.extractDagetCodeFromInput(codeStr)
+        val idem = "DGCLM-${getDeviceUuid().take(8)}-${System.currentTimeMillis()}"
+        val body = JSONObject().apply { if (pin.isNotBlank()) put("pin", pin) }.toString()
+        val (code, raw) = callApiRaw("/daget/${Uri.encode(clean)}/claim", "POST", body, idem)
+        return runCatching {
+            val root = JSONObject(raw)
+            val msg = root.optString("message", "Klaim Daget diproses")
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to msg
+            }
+            val d = root.optJSONObject("data") ?: JSONObject()
+            DagetClaimResult(
+                amount = d.optLong("claimed_amount", d.optLong("amount", 0L)),
+                newBalance = d.optLong("new_balance", 0L),
+                message = msg
+            ) to null
+        }.getOrElse { null to "Gagal mengklaim Skyzz Daget" }
+    }
+
+    suspend fun createDaget(
+        title: String,
+        totalAmount: Long,
+        maxClaims: Int,
+        splitType: String,
+        note: String,
+        pin: String,
+        trxPin: String
+    ): Pair<DagetInfo?, String?> {
+        val idem = "DGNEW-${getDeviceUuid().take(8)}-${System.currentTimeMillis()}"
+        val body = JSONObject().apply {
+            put("title", title)
+            put("total_amount", totalAmount)
+            put("max_claims", maxClaims)
+            put("split_type", splitType)
+            put("note", note)
+            if (pin.isNotBlank()) put("pin", pin)
+            if (trxPin.isNotBlank()) put("trx_pin", trxPin)
+        }.toString()
+        val (code, raw) = callApiRaw("/daget/create", "POST", body, idem)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Gagal membuat Skyzz Daget")
+            }
+            val d = root.getJSONObject("data")
+            val dgCode = d.optString("code", "")
+            DagetInfo(
+                code = dgCode,
+                title = title,
+                note = note,
+                creatorName = "Anda",
+                totalAmount = totalAmount,
+                remainingAmount = totalAmount,
+                maxClaims = maxClaims,
+                claimedCount = 0,
+                splitType = splitType,
+                requiresPin = pin.isNotBlank(),
+                status = "active",
+                expiresAt = "",
+                alreadyClaimed = false,
+                myClaimAmount = 0L,
+                shareUrl = d.optString("share_url", "$webBaseUrl/daget/$dgCode")
+            ) to null
+        }.getOrElse { null to "Gagal membuat Skyzz Daget" }
+    }
+
+    suspend fun fetchDagetHistory(): Pair<List<DagetHistoryItem>, String?> {
+        val (code, raw) = callApiRaw("/daget/history/mine")
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return emptyList<DagetHistoryItem>() to root.optString("message", "Gagal memuat riwayat Daget")
+            }
+            val d = root.getJSONObject("data")
+            val out = mutableListOf<DagetHistoryItem>()
+            val claims = d.optJSONArray("claims") ?: JSONArray()
+            for (i in 0 until claims.length()) {
+                val c = claims.getJSONObject(i)
+                out.add(
+                    DagetHistoryItem(
+                        code = c.optString("code", ""),
+                        title = c.optString("title", "Klaim Daget"),
+                        amount = c.optLong("amount", 0L),
+                        status = "claimed",
+                        date = c.optString("claimed_at", ""),
+                        isCreator = false
+                    )
+                )
+            }
+            val created = d.optJSONArray("created") ?: JSONArray()
+            for (i in 0 until created.length()) {
+                val c = created.getJSONObject(i)
+                val cd = c.optString("code", "")
+                out.add(
+                    DagetHistoryItem(
+                        code = cd,
+                        title = c.optString("title", "Daget Dibuat"),
+                        amount = c.optLong("total_amount", 0L),
+                        status = c.optString("status", "active"),
+                        date = c.optString("created_at", ""),
+                        isCreator = true,
+                        shareUrl = "$webBaseUrl/daget/$cd"
+                    )
+                )
+            }
+            out to null
+        }.getOrElse { emptyList<DagetHistoryItem>() to "Gagal membaca riwayat Daget" }
+    }
+
+    suspend fun resolveDeeplink(alias: String): Pair<DeeplinkResolution?, String?> {
+        val (code, raw) = callApiRaw("/deeplinks/resolve/${Uri.encode(alias)}")
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Tautan tidak ditemukan atau sudah kedaluwarsa")
+            }
+            val d = root.getJSONObject("data")
+            DeeplinkResolution(
+                targetType = d.optString("target_type", "page"),
+                targetValue = d.optString("target_value", "beranda"),
+                title = d.optString("title", "")
+            ) to null
+        }.getOrElse { null to "Gagal membuka tautan" }
+    }
+
+    suspend fun submitAppeal(email: String, message: String): Pair<Boolean, String> {
+        val body = JSONObject(mapOf("email" to email, "message" to message)).toString()
+        val (code, raw) = callApiRaw("/auth/appeal", "POST", body)
+        val parsed = runCatching { JSONObject(raw) }.getOrNull()
+        val ok = code in 200..299 && parsed?.optBoolean("success", false) == true
+        return ok to (parsed?.optString("message") ?: "Gagal mengirim banding")
+    }
+
+    suspend fun deleteAccountAutomatic(password: String, pin: String, reason: String): Pair<Boolean, String> {
+        val body = JSONObject().apply {
+            if (password.isNotBlank()) put("password", password)
+            if (pin.isNotBlank()) put("pin", pin)
+            put("confirm_delete", true)
+            put("reason", reason)
+        }.toString()
+        val (code, raw) = callApiRaw("/auth/account-deletion", "POST", body)
+        val parsed = runCatching { JSONObject(raw) }.getOrNull()
+        val ok = code in 200..299 && parsed?.optBoolean("success", false) == true
+        if (ok) {
+            clearSession()
+            saveLocalAppPin("")
+        }
+        return ok to (parsed?.optString("message") ?: "Gagal menghapus akun")
+    }
+
+    private fun parseTransactionObj(o: JSONObject) = TransactionItem(
+        id = o.optLong("id", 0L),
+        refId = o.optString("ref_id", ""),
+        productName = o.optString("product_name", "Produk PPOB"),
+        productCode = o.optString("product_code", ""),
+        destination = o.optString("destination", ""),
+        totalAmount = o.optLong("total_amount", 0L),
+        sellingPrice = o.optLong("selling_price", 0L),
+        discountAmount = o.optLong("discount_amount", 0L),
+        adminFee = o.optLong("admin_fee", 0L),
+        paymentMethodCode = o.optString("payment_method_code", "saldo"),
+        processingMode = o.optString("processing_mode", "manual"),
+        status = o.optString("status", "pending"),
+        paymentStatus = o.optString("payment_status", "unpaid"),
+        serialNumber = o.optString("serial_number", ""),
+        customerMessage = o.optString("customer_message", ""),
+        createdAt = o.optString("created_at", "")
+    )
+
+    private fun parseTopupObj(o: JSONObject) = TopupItem(
+        id = o.optLong("id", 0L),
+        topupCode = o.optString("topup_code", ""),
+        paymentMethodCode = o.optString("payment_method_code", ""),
+        processingMode = o.optString("processing_mode", "manual"),
+        amount = o.optLong("amount", 0L),
+        adminFee = o.optLong("admin_fee", 0L),
+        uniqueCode = o.optInt("unique_code", 0),
+        totalPay = o.optLong("total_pay", 0L),
+        status = o.optString("status", "pending"),
+        proofImageUrl = o.optString("proof_image_url", ""),
+        adminNote = o.optString("admin_note", ""),
+        createdAt = o.optString("created_at", ""),
+        approvedAt = o.optString("approved_at", "")
+    )
+
+    private fun parseReceiptResponse(code: Int, raw: String, type: String): Pair<ReceiptPayload?, String?> {
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Struk hanya tersedia untuk transaksi berhasil")
+            }
+            val d = root.getJSONObject("data")
+            val r = d.optJSONObject("receipt") ?: d
+            val cfg = r.optJSONObject("settings") ?: JSONObject()
+            val rows = mutableListOf<Pair<String, String>>()
+            val fields = r.optJSONArray("fields")
+            if (fields != null) {
+                for (i in 0 until fields.length()) {
+                    val f = fields.getJSONObject(i)
+                    rows.add(f.optString("label", "") to f.optString("value", "-"))
+                }
+            } else {
+                r.optString("ref_id", "").ifBlank { r.optString("topup_code", "") }.takeIf { it.isNotBlank() }?.let { rows.add("Referensi" to it) }
+                r.optString("product_name", "").takeIf { it.isNotBlank() }?.let { rows.add("Produk" to it) }
+                r.optString("destination", "").takeIf { it.isNotBlank() }?.let { rows.add("Tujuan" to it) }
+                r.optString("payment_method", "").takeIf { it.isNotBlank() }?.let { rows.add("Pembayaran" to it) }
+                r.optString("serial_number", "").takeIf { it.isNotBlank() }?.let { rows.add("SN / Token" to it) }
+                r.optString("created_at", "").takeIf { it.isNotBlank() }?.let { rows.add("Waktu" to it) }
+            }
+            val refId = r.optString("receipt_id", r.optString("ref_id", r.optString("topup_code", "TRX")))
+            val amountVal = r.optLong("total_amount", r.optLong("amount", 0L))
+            ReceiptPayload(
+                receiptId = refId,
+                type = type,
+                title = if (type == "topup") "Struk Top Up Saldo" else "Struk Transaksi PPOB",
+                storeName = r.optString("store_name", "Skyzz Pedia"),
+                header = cfg.optString("header", r.optString("header", "SKYZZ PEDIA — STRUK RESMI")),
+                footer = cfg.optString("footer", r.optString("footer", "Terima kasih telah bertransaksi di Skyzz Pedia.")),
+                supportText = cfg.optString("support_text", r.optString("support_text", "Bantuan: $webBaseUrl")),
+                paperSize = cfg.optString("paper_size", "58mm"),
+                showQr = cfg.optBoolean("show_qr", true),
+                qrPayload = r.optString("qr_payload", "$webBaseUrl/open/receipt/$refId"),
+                status = r.optString("status", "BERHASIL"),
+                amountFormatted = SkyzzFormatters.formatIdr(amountVal),
+                createdAt = r.optString("created_at", ""),
+                rows = rows
+            ) to null
+        }.getOrElse { null to "Gagal memuat data struk" }
     }
 }
