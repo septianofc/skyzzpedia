@@ -86,6 +86,14 @@ jobs:
           ls -lh app/build/outputs/apk/release/
           ls -lh app/build/outputs/bundle/release/
           jarsigner -verify -verbose -certs app/build/outputs/bundle/release/app-release.aab | tail -n 5
+          APK_FILE=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          CERT_SHA256=$(keytool -printcert -jarfile "$APK_FILE" | grep -m1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//')
+          echo "APK Signing Certificate SHA-256: $CERT_SHA256"
+          {
+            echo "### Skyzz Pedia APK Signing Certificate"
+            echo "- **APK Signing SHA-256 Resmi (isi di Admin Panel Menu 35):** \`$CERT_SHA256\`"
+            echo "- *(Catatan: jangan gunakan SHA-256 file ZIP artifact GitHub di bawah untuk Menu 35; gunakan nilai di atas.)*"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Signed Production APK Artifact
         uses: actions/upload-artifact@v4

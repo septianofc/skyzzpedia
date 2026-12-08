@@ -16,7 +16,7 @@ $cfg = Database::config();
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Skyzz Pedia — Admin Control Panel</title>
   <link rel="icon" type="image/png" href="/assets/img/logo.png">
-  <link rel="stylesheet" href="/admin/assets/css/admin.css">
+  <link rel="stylesheet" href="/admin/assets/css/admin.css?v=<?= @filemtime(__DIR__ . '/assets/css/admin.css') ?: 1 ?>">
 </head>
 <body>
   <!-- Admin Login Overlay -->
@@ -104,8 +104,8 @@ $cfg = Database::config();
 
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
 
-  <script src="/admin/assets/js/admin-core.js"></script>
-  <script src="/admin/assets/js/admin-commerce.js"></script>
-  <script src="/admin/assets/js/admin-system.js"></script>
+  <script src="/admin/assets/js/admin-core.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-core.js') ?: 1 ?>"></script>
+  <script src="/admin/assets/js/admin-commerce.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-commerce.js') ?: 1 ?>"></script>
+  <script src="/admin/assets/js/admin-system.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-system.js') ?: 1 ?>"></script>
 </body>
 </html>
