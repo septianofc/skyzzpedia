@@ -7,10 +7,13 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Debug
+import android.os.Process
+import com.example.BuildConfig
 import java.io.File
 import java.net.NetworkInterface
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.jar.JarFile
 
 data class TamperCheckResult(
     val isHookedOrModded: Boolean,
@@ -22,13 +25,19 @@ data class TamperCheckResult(
     val hasUserCaCert: Boolean,
     val snifferPackage: String?,
     val signatureSha256: String,
+    val zipSignatureSha256: String,
+    val apkSourcePath: String,
+    val tracerPid: Int,
+    val isClonedOrVirtual: Boolean,
+    val isIdentityMismatch: Boolean,
     val reasons: List<String>
 )
 
 /**
- * Detects system/device modification, hooking frameworks (Xposed, LSPosed, Frida, Substrate),
- * app modding / repackaging tools, VPN tunnels, HTTP/SOCKS proxies, packet sniffers (HttpCanary, Reqable, PCAP),
- * user-installed MITM CA certificates, attached debuggers, and emulators.
+ * Multi-layer Anti-Tamper, Anti-Clone, Anti-Identity-Spoofing, Anti-Hooking & MITM/VPN Detector.
+ * Independently cross-checks PackageManager against direct APK JAR/ZIP signer certificates,
+ * /proc/self/status TracerPid, /proc/self/maps loaded artifacts, /proc/net/tcp Frida sockets,
+ * ClassLoader reflection for Xposed/LSPosed, multi-user UID / dual-space container paths, and VPN/MITM CAs.
  */
 object TamperAndModDetector {
 
@@ -44,7 +53,12 @@ object TamperAndModDetector {
         "com.ramdroid.appquarantine",
         "top.niunaijun.blackboxa64",
         "io.va.exposed",
-        "com.lbe.parallel.intl"
+        "com.lbe.parallel.intl",
+        "com.excelliance.dualaid",
+        "com.oasisfeng.island",
+        "com.ludashi.dualspace",
+        "com.parallel.space.lite",
+        "info.cloneapp.mochat.in.go"
     )
 
     private val snifferAndMitmPackages = listOf(
@@ -72,7 +86,29 @@ object TamperAndModDetector {
         "lsposed",
         "edxposed",
         "substrate",
-        "libhook"
+        "libhook",
+        "libwhale",
+        "libdobby"
+    )
+
+    private val virtualContainerKeywords = listOf(
+        "blackbox",
+        "parallel",
+        "virtualapp",
+        "dualspace",
+        "vapp",
+        "exposed",
+        "sandbox",
+        "multiapp",
+        "/999/",
+        "clone"
+    )
+
+    private val hookClassesToProbe = listOf(
+        "de.robv.android.xposed.XposedBridge",
+        "de.robv.android.xposed.XposedHelpers",
+        "io.github.lsposed.lspd.core.Main",
+        "com.saurik.substrate.MS"
     )
 
     fun inspect(context: Context): TamperCheckResult {
@@ -82,13 +118,15 @@ object TamperAndModDetector {
         val hookedPkg = hookingAndModPackages.firstOrNull { isPackageInstalled(pm, it) }
         val mapHook = hasHookingLibraryInMemory()
         val stackHook = hasXposedOrFridaInStackTrace()
-        val isModded = hookedPkg != null || mapHook || stackHook
+        val classHook = hasHookingClassLoaded()
+        val fridaPort = hasFridaPortOpen()
+        val isModded = hookedPkg != null || mapHook || stackHook || classHook || fridaPort
 
         if (hookedPkg != null) {
             reasons.add("Aplikasi modifikasi / framework hooking terpasang ($hookedPkg)")
         }
-        if (mapHook || stackHook) {
-            reasons.add("Modul injeksi memori / Xposed / Frida terdeteksi aktif")
+        if (mapHook || stackHook || classHook || fridaPort) {
+            reasons.add("Modul injeksi memori / Xposed / LSPosed / Frida terdeteksi aktif")
         }
 
         val snifferPkg = snifferAndMitmPackages.firstOrNull { isPackageInstalled(pm, it) }
@@ -111,9 +149,10 @@ object TamperAndModDetector {
             reasons.add("Sertifikat CA pengguna (MITM / HttpCanary / mitmproxy) terpasang di perangkat")
         }
 
-        val debuggerAttached = Debug.isDebuggerConnected() || Debug.waitingForDebugger()
+        val tracerPid = readTracerPid()
+        val debuggerAttached = Debug.isDebuggerConnected() || Debug.waitingForDebugger() || tracerPid > 0
         if (debuggerAttached) {
-            reasons.add("Debugger aktif terhubung ke proses aplikasi")
+            reasons.add(if (tracerPid > 0) "Ptrace / debugger aktif terdeteksi (TracerPid=$tracerPid)" else "Debugger aktif terhubung ke proses aplikasi")
         }
 
         val debuggableFlag = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -122,9 +161,36 @@ object TamperAndModDetector {
             reasons.add("Lingkungan emulator / mesin virtual terdeteksi")
         }
 
-        val sha256 = getApkSigningSha256(context)
-        if (sha256.isBlank()) {
-            reasons.add("Tanda tangan sertifikat APK tidak dapat diverifikasi")
+        val pkgIdentityMismatch = isPackageIdentityMismatch(
+            runtimePackage = context.packageName,
+            applicationInfoPkg = context.applicationInfo.packageName,
+            expectedAppId = BuildConfig.APPLICATION_ID
+        )
+        if (pkgIdentityMismatch) {
+            reasons.add("Ketidaksesuaian identitas package aplikasi (${context.packageName})")
+        }
+
+        val sourcePath = context.applicationInfo.sourceDir.orEmpty()
+        val dataPath = runCatching { context.filesDir.absolutePath }.getOrDefault("")
+        val userProfileId = Process.myUid() / 100000
+        val cloneDetected = isClonedOrVirtualEnvironment(
+            sourceDir = sourcePath,
+            filesDirPath = dataPath,
+            userProfileId = userProfileId,
+            expectedPackage = BuildConfig.APPLICATION_ID,
+            mapsText = readProcSelfMaps()
+        )
+        if (cloneDetected) {
+            reasons.add("Aplikasi terdeteksi berjalan di ruang ganda / cloning / container virtual")
+        }
+
+        val pmSha256 = getApkSigningSha256(context)
+        val zipSha256 = getDirectApkSigningSha256(sourcePath)
+        val signatureMismatch = pmSha256.isNotBlank() && zipSha256.isNotBlank() && !pmSha256.equals(zipSha256, ignoreCase = true)
+        if (pmSha256.isBlank() || zipSha256.isBlank()) {
+            reasons.add("Tanda tangan sertifikat APK tidak dapat diverifikasi langsung")
+        } else if (signatureMismatch) {
+            reasons.add("Pemalsuan sertifikat APK terdeteksi (PackageManager vs ZIP tidak cocok)")
         }
 
         return TamperCheckResult(
@@ -136,9 +202,103 @@ object TamperAndModDetector {
             isProxyActive = proxyActive,
             hasUserCaCert = userCa,
             snifferPackage = snifferPkg,
-            signatureSha256 = sha256,
+            signatureSha256 = pmSha256,
+            zipSignatureSha256 = zipSha256,
+            apkSourcePath = sourcePath.take(180),
+            tracerPid = tracerPid,
+            isClonedOrVirtual = cloneDetected,
+            isIdentityMismatch = pkgIdentityMismatch || signatureMismatch,
             reasons = reasons.distinct()
         )
+    }
+
+    internal fun isPackageIdentityMismatch(
+        runtimePackage: String,
+        applicationInfoPkg: String?,
+        expectedAppId: String
+    ): Boolean {
+        if (runtimePackage != expectedAppId) return true
+        if (!applicationInfoPkg.isNullOrBlank() && applicationInfoPkg != expectedAppId) return true
+        return false
+    }
+
+    internal fun isClonedOrVirtualEnvironment(
+        sourceDir: String,
+        filesDirPath: String,
+        userProfileId: Int,
+        expectedPackage: String,
+        mapsText: String
+    ): Boolean {
+        if (userProfileId != 0) return true
+        val lowerData = filesDirPath.lowercase()
+        val lowerSrc = sourceDir.lowercase()
+        val lowerMaps = mapsText.lowercase()
+        if (virtualContainerKeywords.any { kw -> lowerData.contains(kw) || lowerSrc.contains(kw) || lowerMaps.contains(kw) }) {
+            return true
+        }
+        if (filesDirPath.isNotBlank() && !filesDirPath.contains("/$expectedPackage/")) {
+            return true
+        }
+        if (sourceDir.isNotBlank() && !(sourceDir.startsWith("/data/app/") || sourceDir.startsWith("/mnt/expand/"))) {
+            // Allow standard sideload/system partitions only when exact package segment matches; flag foreign sandbox dirs
+            if (!sourceDir.contains(expectedPackage)) return true
+        }
+        return false
+    }
+
+    internal fun parseTracerPid(procStatusContent: String): Int {
+        for (line in procStatusContent.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("TracerPid:", ignoreCase = true)) {
+                return trimmed.substringAfter(':').trim().toIntOrNull() ?: 0
+            }
+        }
+        return 0
+    }
+
+    internal fun hasFridaPortInProcNetTcp(procNetContent: String): Boolean {
+        // Default frida-server ports: 27042 (0x69A2) and 27043 (0x69A3)
+        return procNetContent.lineSequence().any { line ->
+            val cols = line.trim().split(Regex("\\s+"))
+            if (cols.size < 3) return@any false
+            val localAddr = cols[1].uppercase()
+            localAddr.endsWith(":69A2") || localAddr.endsWith(":69A3")
+        }
+    }
+
+    private fun readTracerPid(): Int {
+        return runCatching {
+            val f = File("/proc/self/status")
+            if (!f.canRead()) 0 else parseTracerPid(f.readText())
+        }.getOrDefault(0)
+    }
+
+    private fun hasFridaPortOpen(): Boolean {
+        for (path in listOf("/proc/net/tcp", "/proc/net/tcp6")) {
+            val hit = runCatching {
+                val f = File(path)
+                if (!f.canRead()) false else hasFridaPortInProcNetTcp(f.readText())
+            }.getOrDefault(false)
+            if (hit) return true
+        }
+        return false
+    }
+
+    private fun hasHookingClassLoaded(): Boolean {
+        val loader = TamperAndModDetector::class.java.classLoader
+        return hookClassesToProbe.any { cls ->
+            runCatching {
+                Class.forName(cls, false, loader)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun readProcSelfMaps(): String {
+        return runCatching {
+            val f = File("/proc/self/maps")
+            if (!f.canRead()) "" else f.readText()
+        }.getOrDefault("")
     }
 
     fun isVpnTunnelActive(context: Context): Boolean {
@@ -198,16 +358,10 @@ object TamperAndModDetector {
     }
 
     private fun hasHookingLibraryInMemory(): Boolean {
-        return runCatching {
-            val maps = File("/proc/self/maps")
-            if (!maps.canRead()) return@runCatching false
-            maps.useLines { lines ->
-                lines.any { line ->
-                    val low = line.lowercase()
-                    hookLibraryKeywords.any { kw -> low.contains(kw) }
-                }
-            }
-        }.getOrDefault(false)
+        val maps = readProcSelfMaps()
+        if (maps.isBlank()) return false
+        val low = maps.lowercase()
+        return hookLibraryKeywords.any { kw -> low.contains(kw) }
     }
 
     private fun hasXposedOrFridaInStackTrace(): Boolean {
@@ -251,6 +405,51 @@ object TamperAndModDetector {
             (brand.startsWith("generic") && dev.startsWith("generic"))
     }
 
+    internal fun computeSha256Colon(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString(":") { "%02X".format(it) }
+    }
+
+    /**
+     * Reads APK signer X.509 certificate directly from the APK JAR/ZIP container (AndroidManifest.xml entry),
+     * independent of PackageManager hooks (HMA-OSS / LSPosed getPackageInfo spoofers).
+     */
+    @Suppress("DEPRECATION")
+    fun getDirectApkSigningSha256(apkPath: String): String {
+        if (apkPath.isBlank()) return ""
+        return runCatching {
+            JarFile(apkPath, true).use { jar ->
+                val manifestEntry = jar.getJarEntry("AndroidManifest.xml")
+                val targetEntries = buildList {
+                    if (manifestEntry != null) add(manifestEntry)
+                    val all = jar.entries()
+                    var count = 0
+                    while (all.hasMoreElements() && count < 6) {
+                        val e = all.nextElement()
+                        if (!e.isDirectory && !e.name.startsWith("META-INF/") && e.name != "AndroidManifest.xml") {
+                            add(e)
+                            count++
+                        }
+                    }
+                }
+                val buf = ByteArray(8192)
+                for (entry in targetEntries) {
+                    jar.getInputStream(entry).use { input ->
+                        while (input.read(buf) != -1) {
+                            // Stream must be fully read so JarVerifier verifies signatures and populates entry.certificates
+                        }
+                    }
+                    val cert = entry.certificates?.firstOrNull()
+                    if (cert != null) {
+                        return@use computeSha256Colon(cert.encoded)
+                    }
+                }
+                ""
+            }
+        }.getOrDefault("")
+    }
+
     @Suppress("DEPRECATION")
     fun getApkSigningSha256(context: Context): String {
         return runCatching {
@@ -268,11 +467,7 @@ object TamperAndModDetector {
                 val pi = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
                 pi.signatures?.firstOrNull()?.toByteArray()
             }
-            if (sigBytes == null) "" else {
-                MessageDigest.getInstance("SHA-256")
-                    .digest(sigBytes)
-                    .joinToString(":") { "%02X".format(it) }
-            }
+            if (sigBytes == null) "" else computeSha256Colon(sigBytes)
         }.getOrDefault("")
     }
 }

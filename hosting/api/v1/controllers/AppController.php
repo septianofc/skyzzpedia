@@ -31,6 +31,20 @@ class AppController
         ], 'Server Skyzz Pedia online');
     }
 
+    /** GET /api/v1/security/challenge — Issue single-use Play Integrity attestation challenge */
+    public static function securityChallenge(PDO $pdo): never
+    {
+        Security::enforceRateLimit($pdo, 'security_challenge', 60);
+        $h = AuthMiddleware::getAppHeaders();
+        $devUuid = trim((string)($h['device_uuid'] ?? ''));
+        if ($devUuid === '') {
+            Response::error('Header X-Device-Uuid wajib disertakan untuk challenge keamanan.', 'MISSING_DEVICE_UUID', 400);
+        }
+        $purpose = trim((string)($_GET['purpose'] ?? 'integrity'));
+        $issued = PlayIntegrityVerifier::issueChallenge($pdo, $devUuid, $purpose);
+        Response::ok($issued, 'Challenge keamanan diterbitkan');
+    }
+
     /** GET /api/v1/app/config */
     public static function config(PDO $pdo): never
     {
@@ -173,7 +187,7 @@ class AppController
                 'support_text' => $settings['receipt_support_text'] ?? ('Bantuan CS: ' . ($app['admin_whatsapp'] ?? '')),
                 'logo_url' => $app['logo_url'] ?: '/assets/img/logo.png',
             ],
-            'security_risk' => Security::evaluateDeviceRisk($pdo, $app, $h, $user ? (int)$user['id'] : null, 'config'),
+            'security_risk' => Security::evaluateDeviceRisk($pdo, $app, $h, $user ? (int)$user['id'] : null, 'config', $user ? (int)$user['session_id'] : null),
             'navigation' => $navigation,
             'pages_index' => array_map(static fn(array $p): array => [
                 'page_id' => $p['page_id'],
@@ -278,6 +292,9 @@ class AppController
     /** GET /api/v1/payment-methods */
     public static function paymentMethods(PDO $pdo): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $user = AuthMiddleware::optionalUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), $user ? (int)$user['id'] : null, 'payment_methods', $user ? (int)$user['session_id'] : null);
         $purpose = $_GET['mode'] ?? $_GET['purpose'] ?? 'all';
         $where = 'enabled = 1';
         if ($purpose === 'topup') {
@@ -373,6 +390,9 @@ class AppController
         $deviceName = trim((string)($body['device_name'] ?? $h['device_model'] ?? 'Android Device'));
         $osVersion = trim((string)($body['os_version'] ?? $h['os_version'] ?? ''));
         $appVersion = trim((string)($body['app_version'] ?? $h['app_version'] ?? 'v1.0.0.0'));
+
+        $app = AuthMiddleware::getAppConfig($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, $h, $user ? (int)$user['id'] : null, 'general', $user ? (int)$user['session_id'] : null);
 
         if ($deviceUuid === '') {
             Response::error('device_uuid wajib dikirim', 'MISSING_DEVICE_UUID', 400);

@@ -12,6 +12,7 @@ ini_set('display_errors', '0');
 require_once __DIR__ . '/../../core/Database.php';
 require_once __DIR__ . '/../../core/Response.php';
 require_once __DIR__ . '/../../core/Security.php';
+require_once __DIR__ . '/../../core/RiskScoringEngine.php';
 require_once __DIR__ . '/../../core/PlayIntegrityVerifier.php';
 require_once __DIR__ . '/../../core/AuthMiddleware.php';
 require_once __DIR__ . '/../../core/ShortcodeEngine.php';
@@ -92,6 +93,7 @@ try {
     // 1. Dynamic App Health, Config, Custom Pages, Payment Methods, Notifications & Device/FCM Registration
     if ($method === 'GET'  && $route === '/app/health') AppController::health($pdo);
     if ($method === 'GET'  && $route === '/app/config') AppController::config($pdo);
+    if ($method === 'GET'  && $route === '/security/challenge') AppController::securityChallenge($pdo);
     if ($method === 'GET'  && preg_match('#^/pages/([a-zA-Z0-9_-]+)$#', $route, $m)) AppController::getPage($pdo, $m[1]);
     if ($method === 'GET'  && $route === '/payment-methods') AppController::paymentMethods($pdo);
     if ($method === 'GET'  && $route === '/notifications/pending') AppController::pendingNotifications($pdo);
@@ -159,6 +161,7 @@ try {
     if ($method === 'DELETE' && preg_match('#^/admin/users/(\d+)$#', $route, $m)) AdminController::deleteUser($pdo, (int)$m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/appeals/(\d+)/process$#', $route, $m)) AdminSystemController::processAppeal($pdo, (int)$m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/devices/(\d+)/toggle$#', $route, $m)) AdminSystemController::toggleDeviceBlock($pdo, (int)$m[1]);
+    if ($method === 'POST'   && preg_match('#^/admin/sessions/(\d+)/revoke$#', $route, $m)) AdminSystemController::revokeUserSession($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/wallets/adjust') AdminController::adjustWallet($pdo);
     if ($method === 'POST'   && $route === '/admin/points/adjust') AdminController::adjustPoints($pdo);
     if ($method === 'POST'   && $route === '/admin/memberships/save') AdminController::saveMembership($pdo);

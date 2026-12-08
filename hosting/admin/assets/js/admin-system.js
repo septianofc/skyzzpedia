@@ -318,7 +318,15 @@
       el('div', { class: 'form-row-3' }, [
         fieldInput('Bonus Poin Referral', 'referral_bonus_points', st.referral_bonus_points || '25', 'number'),
         fieldInput('Jam Operasional Toko', 'store_open_hours', st.store_open_hours || '00:00 - 23:59 WIB'),
-        fieldInput('Payment Gateway Webhook Secret (HMAC)', 'payment_gateway_webhook_secret', st.payment_gateway_webhook_secret || '', 'password'),
+        fieldInput(
+          st.has_payment_gateway_secret === '1'
+            ? 'Payment Gateway Webhook Secret (Tersimpan — kosongkan jika tetap)'
+            : 'Payment Gateway Webhook Secret (HMAC)',
+          'payment_gateway_webhook_secret',
+          '',
+          'password',
+          { placeholder: st.has_payment_gateway_secret === '1' ? 'Sudah tersimpan di server' : 'Masukkan secret HMAC webhook' }
+        ),
       ]),
       fieldCheck('Aktifkan Optimasi Cache-ID Server (tetap wajib online)', 'cache_enabled', (st.cache_enabled ?? '1') === '1'),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengaturan API & Bump Cache-ID' }),
@@ -409,7 +417,10 @@
         ['X-Open-Api-Token', 'skz_open_xxxx...', 'Open API klien eksternal (opsional jika toggle nonaktif; APK resmi terverifikasi otomatis)'],
         ['X-Closed-Api-Token', 'skz_closed_xxxx...', 'WAJIB untuk semua endpoint server-to-server /api/v1/closed/*'],
         ['X-App-Id / X-App-Package', 'APP-SKYZZ-001 / com.skyzzpediapay.app.id', 'Semua request APK & Custom Page'],
-        ['X-Device-Uuid', 'AND-XXXXXXXX', 'Device/FCM registration & pengecekan keamanan perangkat'],
+        ['X-App-Signature / X-Cert-Zip-Sha256', 'SHA256 cert APK (PackageManager & ZIP)', 'Validasi integritas APK anti-clone/repack oleh backend Risk Engine'],
+        ['X-Play-Integrity-Token / X-Integrity-Challenge', 'Token & nonce /security/challenge', 'Validasi Play Integrity & anti-replay mutasi sensitif APK'],
+        ['X-Request-Timestamp / X-Request-Nonce', 'Unix seconds + nonce acak', 'Proteksi anti-replay request POST/DELETE sensitif'],
+        ['X-Device-Uuid', 'AND-XXXXXXXX', 'Device/FCM registration, session device binding & risk scoring'],
         ['Authorization', 'Bearer <access_token>', 'Endpoint member (/transactions, /wallet/history, /auth/me) & admin web (/admin/*)'],
         ['X-Idempotency-Key', '<uuid-unik-request>', 'POST /transactions, /daget/*/claim, /closed/wallets/adjust (cegah double debit)'],
         ['X-CSRF-Token', '<csrf_token_admin>', 'Semua mutasi POST/DELETE pada Dashboard Admin (/admin/*)'],
@@ -462,6 +473,7 @@
     // Complete Open API Documentation Table with Request/Response specs
     const openApiSpecs = [
       ['GET /app/health & GET /app/config', 'Publik / App', '-', 'Cek status server, tema, navigasi bawah, version control, risk policy, pengumuman & profil user.'],
+      ['GET /security/challenge?purpose=integrity', 'App / Device', 'Header X-Device-Uuid', 'Terbitkan nonce challenge 1x pakai (TTL 300s) untuk Play Integrity requestHash binding.'],
       ['GET /pages/{page_id}', 'Publik / Member', 'Query params bebas (?category_id=1)', 'Ambil rendered_html Custom Page + query_params + shortcodes dari server.'],
       ['POST /device/fcm-token', 'Publik / Member', '{"device_uuid","fcm_token","device_name","os_version"}', 'Simpan ID Device (wajib tersimpan meski FCM kosong) & Token FCM ke tabel firebase_devices.'],
       ['GET /notifications & /notifications/pending?since_id=0', 'Publik / Member', 'Header X-Device-Uuid', 'Ambil daftar notifikasi built-in berdasarkan user_id / membership / device_uuid / all.'],
@@ -580,10 +592,23 @@
     }, [
       fieldCheck('Aktifkan Firebase Cloud Messaging (FCM HTTP v1)', 'firebase_enabled', st.firebase_enabled === '1'),
       fieldInput('Firebase Project ID', 'fcm_project_id', st.fcm_project_id || ''),
-      fieldInput('Service Account JSON (Firebase Console -> Project Settings -> Service Accounts)', 'fcm_service_account_json', st.fcm_service_account_json || '', 'textarea', { class: 'code' }),
+      fieldInput(
+        'Service Account JSON Baru (kosongkan jika tidak ingin mengubah kunci tersimpan)',
+        'fcm_service_account_json',
+        '',
+        'textarea',
+        { class: 'code', placeholder: st.has_fcm_sa === '1' ? 'Service Account JSON sudah tersimpan aman di server' : 'Tempel JSON Service Account Firebase...' }
+      ),
+      fieldCheck('Hapus Service Account JSON FCM tersimpan', 'clear_fcm_sa', false),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Konfigurasi Firebase' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Integrasi Firebase Cloud Messaging HTTP v1' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Integrasi Firebase Cloud Messaging HTTP v1' }),
+        pill(st.has_fcm_sa === '1' ? 'SA JSON Tersimpan (Terproteksi)' : 'Belum Dikonfigurasi', st.has_fcm_sa === '1' ? 'ok' : 'warn'),
+      ]),
+      form,
+    ]));
   });
 
   // 25. Pengumuman
@@ -683,15 +708,22 @@
         fieldCheck('PIN Transaksi Saldo', 'pin_trx_enabled', (st.pin_trx_enabled ?? '1') === '1'),
         fieldCheck('Kunci Biometrik (Sidik Jari/Face)', 'biometric_enabled', (st.biometric_enabled ?? '1') === '1'),
         fieldCheck('Wajib Instalasi Google Play Store (Tolak Sideload APK)', 'require_play_store_install', st.require_play_store_install === '1'),
+        fieldCheck('Kunci Sesi ke Device UUID (Session Device Binding)', 'enforce_device_session_binding', (st.enforce_device_session_binding ?? '1') !== '0'),
+        fieldCheck('Wajib Header Anti-Replay pada Mutasi Sensitif', 'strict_anti_replay', (st.strict_anti_replay ?? '1') !== '0'),
       ]),
       el('div', { class: 'form-row-3' }, [
         fieldInput('Maksimal Perangkat / Akun', 'max_devices_per_user', st.max_devices_per_user || '3', 'number'),
         fieldInput('Maksimal Gagal Login (per 15m)', 'max_login_attempts', st.max_login_attempts || '5', 'number'),
         fieldInput('Google Cloud Project Number (Play Integrity)', 'play_integrity_project_number', st.play_integrity_project_number || '', 'number'),
       ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('APK Signing SHA-256 Resmi (multi cert pisah koma)', 'apk_expected_sha256', st.apk_expected_sha256 || '', 'text', { placeholder: 'SHA256 Upload & Google Play App Signing pisah koma' }),
+        fieldInput('Ambang Risk Score Limit Transaksi (0-100)', 'risk_score_limit_threshold', st.risk_score_limit_threshold || '50', 'number'),
+        fieldInput('Ambang Risk Score Blokir Total (0-100)', 'risk_score_block_threshold', st.risk_score_block_threshold || '80', 'number'),
+      ]),
       el('div', { class: 'form-row' }, [
-        fieldInput('APK Signing SHA-256 Resmi (opsional)', 'apk_expected_sha256', st.apk_expected_sha256 || ''),
         fieldSelect('Kebijakan Google Play Integrity Fail', 'risk_policy_play_integrity', policyOpts, st.risk_policy_play_integrity || 'warn'),
+        fieldSelect('Kebijakan Emulator', 'risk_policy_emulator', policyOpts, st.risk_policy_emulator || 'warn'),
       ]),
       el('div', { class: 'form-row' }, [
         fieldSelect('Kebijakan Mode Pengembangan / USB Debugging', 'risk_policy_dev_mode', policyOpts, st.risk_policy_dev_mode || 'block_login'),
@@ -705,13 +737,24 @@
         fieldSelect('Kebijakan VPN / Proxy Jaringan', 'risk_policy_vpn', policyOpts, st.risk_policy_vpn || 'block_login'),
         fieldSelect('Kebijakan Sertifikat CA Pengguna / Sniffer (HttpCanary/MITM)', 'risk_policy_mitm_cert', policyOpts, st.risk_policy_mitm_cert || 'block_login'),
       ]),
-      el('div', { class: 'form-row' }, [
-        fieldSelect('Kebijakan Emulator', 'risk_policy_emulator', policyOpts, st.risk_policy_emulator || 'warn'),
-      ]),
-      el('p', { class: 'muted', text: 'Proteksi Ketat: Sebelum mengirim request apa pun ke server, APK mengecek VPN, Proxy, Sertifikat CA Pengguna (HttpCanary/Reqable/mitmproxy), Mode Pengembangan, Root/Magisk, dan Modifikasi HP. Jika terdeteksi, APK memblokir akses & menampilkan layar penolakan.' }),
+      fieldInput(
+        'Google Play Integrity Service Account JSON Baru (kosongkan jika tidak ingin mengubah)',
+        'play_integrity_service_account_json',
+        '',
+        'textarea',
+        { class: 'code', placeholder: st.has_play_integrity_sa === '1' ? 'Service Account Play Integrity sudah tersimpan aman di server (private key tersembunyi)' : 'Tempel JSON Service Account Google Cloud yang memiliki izin Play Integrity API...' }
+      ),
+      fieldCheck('Hapus Play Integrity Service Account JSON tersimpan', 'clear_play_integrity_sa', false),
+      el('p', { class: 'muted', text: 'Proteksi Ketat Berlapis: APK memverifikasi sertifikat PackageManager + pembacaan ZIP langsung, TracerPid/Frida/Xposed, clone/virtual space, VPN, MITM CA, serta challenge Play Integrity. Server menolak seluruh transaksi/login jika identity_mismatch, signature_mismatch, signature_spoofed, hooking, MITM, atau skor risiko melampaui ambang batas.' }),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Kebijakan Keamanan & Play Integrity' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Keamanan Aplikasi, Google Play Integrity & Risk Policy Engine' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Keamanan Aplikasi, Google Play Integrity & Risk Policy Engine' }),
+        pill(st.has_play_integrity_sa === '1' ? 'Play Integrity SA Tersimpan' : 'Play Integrity SA Belum Diisi', st.has_play_integrity_sa === '1' ? 'ok' : 'warn'),
+      ]),
+      form,
+    ]));
   });
 
   // 36. Privacy Policy & Terms
@@ -814,8 +857,17 @@
         el('h3', { text: `Log Event Keamanan & Risk Policy (${(d.security_events || []).length})` }),
         el('button', { class: 'btn btn-outline btn-sm', text: 'Bersihkan (>30 Hari)', onClick: async () => { try { await api('/admin/logs/clear', { method: 'POST', json: { target: 'security_events' } }); toast('Log keamanan lama dibersihkan'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
       ]),
-      makeTable(['Waktu', 'Event Keamanan', 'Tindakan Policy', 'Device UUID', 'IP', 'Metadata'], (d.security_events || []).map((se) => [
-        se.created_at, pill(se.event_type, 'warn'), statusPill(se.action_taken === 'block_login' ? 'error' : se.action_taken), se.device_uuid || '-', se.ip_address || '-', se.meta_json || se.details_json || '-',
+      makeTable(['Waktu', 'Event / Endpoint', 'Skor / Keputusan', 'Cert / Play Integrity', 'Device / Package', 'IP & Metadata'], (d.security_events || []).map((se) => [
+        se.created_at,
+        `${se.event_type || '-'} (${se.endpoint || '-'})`,
+        el('div', {}, [
+          pill(`Skor: ${se.risk_score ?? 0}`, Number(se.risk_score || 0) >= 80 ? 'err' : Number(se.risk_score || 0) >= 50 ? 'warn' : 'info'),
+          ' ',
+          statusPill(se.decision === 'block' || se.action_taken === 'block_login' ? 'error' : (se.decision || se.action_taken || 'warn')),
+        ]),
+        `Cert: ${se.cert_status || '-'} • PI: ${se.integrity_verdict || '-'}`,
+        `${se.device_uuid || '-'} (${se.package_claimed || '-'})`,
+        `${se.ip_address || '-'} • ${se.meta_json || se.details_json || '-'}`,
       ])),
     ]));
     ws.appendChild(el('div', { class: 'card' }, [
@@ -1111,6 +1163,28 @@
               toast(r.message);
               await refreshData();
             } catch (e) { toast(e.message, 'err'); }
+          },
+        }),
+      ])),
+    ]));
+    const activeSessions = d.active_sessions || [];
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Sesi Login Aktif Pengguna (${activeSessions.length})` }),
+        pill('Terikat Device UUID', 'info'),
+      ]),
+      makeTable(['ID Sesi', 'Member', 'Device UUID', 'Perangkat & OS', 'IP Terakhir', 'Kedaluwarsa', 'Aksi'], activeSessions.map((ss) => [
+        '#' + ss.id,
+        ss.user_name ? `${ss.user_name} (${ss.user_email})` : `User #${ss.user_id}`,
+        ss.device_uuid || '-',
+        `${ss.device_name || '-'} ${ss.os_version ? '(' + ss.os_version + ')' : ''}`,
+        ss.last_ip || '-',
+        ss.access_expires_at || '-',
+        el('button', {
+          class: 'btn btn-danger btn-sm', text: 'Cabut Sesi',
+          onClick: async () => {
+            if (!confirm('Cabut sesi login #' + ss.id + ' untuk ' + (ss.user_name || ss.device_uuid) + '?')) return;
+            try { const r = await api(`/admin/sessions/${ss.id}/revoke`, { method: 'POST' }); toast(r.message); await refreshData(); } catch (e) { toast(e.message, 'err'); }
           },
         }),
       ])),

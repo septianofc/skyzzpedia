@@ -42,6 +42,10 @@ object ShieldVault {
     private val encPathAuthRefresh = intArrayOf(
         0x43, 0xBB, 0xED, 0x55, 0x20, 0x47, 0x42, 0x49, 0xF2, 0x90, 0x95, 0x7A, 0x38
     )
+    private val encPathChallenge = intArrayOf(
+        0x43, 0xA9, 0xFD, 0x42, 0x3D, 0x1A, 0x59, 0x58, 0xED, 0xCD,
+        0x93, 0x61, 0x31, 0x1C, 0x44, 0x21, 0xD2, 0x6D, 0xAD
+    )
 
     fun httpsScheme(): String = reveal(encScheme)
     fun trustedHost(): String = reveal(encHost)
@@ -58,6 +62,7 @@ object ShieldVault {
     fun pathNotifPending(): String = reveal(encPathNotifPending)
     fun pathNotifications(): String = reveal(encPathNotifPending).substring(0, 14)
     fun pathAuthRefresh(): String = reveal(encPathAuthRefresh)
+    fun pathSecurityChallenge(): String = reveal(encPathChallenge)
 
     fun reveal(table: IntArray): String {
         val sb = StringBuilder(table.size)

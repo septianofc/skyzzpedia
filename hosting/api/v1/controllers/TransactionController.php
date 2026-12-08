@@ -115,11 +115,11 @@ class TransactionController
     public static function createTransaction(PDO $pdo): never
     {
         Security::enforceRateLimit($pdo, 'create_trx', 30);
-        Security::verifyAntiReplay($pdo);
+        Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
         $h = AuthMiddleware::getAppHeaders();
-        Security::evaluateDeviceRisk($pdo, $app, $h, (int)$user['id'], 'transaction');
+        Security::evaluateDeviceRisk($pdo, $app, $h, (int)$user['id'], 'transaction', (int)$user['session_id']);
         $b = Response::jsonBody();
 
         $productId = (int)($b['product_id'] ?? 0);
@@ -276,7 +276,10 @@ class TransactionController
     /** POST /api/v1/transactions/{ref_id}/proof — Upload manual payment proof */
     public static function uploadTransactionProof(PDO $pdo, string $refId): never
     {
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'proof', (int)$user['session_id']);
         $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r AND user_id = :uid LIMIT 1');
         $stmt->execute([':r' => $refId, ':uid' => $user['id']]);
         $trx = $stmt->fetch();
@@ -299,7 +302,9 @@ class TransactionController
     /** GET /api/v1/transactions — Member full history with status/mode/category/date/search/pagination */
     public static function transactions(PDO $pdo): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'history', (int)$user['session_id']);
         $page = max(1, (int)($_GET['page'] ?? 1));
         $limit = max(1, min(100, (int)($_GET['limit'] ?? 50)));
         $offset = ($page - 1) * $limit;
@@ -352,7 +357,9 @@ class TransactionController
     /** GET /api/v1/transactions/{ref_id} — Full transaction detail + status timeline + conditional actions */
     public static function transactionDetail(PDO $pdo, string $refId): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'history', (int)$user['session_id']);
         $stmt = $pdo->prepare(
             'SELECT t.*, c.name AS category_name, p.status AS product_current_status
              FROM transactions t
@@ -388,7 +395,10 @@ class TransactionController
     /** POST /api/v1/transactions/{ref_id}/cancel — Cancel unpaid waiting_payment transaction */
     public static function cancelTransaction(PDO $pdo, string $refId): never
     {
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'history', (int)$user['session_id']);
         $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r AND user_id = :uid LIMIT 1');
         $stmt->execute([':r' => $refId, ':uid' => $user['id']]);
         $trx = $stmt->fetch();
@@ -407,8 +417,9 @@ class TransactionController
     /** GET /api/v1/transactions/{ref_id}/receipt — Server-verified receipt ONLY for SUCCESS transactions */
     public static function transactionReceipt(PDO $pdo, string $refId): never
     {
-        $user = AuthMiddleware::requireUser($pdo);
         $app = AuthMiddleware::getAppConfig($pdo);
+        $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'receipt', (int)$user['session_id']);
         $settings = $app['settings'] ?? [];
         $stmt = $pdo->prepare(
             'SELECT t.*, c.name AS category_name
@@ -453,7 +464,9 @@ class TransactionController
     /** GET /api/v1/recap */
     public static function recap(PDO $pdo): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'history', (int)$user['session_id']);
         $period = $_GET['period'] ?? 'month';
         $dateFilter = match ($period) {
             'today' => 'AND DATE(created_at) = CURDATE()',
@@ -510,7 +523,9 @@ class TransactionController
     /** GET /api/v1/wallet/history?type=all&q=&limit=100 */
     public static function walletHistory(PDO $pdo): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'wallet', (int)$user['session_id']);
         $type = strtolower(trim((string)($_GET['type'] ?? 'all')));
         $q = trim((string)($_GET['q'] ?? ''));
         $limit = max(1, min(300, (int)($_GET['limit'] ?? 100)));
@@ -556,7 +571,9 @@ class TransactionController
     /** GET /api/v1/wallet/topups — Member full top up history with status/mode filters */
     public static function topupHistory(PDO $pdo): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'wallet', (int)$user['session_id']);
         $sql = 'SELECT t.*, pm.name AS payment_method_name, pm.account_number, pm.account_name, pm.qris_image_url, pm.requires_proof
                 FROM topups t
                 LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code
@@ -576,7 +593,9 @@ class TransactionController
     /** GET /api/v1/wallet/topups/{idOrCode} — Full member top up detail + timeline + conditional actions */
     public static function topupDetail(PDO $pdo, string $idOrCode): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'wallet', (int)$user['session_id']);
         $stmt = ctype_digit($idOrCode)
             ? $pdo->prepare('SELECT t.*, pm.name AS payment_method_name, pm.account_number, pm.account_name, pm.qris_image_url, pm.instructions, pm.requires_proof FROM topups t LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code WHERE t.id = :c AND t.user_id = :uid LIMIT 1')
             : $pdo->prepare('SELECT t.*, pm.name AS payment_method_name, pm.account_number, pm.account_name, pm.qris_image_url, pm.instructions, pm.requires_proof FROM topups t LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code WHERE t.topup_code = :c AND t.user_id = :uid LIMIT 1');
@@ -603,8 +622,9 @@ class TransactionController
     /** GET /api/v1/wallet/topups/{idOrCode}/receipt — Verified receipt ONLY for APPROVED top ups */
     public static function topupReceipt(PDO $pdo, string $idOrCode): never
     {
-        $user = AuthMiddleware::requireUser($pdo);
         $app = AuthMiddleware::getAppConfig($pdo);
+        $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'receipt', (int)$user['session_id']);
         $settings = $app['settings'] ?? [];
         $stmt = ctype_digit($idOrCode)
             ? $pdo->prepare('SELECT t.*, pm.name AS payment_method_name FROM topups t LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code WHERE t.id = :c AND t.user_id = :uid LIMIT 1')
@@ -647,10 +667,10 @@ class TransactionController
     public static function createTopup(PDO $pdo): never
     {
         Security::enforceRateLimit($pdo, 'create_topup', 20);
-        Security::verifyAntiReplay($pdo);
+        Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
-        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'topup');
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'topup', (int)$user['session_id']);
         $b = Response::jsonBody();
 
         $amount = (int)($b['amount'] ?? 0);
@@ -711,7 +731,10 @@ class TransactionController
     /** POST /api/v1/wallet/topup/{idOrCode}/proof */
     public static function uploadTopupProof(PDO $pdo, string $topupCode): never
     {
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'proof', (int)$user['session_id']);
         $stmt = ctype_digit($topupCode)
             ? $pdo->prepare('SELECT * FROM topups WHERE id = :c AND user_id = :uid LIMIT 1')
             : $pdo->prepare('SELECT * FROM topups WHERE topup_code = :c AND user_id = :uid LIMIT 1');
@@ -738,8 +761,10 @@ class TransactionController
     /** POST /api/v1/points/convert */
     public static function convertPoints(PDO $pdo): never
     {
-        $user = AuthMiddleware::requireUser($pdo);
+        Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
+        $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'points', (int)$user['session_id']);
         $rate = max(1, (int)($app['settings']['point_to_idr_rate'] ?? 10));
         $b = Response::jsonBody();
         $pts = (int)($b['points'] ?? 0);
@@ -868,8 +893,7 @@ class TransactionController
     public static function paymentGatewayCallback(PDO $pdo): never
     {
         $raw = file_get_contents('php://input') ?: '';
-        $app = AuthMiddleware::getAppConfig($pdo);
-        $secret = trim((string)($app['settings']['payment_gateway_webhook_secret'] ?? ''));
+        $secret = AuthMiddleware::getSettingRaw($pdo, 'payment_gateway_webhook_secret');
         if ($secret === '') {
             Response::error('Webhook Payment Gateway belum dikonfigurasi oleh admin', 'WEBHOOK_NOT_CONFIGURED', 503);
         }

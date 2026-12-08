@@ -179,15 +179,39 @@ class AdminSystemController
 
         if (!empty($b['settings']) && is_array($b['settings'])) {
             $group = preg_replace('/[^a-z0-9_]/', '', (string)($b['setting_group'] ?? 'general')) ?: 'general';
+            $settingsIn = $b['settings'];
+            $secretClearMap = [
+                'play_integrity_service_account_json' => 'clear_play_integrity_sa',
+                'fcm_service_account_json' => 'clear_fcm_sa',
+                'payment_gateway_webhook_secret' => 'clear_payment_gateway_secret',
+            ];
             $stmt = $pdo->prepare(
                 'INSERT INTO app_settings (setting_key, setting_value, setting_group) VALUES (:k, :v, :g)
                  ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
             );
-            foreach ($b['settings'] as $k => $v) {
+            foreach ($settingsIn as $k => $v) {
                 $safeKey = preg_replace('/[^a-zA-Z0-9_]/', '', (string)$k);
-                if ($safeKey !== '') {
-                    $stmt->execute([':k' => $safeKey, ':v' => is_bool($v) ? ($v ? '1' : '0') : (string)$v, ':g' => $group]);
+                if ($safeKey === '' || in_array($safeKey, ['clear_play_integrity_sa', 'clear_fcm_sa', 'clear_payment_gateway_secret', 'has_play_integrity_sa', 'has_fcm_sa', 'has_payment_gateway_secret'], true)) {
+                    continue;
                 }
+                $valStr = is_bool($v) ? ($v ? '1' : '0') : (string)$v;
+                if (isset($secretClearMap[$safeKey])) {
+                    $clearFlag = $settingsIn[$secretClearMap[$safeKey]] ?? '0';
+                    $shouldClear = ($clearFlag === '1' || $clearFlag === true);
+                    if (trim($valStr) === '') {
+                        if ($shouldClear) {
+                            $stmt->execute([':k' => $safeKey, ':v' => '', ':g' => $group]);
+                        }
+                        continue;
+                    }
+                    if (str_ends_with($safeKey, '_json')) {
+                        $parsedSa = json_decode($valStr, true);
+                        if (!is_array($parsedSa) || empty($parsedSa['client_email']) || empty($parsedSa['private_key'])) {
+                            Response::error('Format JSON Service Account tidak valid (wajib memiliki client_email dan private_key).', 'INVALID_SERVICE_ACCOUNT_JSON', 422);
+                        }
+                    }
+                }
+                $stmt->execute([':k' => $safeKey, ':v' => $valStr, ':g' => $group]);
             }
         }
 
@@ -427,6 +451,21 @@ class AdminSystemController
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], $next ? 'device_block' : 'device_unblock', "Device {$dev['device_uuid']} -> " . ($next ? 'BLOCKED' : 'ACTIVE'));
         Response::ok(['id' => $id, 'is_blocked' => (bool)$next], $next ? 'Perangkat diblokir & sesi dicabut' : 'Blokir perangkat dibuka');
+    }
+
+    /** POST /api/v1/admin/sessions/{id}/revoke */
+    public static function revokeUserSession(PDO $pdo, int $sessionId): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin', 'cs'], true);
+        $stmt = $pdo->prepare('SELECT id, user_id, device_uuid, revoked FROM user_sessions WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $sessionId]);
+        $sess = $stmt->fetch();
+        if (!$sess) {
+            Response::error('Sesi tidak ditemukan', 'SESSION_NOT_FOUND', 404);
+        }
+        $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :id')->execute([':id' => $sessionId]);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'session_revoke', "Cabut sesi #{$sessionId} (user #{$sess['user_id']}, dev {$sess['device_uuid']})");
+        Response::ok(['revoked' => true, 'session_id' => $sessionId], 'Sesi login pengguna berhasil dicabut');
     }
 
     /** POST /api/v1/admin/dagets/save */

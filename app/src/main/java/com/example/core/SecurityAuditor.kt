@@ -19,8 +19,13 @@ data class SecurityAuditReport(
     val flags: List<String>,
     val violations: List<SecurityViolation>,
     val signatureSha256: String,
+    val zipSignatureSha256: String,
+    val apkSourcePath: String,
+    val tracerPid: Int,
     val installerPackage: String,
     val playIntegrityToken: String,
+    val playIntegrityChallenge: String,
+    val playIntegrityRequestHash: String,
     val deviceModel: String,
     val osVersion: String
 ) {
@@ -30,7 +35,8 @@ data class SecurityAuditReport(
 
 /**
  * Orchestrates RootDetector, DeveloperModeDetector, TamperAndModDetector, and PlayIntegrityModule
- * to protect Skyzz Pedia against Developer Options, USB Debugging, Root, Hooking/Device Mods, and APK Tampering.
+ * to protect Skyzz Pedia against HMA-OSS, identity spoofing, cloning, hooking/Frida/Xposed,
+ * Developer Options/ADB, Root/Magisk/Zygisk, VPN/Proxy, MITM User CAs, and APK Tampering.
  */
 object SecurityAuditor {
 
@@ -49,7 +55,10 @@ object SecurityAuditor {
         "sniffer",
         "emulator",
         "non_play_store",
-        "play_integrity_fail"
+        "play_integrity_fail",
+        "cloned_app",
+        "identity_mismatch",
+        "signature_spoofed"
     )
 
     fun collect(context: Context): SecurityAuditReport {
@@ -150,13 +159,42 @@ object SecurityAuditor {
             )
         }
 
+        if (modRes.isClonedOrVirtual) {
+            flags.add("cloned_app")
+            violations.add(
+                SecurityViolation(
+                    code = "CLONED_OR_VIRTUAL_APP",
+                    title = "Aplikasi Cloning / Container Virtual Ditolak",
+                    detail = "Jalankan Skyzz Pedia langsung pada sistem utama perangkat tanpa ruang ganda atau sandbox.",
+                    fatal = true
+                )
+            )
+        }
+
+        if (modRes.isIdentityMismatch) {
+            flags.add("identity_mismatch")
+            flags.add("signature_spoofed")
+            violations.add(
+                SecurityViolation(
+                    code = "APP_IDENTITY_SPOOFED",
+                    title = "Manipulasi Identitas / Sertifikat APK Terdeteksi",
+                    detail = "Identitas package atau tanda tangan ZIP APK tidak cocok dengan instalasi resmi.",
+                    fatal = true
+                )
+            )
+        }
+
         if (modRes.isDebuggerAttached) {
             flags.add("debugger")
             violations.add(
                 SecurityViolation(
                     code = "DEBUGGER_ATTACHED",
                     title = "Debugger Aktif Terdeteksi",
-                    detail = "Proses debugging terhubung ke aplikasi.",
+                    detail = if (modRes.tracerPid > 0) {
+                        "Proses ptrace/debugging terdeteksi (TracerPid=${modRes.tracerPid})."
+                    } else {
+                        "Proses debugging terhubung ke aplikasi."
+                    },
                     fatal = true
                 )
             )
@@ -174,13 +212,13 @@ object SecurityAuditor {
             )
         }
 
-        if (modRes.signatureSha256.isBlank()) {
+        if (modRes.signatureSha256.isBlank() || modRes.zipSignatureSha256.isBlank()) {
             flags.add("tamper")
             violations.add(
                 SecurityViolation(
                     code = "INVALID_SIGNATURE",
                     title = "Sertifikat APK Tidak Valid",
-                    detail = "Tanda tangan aplikasi rusak atau tidak terbaca.",
+                    detail = "Tanda tangan aplikasi rusak, dimodifikasi, atau tidak terbaca.",
                     fatal = true
                 )
             )
@@ -205,8 +243,13 @@ object SecurityAuditor {
             flags = sanitizeFlags(flags),
             violations = violations,
             signatureSha256 = modRes.signatureSha256,
+            zipSignatureSha256 = modRes.zipSignatureSha256,
+            apkSourcePath = modRes.apkSourcePath,
+            tracerPid = modRes.tracerPid,
             installerPackage = playStatic.installerPackage,
             playIntegrityToken = playStatic.integrityToken,
+            playIntegrityChallenge = playStatic.integrityChallenge,
+            playIntegrityRequestHash = playStatic.integrityRequestHash,
             deviceModel = model,
             osVersion = osVer
         )

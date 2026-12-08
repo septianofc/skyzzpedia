@@ -6,6 +6,7 @@ import android.os.Build
 import com.google.android.play.core.integrity.IntegrityManagerFactory
 import com.google.android.play.core.integrity.IntegrityTokenRequest
 import com.google.android.play.core.integrity.StandardIntegrityManager
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -18,12 +19,16 @@ data class PlayModuleStatus(
     val installerPackage: String,
     val installedFromPlayStore: Boolean,
     val integrityToken: String,
-    val integrityError: String
+    val integrityChallenge: String,
+    val integrityRequestHash: String,
+    val integrityError: String,
+    val isUnavailable: Boolean = false
 )
 
 /**
  * Google Play Integrity & Play Store Origin Module (com.google.android.play:integrity).
- * Collects Play Store install attribution and Play Integrity API tokens when available.
+ * Binds Standard/Classic Integrity tokens to a server-issued challenge + requestHash,
+ * explicitly tracking unavailable vs valid verdicts (never marking unavailable as trusted).
  */
 object PlayIntegrityModule {
 
@@ -31,9 +36,27 @@ object PlayIntegrityModule {
     private const val PLAY_SERVICES_PKG = "com.google.android.gms"
 
     private val cachedToken = AtomicReference("")
+    private val cachedChallenge = AtomicReference("")
+    private val cachedRequestHash = AtomicReference("")
+    private val cachedError = AtomicReference("")
     private val cachedInstaller = AtomicReference("")
 
     fun getLastToken(): String = cachedToken.get()
+    fun getLastChallenge(): String = cachedChallenge.get()
+    fun getLastRequestHash(): String = cachedRequestHash.get()
+    fun getLastError(): String = cachedError.get()
+
+    internal fun computeRequestHash(
+        method: String,
+        path: String,
+        deviceUuid: String,
+        challenge: String
+    ): String {
+        val cleanPath = path.substringBefore('?').let { if (it.startsWith("/")) it else "/$it" }
+        val payload = "${method.uppercase()}|$cleanPath|$deviceUuid|$challenge"
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 
     fun getInstallerPackage(context: Context): String {
         cachedInstaller.get().takeIf { it.isNotBlank() }?.let { return it }
@@ -61,34 +84,54 @@ object PlayIntegrityModule {
             installerPackage = installer,
             installedFromPlayStore = installer == PLAY_STORE_PKG,
             integrityToken = cachedToken.get(),
-            integrityError = ""
+            integrityChallenge = cachedChallenge.get(),
+            integrityRequestHash = cachedRequestHash.get(),
+            integrityError = cachedError.get(),
+            isUnavailable = !playStoreOk || !gmsOk
         )
     }
 
     suspend fun requestIntegrityToken(
         context: Context,
         cloudProjectNumber: Long = 0L,
-        requestHash: String = ""
+        challenge: String = "",
+        method: String = "GET",
+        path: String = "/app/config",
+        deviceUuid: String = ""
     ): PlayModuleStatus {
         val base = inspectStatic(context)
         if (!base.playServicesInstalled || !base.playStoreInstalled) {
-            return base.copy(integrityError = "Google Play Services / Play Store tidak tersedia di perangkat")
+            val err = "Google Play Services / Play Store tidak tersedia"
+            cachedError.set(err)
+            return base.copy(integrityError = err, isUnavailable = true)
         }
+
+        val effectiveChallenge = challenge.ifBlank { UUID.randomUUID().toString().replace("-", "") }
+        val reqHash = computeRequestHash(method, path, deviceUuid, effectiveChallenge)
 
         val tokenPair = withTimeoutOrNull(4500L) {
             if (cloudProjectNumber > 0L) {
-                requestStandardIntegrityToken(context, cloudProjectNumber, requestHash)
+                requestStandardIntegrityToken(context, cloudProjectNumber, reqHash)
             } else {
-                requestClassicIntegrityToken(context)
+                requestClassicIntegrityToken(context, effectiveChallenge)
             }
         } ?: ("" to "PLAY_INTEGRITY_TIMEOUT")
 
         if (tokenPair.first.isNotBlank()) {
             cachedToken.set(tokenPair.first)
+            cachedChallenge.set(effectiveChallenge)
+            cachedRequestHash.set(reqHash)
+            cachedError.set("")
+        } else {
+            cachedError.set(tokenPair.second)
         }
+
         return base.copy(
             integrityToken = tokenPair.first,
-            integrityError = tokenPair.second
+            integrityChallenge = if (tokenPair.first.isNotBlank()) effectiveChallenge else "",
+            integrityRequestHash = if (tokenPair.first.isNotBlank()) reqHash else "",
+            integrityError = tokenPair.second,
+            isUnavailable = tokenPair.first.isBlank()
         )
     }
 
@@ -105,7 +148,7 @@ object PlayIntegrityModule {
             manager.prepareIntegrityToken(prepareReq)
                 .addOnSuccessListener { tokenProvider ->
                     val req = StandardIntegrityManager.StandardIntegrityTokenRequest.builder()
-                        .setRequestHash(requestHash.ifBlank { UUID.randomUUID().toString() })
+                        .setRequestHash(requestHash)
                         .build()
                     tokenProvider.request(req)
                         .addOnSuccessListener { resp ->
@@ -123,13 +166,16 @@ object PlayIntegrityModule {
         }
     }
 
-    private suspend fun requestClassicIntegrityToken(context: Context): Pair<String, String> =
+    private suspend fun requestClassicIntegrityToken(
+        context: Context,
+        nonceSource: String
+    ): Pair<String, String> =
         suspendCancellableCoroutine { cont ->
             runCatching {
                 val manager = IntegrityManagerFactory.create(context)
-                val nonce = UUID.randomUUID().toString() + "-" + System.currentTimeMillis()
+                val paddedNonce = if (nonceSource.length >= 16) nonceSource else "${nonceSource}-${UUID.randomUUID()}"
                 val req = IntegrityTokenRequest.builder()
-                    .setNonce(nonce)
+                    .setNonce(paddedNonce)
                     .build()
                 manager.requestIntegrityToken(req)
                     .addOnSuccessListener { resp ->

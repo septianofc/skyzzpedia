@@ -491,18 +491,16 @@ class SkyzzEngine(private val context: Context) {
         return hasTransport && hasInternet && validated
     }
 
-    private fun buildRequest(
-        path: String,
-        method: String = "GET",
-        jsonBody: String? = null,
+    private fun applySecurityHeaders(
+        builder: Request.Builder,
+        cleanPath: String,
+        method: String,
         extraHeaders: Map<String, String> = emptyMap()
-    ): Request {
-        val cleanPath = if (path.startsWith("/")) path else "/$path"
+    ): Request.Builder {
         val audit = SecurityAuditor.collect(context)
         val ts = (System.currentTimeMillis() / 1000L).toString()
         val nonce = UUID.randomUUID().toString().replace("-", "").take(16)
-        val builder = Request.Builder()
-            .url(apiBaseUrl + cleanPath)
+        builder
             .header("Accept", "application/json")
             .header("X-App-Name", BuildConfig.SKYZZ_APP_NAME)
             .header("X-App-Id", BuildConfig.SKYZZ_APP_ID)
@@ -514,9 +512,14 @@ class SkyzzEngine(private val context: Context) {
             .header("X-Device-Model", audit.deviceModel)
             .header("X-Os-Version", audit.osVersion)
             .header("X-App-Signature", audit.signatureSha256)
+            .header("X-Cert-Zip-Sha256", audit.zipSignatureSha256)
+            .header("X-App-Source-Path", audit.apkSourcePath)
+            .header("X-Tracer-Pid", audit.tracerPid.toString())
             .header("X-Security-Flags", audit.flagsHeader)
             .header("X-Installer-Package", audit.installerPackage)
             .header("X-Play-Integrity-Token", PlayIntegrityModule.getLastToken())
+            .header("X-Integrity-Challenge", PlayIntegrityModule.getLastChallenge())
+            .header("X-Integrity-Request-Hash", PlayIntegrityModule.getLastRequestHash())
             .header("X-Request-Timestamp", ts)
             .header("X-Request-Nonce", nonce)
 
@@ -525,6 +528,22 @@ class SkyzzEngine(private val context: Context) {
             builder.header("Authorization", "Bearer $token")
         }
         extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+        return builder
+    }
+
+    private fun buildRequest(
+        path: String,
+        method: String = "GET",
+        jsonBody: String? = null,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Request {
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val builder = applySecurityHeaders(
+            Request.Builder().url(apiBaseUrl + cleanPath),
+            cleanPath,
+            method,
+            extraHeaders
+        )
 
         val upper = method.uppercase()
         when (upper) {
@@ -643,14 +662,64 @@ class SkyzzEngine(private val context: Context) {
         }
     }
 
+    private fun fetchSecurityChallenge(purpose: String = "integrity"): String {
+        val path = "${ShieldVault.pathSecurityChallenge()}?purpose=${Uri.encode(purpose)}"
+        return runCatching {
+            httpClient.newCall(buildRequest(path, "GET")).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val root = JSONObject(resp.body?.string().orEmpty())
+                root.optJSONObject("data")?.optString("challenge", "").orEmpty()
+            }
+        }.getOrDefault("")
+    }
+
+    private suspend fun ensurePlayIntegrityForAction(purpose: String, method: String, cleanPath: String) {
+        val savedProjectNum = prefs.getLong("play_integrity_project_number", 0L)
+        if (savedProjectNum <= 0L) return
+        val challenge = fetchSecurityChallenge(purpose)
+        if (challenge.isNotBlank()) {
+            runCatching {
+                PlayIntegrityModule.requestIntegrityToken(
+                    context = context,
+                    cloudProjectNumber = savedProjectNum,
+                    challenge = challenge,
+                    method = method,
+                    path = cleanPath,
+                    deviceUuid = getDeviceUuid()
+                )
+            }
+        }
+    }
+
+    private fun isCriticalSecurityMutation(method: String, cleanPath: String): Boolean {
+        if (!method.equals("POST", ignoreCase = true) && !method.equals("DELETE", ignoreCase = true)) return false
+        val p = cleanPath.substringBefore('?')
+        return p == "/auth/login" || p == "/auth/register" || p == "/auth/google" ||
+            p == "/auth/pin" || p == "/auth/verify-pin" || p == "/auth/account-deletion" ||
+            p == "/transactions" || p == "/wallet/topup" || p == "/points/convert" ||
+            p == "/daget/create" || (p.startsWith("/daget/") && p.endsWith("/claim"))
+    }
+
     /**
-     * Refreshes Play Integrity token + registers Device UUID & FCM token asynchronously
+     * Refreshes challenge-bound Play Integrity token + registers Device UUID & FCM token asynchronously
      * without delaying initial UI render.
      */
     suspend fun runBackgroundTelemetryAndNotifications() = withContext(Dispatchers.IO) {
         if (!isInternetAvailable()) return@withContext
         val savedProjectNum = prefs.getLong("play_integrity_project_number", 0L)
-        runCatching { PlayIntegrityModule.requestIntegrityToken(context, savedProjectNum) }
+        if (savedProjectNum > 0L) {
+            val challenge = fetchSecurityChallenge("telemetry")
+            runCatching {
+                PlayIntegrityModule.requestIntegrityToken(
+                    context = context,
+                    cloudProjectNumber = savedProjectNum,
+                    challenge = challenge,
+                    method = "POST",
+                    path = ShieldVault.pathDeviceSync(),
+                    deviceUuid = getDeviceUuid()
+                )
+            }
+        }
         runCatching { syncDeviceAndFcmToken() }
         runCatching { syncPendingDeviceNotifications() }
     }
@@ -871,6 +940,10 @@ class SkyzzEngine(private val context: Context) {
             ).toString()
         }
 
+        if (isCriticalSecurityMutation(method, cleanPath)) {
+            ensurePlayIntegrityForAction("sensitive_action", method, cleanPath)
+        }
+
         val extra = if (!idempotencyKey.isNullOrBlank()) mapOf("X-Idempotency-Key" to idempotencyKey) else emptyMap()
         try {
             var code: Int
@@ -878,6 +951,10 @@ class SkyzzEngine(private val context: Context) {
             httpClient.newCall(buildRequest(cleanPath, method, jsonBody, extra)).execute().use { resp ->
                 code = resp.code
                 bodyStr = resp.body?.string().orEmpty()
+            }
+            if ((code == 401 || code == 403) && bodyStr.contains("SESSION_DEVICE_MISMATCH")) {
+                clearSession()
+                return@withContext code to bodyStr
             }
             if (code == 401 && getRefreshToken().isNotBlank() && !cleanPath.startsWith("/auth/")) {
                 if (tryRefreshToken()) {
@@ -967,16 +1044,11 @@ class SkyzzEngine(private val context: Context) {
             extraFields.forEach { (k, v) -> mpBuilder.addFormDataPart(k, v) }
 
             val cleanPath = if (endpointPath.startsWith("/")) endpointPath else "/$endpointPath"
-            val req = Request.Builder()
-                .url(apiBaseUrl + cleanPath)
-                .header("Accept", "application/json")
-                .header("X-App-Id", BuildConfig.SKYZZ_APP_ID)
-                .header("X-App-Package", BuildConfig.APPLICATION_ID)
-                .header("X-Device-Uuid", getDeviceUuid())
-                .apply {
-                    val tok = getAccessToken()
-                    if (tok.isNotBlank()) header("Authorization", "Bearer $tok")
-                }
+            val req = applySecurityHeaders(
+                Request.Builder().url(apiBaseUrl + cleanPath),
+                cleanPath,
+                "POST"
+            )
                 .post(mpBuilder.build())
                 .build()
 
@@ -1236,8 +1308,12 @@ class SkyzzEngine(private val context: Context) {
                 val fList = (0 until fArr.length()).map { fArr.optString(it) }.filter { it.isNotBlank() }
                 val tArr = sr.optJSONArray("triggers") ?: JSONArray()
                 val tList = (0 until tArr.length()).map { tArr.optString(it) }.filter { it.isNotBlank() }
+                val rawDecision = sr.optString("decision", "")
+                val rawAction = sr.optString("action", if (rawDecision == "block") "block_login" else "allow")
                 SecurityRiskInfo(
-                    action = sr.optString("action", "allow"),
+                    action = rawAction,
+                    decision = rawDecision.ifBlank { rawAction },
+                    riskScore = sr.optInt("risk_score", 0),
                     flags = fList,
                     triggers = tList,
                     message = sr.optString("warning", sr.optString("message", "")),

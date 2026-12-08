@@ -25,6 +25,8 @@ data class AppNotificationItem(
 
 data class SecurityRiskInfo(
     val action: String = "allow",
+    val decision: String = "allow",
+    val riskScore: Int = 0,
     val flags: List<String> = emptyList(),
     val triggers: List<String> = emptyList(),
     val message: String = "",

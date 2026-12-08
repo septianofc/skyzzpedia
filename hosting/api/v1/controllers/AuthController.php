@@ -10,6 +10,7 @@ class AuthController
     public static function register(PDO $pdo): never
     {
         Security::enforceRateLimit($pdo, 'auth_register', 20);
+        Security::verifyAntiReplay($pdo, true);
         $b = Response::jsonBody();
         $app = AuthMiddleware::getAppConfig($pdo);
         $settings = $app['settings'] ?? [];
@@ -97,6 +98,7 @@ class AuthController
         $app = AuthMiddleware::getAppConfig($pdo);
         $maxLogin = max(5, (int)($app['settings']['max_login_attempts'] ?? 10));
         Security::enforceRateLimit($pdo, 'auth_login', $maxLogin);
+        Security::verifyAntiReplay($pdo, true);
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'login');
 
         $b = Response::jsonBody();
@@ -144,10 +146,12 @@ class AuthController
     public static function googleLogin(PDO $pdo): never
     {
         Security::enforceRateLimit($pdo, 'auth_google', 25);
+        Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         if (($app['settings']['google_login_enabled'] ?? '1') !== '1') {
             Response::error('Login dengan Google sedang dinonaktifkan oleh admin', 'GOOGLE_LOGIN_DISABLED', 403);
         }
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'login');
 
         $b = Response::jsonBody();
         $idToken = trim((string)($b['id_token'] ?? ''));
@@ -221,9 +225,13 @@ class AuthController
         Response::ok($session, 'Login Google berhasil');
     }
 
-    /** POST /api/v1/auth/refresh — Rotates access & refresh tokens */
+    /** POST /api/v1/auth/refresh — Rotates access & refresh tokens with strict device binding */
     public static function refresh(PDO $pdo): never
     {
+        Security::verifyAntiReplay($pdo, false);
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $h = AuthMiddleware::getAppHeaders();
+
         $b = Response::jsonBody();
         $refreshToken = trim((string)($b['refresh_token'] ?? ''));
         if ($refreshToken === '') {
@@ -232,13 +240,33 @@ class AuthController
 
         $hash = Security::hashToken($refreshToken);
         $stmt = $pdo->prepare(
-            'SELECT * FROM user_sessions WHERE refresh_token_hash = :h AND revoked = 0 AND refresh_expires_at > NOW() LIMIT 1'
+            'SELECT s.*, COALESCE(ud.is_blocked, 0) AS device_blocked
+             FROM user_sessions s
+             LEFT JOIN user_devices ud ON ud.user_id = s.user_id AND ud.device_uuid = s.device_uuid
+             WHERE s.refresh_token_hash = :h AND s.revoked = 0 AND s.refresh_expires_at > NOW() LIMIT 1'
         );
         $stmt->execute([':h' => $hash]);
         $sess = $stmt->fetch();
         if (!$sess) {
             Response::error('Refresh token tidak valid atau kedaluwarsa', 'REFRESH_INVALID', 401);
         }
+
+        if ((int)($sess['device_blocked'] ?? 0) === 1) {
+            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :id')->execute([':id' => $sess['id']]);
+            Response::error('Perangkat telah diblokir oleh administrator.', 'DEVICE_BLOCKED', 403);
+        }
+
+        $enforceBinding = ($app['settings']['enforce_device_session_binding'] ?? '1') !== '0';
+        $claimedDev = trim((string)($h['device_uuid'] ?? ''));
+        $boundDev = trim((string)($sess['device_uuid'] ?? ''));
+        if ($enforceBinding && $boundDev !== '' && ($claimedDev === '' || !hash_equals($boundDev, $claimedDev))) {
+            Security::logSecurityEvent($pdo, (int)$sess['user_id'], $claimedDev, 'refresh_device_mismatch', 'block_login', [
+                'session_id' => (int)$sess['id'],
+            ]);
+            Response::error('Refresh token ditolak: perangkat tidak cocok dengan sesi asli.', 'SESSION_DEVICE_MISMATCH', 401);
+        }
+
+        Security::evaluateDeviceRisk($pdo, $app, $h, (int)$sess['user_id'], 'login', (int)$sess['id']);
 
         $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :id')->execute([':id' => $sess['id']]);
         $newSession = self::issueSession($pdo, (int)$sess['user_id'], ['device_uuid' => $sess['device_uuid']]);
@@ -258,7 +286,9 @@ class AuthController
     /** GET /api/v1/auth/me */
     public static function me(PDO $pdo): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'profile', (int)$user['session_id']);
         $devStmt = $pdo->prepare('SELECT device_uuid, device_name, app_version, last_ip, last_seen_at FROM user_devices WHERE user_id = :uid ORDER BY last_seen_at DESC LIMIT 10');
         $devStmt->execute([':uid' => $user['id']]);
         Response::ok([
@@ -270,7 +300,10 @@ class AuthController
     /** POST /api/v1/auth/profile */
     public static function updateProfile(PDO $pdo): never
     {
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'profile', (int)$user['session_id']);
         $b = Response::jsonBody();
 
         $fullName = trim((string)($b['full_name'] ?? $user['full_name']));
@@ -313,7 +346,10 @@ class AuthController
     /** POST /api/v1/auth/profile/photo (Multipart upload from Android Photo Picker) */
     public static function uploadProfilePhoto(PDO $pdo): never
     {
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'profile', (int)$user['session_id']);
         if (empty($_FILES['photo'])) {
             Response::error('Berkas foto profil wajib dikirim', 'MISSING_PHOTO', 400);
         }
@@ -325,7 +361,10 @@ class AuthController
     /** POST /api/v1/auth/pin */
     public static function setPin(PDO $pdo): never
     {
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'pin', (int)$user['session_id']);
         $b = Response::jsonBody();
         $pinType = ($b['type'] ?? 'app') === 'trx' ? 'trx_pin_hash' : 'app_pin_hash';
         $pin = trim((string)($b['pin'] ?? ''));
@@ -347,7 +386,10 @@ class AuthController
     public static function verifyPin(PDO $pdo): never
     {
         Security::enforceRateLimit($pdo, 'verify_pin', 20);
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'pin', (int)$user['session_id']);
         $b = Response::jsonBody();
         $col = ($b['type'] ?? 'app') === 'trx' ? 'trx_pin_hash' : 'app_pin_hash';
         $pin = trim((string)($b['pin'] ?? ''));
@@ -390,7 +432,10 @@ class AuthController
     public static function requestAccountDeletion(PDO $pdo): never
     {
         Security::enforceRateLimit($pdo, 'auth_delete', 5);
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'account_deletion', (int)$user['session_id']);
         $b = Response::jsonBody();
         $reason = trim((string)($b['reason'] ?? 'Penghapusan akun otomatis oleh pengguna'));
         $password = (string)($b['password'] ?? '');

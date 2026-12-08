@@ -29,7 +29,8 @@ Seluruh respons REST API berbentuk JSON standar:
 
 ### 2.1 Konfigurasi, Halaman & Perangkat
 - **`GET /api/v1/app/health`** — Cek konektivitas server & database.
-- **`GET /api/v1/app/config`** — Muat konfigurasi tema, navigasi bawah, version control, risk policy, pengumuman, ringkasan user.
+- **`GET /api/v1/app/config`** — Muat konfigurasi tema, navigasi bawah, version control, risk policy, pengumuman, ringkasan user (seluruh kunci privat & Service Account JSON disensor otomatis).
+- **`GET /api/v1/security/challenge`** — Mengeluarkan nonce challenge acak sekali pakai (TTL 3 menit) untuk mengikat request mutasi sensitif ke token Google Play Integrity (`X-Integrity-Challenge` & `X-Integrity-Request-Hash`).
 - **`GET /api/v1/pages/{page_id}`** — Muat halaman kustom dinamis (`rendered_html`, `query_params`, `version`, `cache_id`).
 - **`POST /api/v1/device/fcm-token`** — Simpan `device_uuid` & `fcm_token` (jika kosong tetap tersimpan berdasarkan `device_uuid`).
   ```json
@@ -46,7 +47,7 @@ Seluruh respons REST API berbentuk JSON standar:
 - **`POST /api/v1/auth/register`** — Body: `{"full_name","email","phone","password","referral_code"}`
 - **`POST /api/v1/auth/login`** — Body: `{"identifier":"email_atau_hp","password":"..."}`
 - **`POST /api/v1/auth/google`** — Body: `{"id_token":"google_id_token"}`
-- **`POST /api/v1/auth/refresh`** — Body: `{"refresh_token":"..."}`
+- **`POST /api/v1/auth/refresh`** — Body: `{"refresh_token":"..."}` *(memvalidasi device binding & status blokir perangkat)*.
 - **`GET /api/v1/auth/me`** *(Bearer)* — Profil, saldo, poin, dan tier membership.
 - **`POST /api/v1/auth/profile`** *(Bearer)* — Body: `{"full_name","phone"}`
 - **`POST /api/v1/auth/profile/photo`** *(Bearer Multipart)* — Upload field `photo` (JPG/PNG/WEBP max 3 MB).
@@ -193,3 +194,29 @@ Setiap halaman di menu **Halaman Kustom** panel admin mendukung HTML5, CSS3, ES6
   Skyzz.api("GET", "/transactions?status=all", "", "onList");
 </script>
 ```
+
+---
+
+## 5. Arsitektur Keamanan Finansial (Anti-HMA-OSS, Anti-Clone, Risk Engine & Play Integrity)
+
+### 5.1 Header Keamanan & Anti-Replay Wajib
+Setiap request dari APK menyertakan header berikut ke backend:
+- `X-App-Id`, `X-App-Package` — Diverifikasi terhadap konfigurasi server (`com.skyzzpediapay.app.id`).
+- `X-App-Signature-Sha256` & `X-Cert-Zip-Sha256` — Hash SHA-256 sertifikat dari `PackageManager` dan pembacaan langsung file APK (`JarFile`), mendeteksi pemalsuan sertifikat / HMA-OSS hook.
+- `X-App-Source-Path` & `X-Tracer-Pid` — Mendeteksi cloning (`user != 0`, path container virtual/sandbox) dan ptrace/debugger (`TracerPid > 0`).
+- `X-Play-Integrity-Token`, `X-Integrity-Challenge`, `X-Integrity-Request-Hash` — Token Google Play Integrity yang didecode secara server-side memakai Service Account OAuth2 (`playintegrity.googleapis.com/v1/{package}:decodeIntegrityToken`) dan terikat ke challenge satu kali pakai + SHA-256 (`METHOD|PATH|DEVICE_UUID|CHALLENGE`).
+- `X-Request-Timestamp` & `X-Request-Nonce` — Anti-replay dengan jendela waktu 300 detik (`strict_anti_replay` menolak request mutasi tanpa nonce/timestamp).
+- `X-Security-Flags` — Sinyal hasil inspeksi lokal (`root`, `dev_mode`, `adb_enabled`, `hooking_mod`, `tamper`, `cloned_app`, `identity_mismatch`, `signature_spoofed`, `vpn`, `proxy`, `mitm_cert`, `sniffer`, `emulator`, `non_play_store`, `play_integrity_fail`).
+
+### 5.2 Multi-Signal Risk Scoring Engine & Session Binding
+- **`RiskScoringEngine`** menghitung skor risiko `0..100` dari sinyal server + perangkat, mencocokkan threshold `risk_score_limit_threshold` dan `risk_score_block_threshold`, lalu menghasilkan keputusan: `allow`, `warn`, `extra_verify`, `limit_sensitive`, atau `block`.
+- **`enforce_device_session_binding`**: Setiap token sesi user terikat ke `device_uuid`. Jika sesi dipakai dari perangkat lain atau perangkat diblokir di tabel `user_devices`, backend langsung menolak dengan `401 SESSION_DEVICE_MISMATCH` atau `403 DEVICE_BLOCKED`.
+- Admin dapat mencabut sesi aktif kapan saja lewat Panel Admin → **Perangkat & Sesi** (`POST /api/v1/admin/sessions/{id}/revoke`).
+
+### 5.3 Langkah Aktivasi Google Play Integrity di Google Cloud & Play Console
+1. Aktifkan **Play Integrity API** di Google Cloud Console pada project yang sama dengan aplikasi Android Anda.
+2. Buat **Service Account** di Google Cloud Console → IAM & Admin → Service Accounts, beri peran minimal untuk Play Integrity, lalu unduh kunci JSON-nya.
+3. Di **Google Play Console** → App Integrity → hubungkan Google Cloud Project Number Anda dan aktifkan link API Access untuk Service Account tersebut.
+4. Salin **Cloud Project Number**, daftar **SHA-256 Fingerprint** sertifikat rilis resmi (termasuk Google Play App Signing SHA-256), serta isi **Service Account JSON** ke Panel Admin → **Keamanan & Anti-Mod**.
+5. Jalankan migrasi SQL `hosting/database/migrations/2026_12_upgrade.sql` di phpMyAdmin cPanel sebelum menggunakan fitur logging keamanan terbaru.
+

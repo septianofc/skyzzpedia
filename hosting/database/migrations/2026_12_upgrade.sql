@@ -147,9 +147,25 @@ CREATE TABLE IF NOT EXISTS security_events (
     event_type VARCHAR(80) NOT NULL,
     action_taken VARCHAR(40) NOT NULL DEFAULT 'warn',
     ip_address VARCHAR(45) DEFAULT NULL,
+    endpoint VARCHAR(120) DEFAULT NULL,
+    package_claimed VARCHAR(100) DEFAULT NULL,
+    cert_status VARCHAR(32) NOT NULL DEFAULT 'unchecked',
+    integrity_verdict VARCHAR(32) NOT NULL DEFAULT 'not_configured',
+    risk_score TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    session_id BIGINT UNSIGNED DEFAULT NULL,
+    decision VARCHAR(24) NOT NULL DEFAULT 'allow',
     meta_json TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE security_events
+    ADD COLUMN IF NOT EXISTS endpoint VARCHAR(120) DEFAULT NULL AFTER ip_address,
+    ADD COLUMN IF NOT EXISTS package_claimed VARCHAR(100) DEFAULT NULL AFTER endpoint,
+    ADD COLUMN IF NOT EXISTS cert_status VARCHAR(32) NOT NULL DEFAULT 'unchecked' AFTER package_claimed,
+    ADD COLUMN IF NOT EXISTS integrity_verdict VARCHAR(32) NOT NULL DEFAULT 'not_configured' AFTER cert_status,
+    ADD COLUMN IF NOT EXISTS risk_score TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER integrity_verdict,
+    ADD COLUMN IF NOT EXISTS session_id BIGINT UNSIGNED DEFAULT NULL AFTER risk_score,
+    ADD COLUMN IF NOT EXISTS decision VARCHAR(24) NOT NULL DEFAULT 'allow' AFTER session_id;
 
 INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALUES
 ('default_topup_mode', 'manual', 'payment'),
@@ -168,7 +184,12 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('risk_policy_integrity_fail', 'warn', 'security'),
 ('require_play_store_install', '0', 'security'),
 ('play_integrity_project_number', '', 'security'),
+('play_integrity_service_account_json', '', 'security'),
 ('apk_expected_sha256', '', 'security'),
+('enforce_device_session_binding', '1', 'security'),
+('strict_anti_replay', '1', 'security'),
+('risk_score_limit_threshold', '50', 'security'),
+('risk_score_block_threshold', '80', 'security'),
 ('assetlinks_sha256_fingerprints', '', 'deeplink'),
 ('open_api_require_token', '0', 'api_tokens'),
 ('receipt_header', 'SKYZZ PEDIA — STRUK RESMI', 'receipt'),

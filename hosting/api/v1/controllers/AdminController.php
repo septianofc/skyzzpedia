@@ -215,6 +215,19 @@ class AdminController
              ORDER BY fd.updated_at DESC LIMIT 150'
         );
         $securityEvents = $safeAll($pdo, 'SELECT * FROM security_events ORDER BY id DESC LIMIT 120');
+        $activeSessions = $safeAll($pdo,
+            'SELECT s.id, s.user_id, s.device_uuid, s.access_expires_at, s.created_at,
+                    u.full_name AS user_name, u.email AS user_email,
+                    COALESCE(ud.device_name, "Android Device") AS device_name,
+                    COALESCE(ud.os_version, "") AS os_version,
+                    COALESCE(ud.last_ip, "") AS last_ip,
+                    COALESCE(ud.is_blocked, 0) AS device_blocked
+             FROM user_sessions s
+             INNER JOIN users u ON u.id = s.user_id
+             LEFT JOIN user_devices ud ON ud.user_id = s.user_id AND ud.device_uuid = s.device_uuid
+             WHERE s.revoked = 0 AND s.refresh_expires_at > NOW()
+             ORDER BY s.id DESC LIMIT 120'
+        );
         $deletionLogs = $safeAll($pdo, 'SELECT * FROM account_deletion_logs ORDER BY id DESC LIMIT 100');
         $dbTables = $safeAll($pdo, 'SHOW TABLE STATUS');
 
@@ -243,6 +256,7 @@ class AdminController
             'appeals' => $appeals,
             'user_devices' => $userDevices,
             'firebase_devices' => $firebaseDevices,
+            'active_sessions' => $activeSessions,
             'security_events' => $securityEvents,
             'deletion_logs' => $deletionLogs,
             'database_tables' => $dbTables,

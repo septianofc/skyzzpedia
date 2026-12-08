@@ -8,6 +8,8 @@ declare(strict_types=1);
 class AuthMiddleware
 {
     private static ?array $allHeadersCache = null;
+    private static ?string $sessionRejectionCode = null;
+    private static ?string $sessionRejectionMsg = null;
 
     public static function getHeader(string $name): string
     {
@@ -53,9 +55,16 @@ class AuthMiddleware
             'device_model' => self::getHeader('X-Device-Model') ?: 'Android Device',
             'os_version' => self::getHeader('X-Os-Version') ?: '',
             'app_signature' => self::getHeader('X-App-Signature'),
+            'zip_signature_sha256' => self::getHeader('X-Cert-Zip-Sha256'),
+            'apk_source_path' => self::getHeader('X-App-Source-Path'),
+            'tracer_pid' => (int)(self::getHeader('X-Tracer-Pid') ?: 0),
             'security_flags' => self::getHeader('X-Security-Flags'),
             'installer_package' => self::getHeader('X-Installer-Package'),
             'integrity_token' => self::getHeader('X-Play-Integrity-Token'),
+            'integrity_challenge' => self::getHeader('X-Integrity-Challenge'),
+            'integrity_request_hash' => self::getHeader('X-Integrity-Request-Hash'),
+            'request_timestamp' => self::getHeader('X-Request-Timestamp'),
+            'request_nonce' => self::getHeader('X-Request-Nonce'),
         ];
     }
 
@@ -69,15 +78,32 @@ class AuthMiddleware
             Response::error('Konfigurasi aplikasi belum tersedia di database. Jalankan /install.php atau impor schema.sql.', 'APP_NOT_CONFIGURED', 503);
         }
         $settings = [];
+        $hasPlayIntegritySa = false;
+        $hasFcmSa = false;
+        $hasGatewaySecret = false;
         foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
-            if (in_array($row['setting_key'], ['open_api_token_hash', 'closed_api_token_hash', 'fcm_service_account_json', 'payment_gateway_webhook_secret'], true)) {
-                // Keep internal secrets only if called inside admin? Preserve backward compatibility for admin forms EXCEPT token hashes
-                if (in_array($row['setting_key'], ['open_api_token_hash', 'closed_api_token_hash'], true)) {
-                    continue;
-                }
+            $k = (string)$row['setting_key'];
+            $v = (string)$row['setting_value'];
+            if ($k === 'play_integrity_service_account_json') {
+                $hasPlayIntegritySa = trim($v) !== '';
+                continue;
             }
-            $settings[$row['setting_key']] = $row['setting_value'];
+            if ($k === 'fcm_service_account_json') {
+                $hasFcmSa = trim($v) !== '';
+                continue;
+            }
+            if ($k === 'payment_gateway_webhook_secret') {
+                $hasGatewaySecret = trim($v) !== '';
+                continue;
+            }
+            if (in_array($k, ['open_api_token_hash', 'closed_api_token_hash'], true)) {
+                continue;
+            }
+            $settings[$k] = $v;
         }
+        $settings['has_play_integrity_sa'] = $hasPlayIntegritySa ? '1' : '0';
+        $settings['has_fcm_sa'] = $hasFcmSa ? '1' : '0';
+        $settings['has_payment_gateway_secret'] = $hasGatewaySecret ? '1' : '0';
         $app['settings'] = $settings;
         return $app;
     }
@@ -178,6 +204,9 @@ class AuthMiddleware
 
     public static function optionalUser(PDO $pdo): ?array
     {
+        self::$sessionRejectionCode = null;
+        self::$sessionRejectionMsg = null;
+
         $token = self::getBearerToken();
         if (!$token) {
             return null;
@@ -193,11 +222,13 @@ class AuthMiddleware
                     COALESCE(w.pending_balance, 0) AS pending_balance, COALESCE(w.points, 0) AS points,
                     m.name AS membership_name, m.badge_color AS membership_color,
                     m.discount_percent, m.cashback_percent, m.points_multiplier,
-                    s.id AS session_id, s.device_uuid
+                    s.id AS session_id, s.device_uuid,
+                    COALESCE(ud.is_blocked, 0) AS device_blocked
              FROM user_sessions s
              INNER JOIN users u ON u.id = s.user_id
              LEFT JOIN wallets w ON w.user_id = u.id
              INNER JOIN memberships m ON m.id = u.membership_id
+             LEFT JOIN user_devices ud ON ud.user_id = s.user_id AND ud.device_uuid = s.device_uuid
              WHERE s.access_token_hash = :hash
                AND s.revoked = 0
                AND s.access_expires_at > NOW()
@@ -206,7 +237,36 @@ class AuthMiddleware
         );
         $stmt->execute([':hash' => $hash]);
         $user = $stmt->fetch();
-        return $user ?: null;
+        if (!$user) {
+            return null;
+        }
+
+        if ((int)($user['device_blocked'] ?? 0) === 1) {
+            try {
+                $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :sid')->execute([':sid' => $user['session_id']]);
+            } catch (Throwable) {
+            }
+            Security::logSecurityEvent($pdo, (int)$user['id'], (string)$user['device_uuid'], 'device_blocked_session', 'block_login', [
+                'session_id' => (int)$user['session_id'],
+            ]);
+            self::$sessionRejectionCode = 'DEVICE_BLOCKED';
+            self::$sessionRejectionMsg = 'Perangkat ini telah diblokir oleh administrator Skyzz Pedia.';
+            return null;
+        }
+
+        $enforceBinding = self::getSettingRaw($pdo, 'enforce_device_session_binding') !== '0';
+        $claimedDev = self::getHeader('X-Device-Uuid');
+        $boundDev = trim((string)($user['device_uuid'] ?? ''));
+        if ($enforceBinding && $boundDev !== '' && ($claimedDev === '' || !hash_equals($boundDev, $claimedDev))) {
+            Security::logSecurityEvent($pdo, (int)$user['id'], $claimedDev, 'session_device_mismatch', 'block_login', [
+                'session_id' => (int)$user['session_id'],
+            ]);
+            self::$sessionRejectionCode = 'SESSION_DEVICE_MISMATCH';
+            self::$sessionRejectionMsg = 'Sesi terkunci pada perangkat lain atau identitas perangkat tidak cocok. Silakan masuk kembali.';
+            return null;
+        }
+
+        return $user;
     }
 
     public static function requireUser(PDO $pdo): array
@@ -217,6 +277,11 @@ class AuthMiddleware
         }
         $user = self::optionalUser($pdo);
         if (!$user) {
+            if (self::$sessionRejectionCode !== null) {
+                $code = self::$sessionRejectionCode;
+                $msg = self::$sessionRejectionMsg ?: 'Sesi tidak valid untuk perangkat ini.';
+                Response::error($msg, $code, $code === 'DEVICE_BLOCKED' ? 403 : 401);
+            }
             Response::error('Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.', 'TOKEN_INVALID', 401);
         }
         return $user;

@@ -78,21 +78,41 @@ class Security
     }
 
     /**
-     * Optional timestamp + nonce anti-replay guard for sensitive POST/DELETE calls.
-     * Enforces replay protection whenever client supplies X-Request-Nonce & X-Request-Timestamp.
+     * Timestamp + single-use nonce anti-replay guard.
+     * Enforces mandatory replay headers on sensitive POST/DELETE calls when strict_anti_replay = '1'.
      */
-    public static function verifyAntiReplay(PDO $pdo): void
+    public static function verifyAntiReplay(PDO $pdo, bool $requireOnSensitive = false): void
     {
-        $ts = trim((string)($_SERVER['HTTP_X_REQUEST_TIMESTAMP'] ?? ''));
-        $nonce = trim((string)($_SERVER['HTTP_X_REQUEST_NONCE'] ?? ''));
+        $ts = class_exists('AuthMiddleware')
+            ? AuthMiddleware::getHeader('X-Request-Timestamp')
+            : trim((string)($_SERVER['HTTP_X_REQUEST_TIMESTAMP'] ?? ''));
+        $nonce = class_exists('AuthMiddleware')
+            ? AuthMiddleware::getHeader('X-Request-Nonce')
+            : trim((string)($_SERVER['HTTP_X_REQUEST_NONCE'] ?? ''));
+
+        $strictReplay = true;
+        if (class_exists('AuthMiddleware')) {
+            $strictSetting = AuthMiddleware::getSettingRaw($pdo, 'strict_anti_replay');
+            if ($strictSetting === '0') {
+                $strictReplay = false;
+            }
+        }
+
         if ($ts === '' || $nonce === '') {
+            if ($requireOnSensitive && $strictReplay) {
+                Response::error('Header anti-replay (timestamp dan nonce) wajib disertakan pada permintaan sensitif.', 'REPLAY_HEADERS_MISSING', 400);
+            }
             return;
         }
         $tsInt = (int)$ts;
         if (abs(time() - $tsInt) > 300) {
             Response::error('Permintaan kedaluwarsa. Periksa jam perangkat Anda lalu coba lagi.', 'REPLAY_TIMESTAMP_EXPIRED', 400);
         }
-        $bucket = 'nonce:' . substr(preg_replace('/[^A-Za-z0-9_-]/', '', $nonce), 0, 80);
+        $cleanNonce = substr(preg_replace('/[^A-Za-z0-9_-]/', '', $nonce), 0, 80);
+        if (strlen($cleanNonce) < 8) {
+            Response::error('Nonce anti-replay tidak valid.', 'INVALID_REPLAY_NONCE', 400);
+        }
+        $bucket = 'nonce:' . $cleanNonce;
         try {
             $check = $pdo->prepare('SELECT hit_count FROM rate_limits WHERE bucket_key = :k LIMIT 1');
             $check->execute([':k' => $bucket]);
@@ -106,110 +126,198 @@ class Security
     }
 
     /**
-     * Server-side Risk Assessment & Play Integrity Enforcement Engine.
-     * Evaluates Developer Mode / ADB, Root, Hooking/Device Mods, Tamper/Signature, Emulator,
-     * and Google Play Integrity against admin-configured policies:
-     * allow | warn | limit_trx | extra_verify | block_login
+     * Server-side Multi-Signal Risk Assessment & Policy Enforcement Engine.
+     * Combines Identity, APK Certificate Cross-Check, Clone Detection, Hooking/Debugger,
+     * Environment Signals, and Challenge-Bound Play Integrity Verdicts.
      */
-    public static function evaluateDeviceRisk(PDO $pdo, array $app, array $headers, ?int $userId, string $context = 'general'): array
-    {
+    public static function evaluateDeviceRisk(
+        PDO $pdo,
+        array $app,
+        array $headers,
+        ?int $userId,
+        string $context = 'general',
+        ?int $sessionId = null
+    ): array {
         $settings = $app['settings'] ?? [];
         $flagsRaw = strtolower((string)($headers['security_flags'] ?? ''));
         $flags = array_values(array_filter(array_map('trim', explode(',', $flagsRaw))));
-        $apkSig = strtoupper(trim((string)($headers['app_signature'] ?? '')));
-        $expectedSig = strtoupper(trim((string)($settings['apk_expected_sha256'] ?? '')));
+
+        $normHex = static fn(string $v): string => strtoupper(preg_replace('/[^A-Fa-f0-9]/', '', $v));
+        $apkSig = $normHex((string)($headers['app_signature'] ?? ''));
+        $zipSig = $normHex((string)($headers['zip_signature_sha256'] ?? ''));
+        $expectedRaw = (string)($settings['apk_expected_sha256'] ?? '');
+        $expectedList = class_exists('PlayIntegrityVerifier')
+            ? PlayIntegrityVerifier::parseHexDigestList($expectedRaw)
+            : array_values(array_filter(array_map($normHex, preg_split('/[\s,;]+/', trim($expectedRaw)) ?: []), static fn(string $h): bool => strlen($h) === 64));
+
+        $officialPkg = trim((string)($app['package_name'] ?? 'com.skyzzpediapay.app.id')) ?: 'com.skyzzpediapay.app.id';
+        $claimedPkg = trim((string)($headers['package_name'] ?? ''));
         $projectNum = (int)($settings['play_integrity_project_number'] ?? 0);
 
-        $triggers = [];
+        $signals = [];
+
+        // 1. Official Package Identity Validation
+        if (($claimedPkg !== '' && $claimedPkg !== $officialPkg) || in_array('identity_mismatch', $flags, true)) {
+            $signals['identity_mismatch'] = true;
+        }
+
+        // 2. Dual APK Certificate Validation & Anti-Spoof Cross-Check (PackageManager vs ZIP direct read)
+        $certStatus = 'unchecked';
+        if ($apkSig !== '' && $zipSig !== '' && !hash_equals($apkSig, $zipSig)) {
+            $signals['signature_spoofed'] = true;
+            $certStatus = 'spoofed';
+        } elseif (in_array('signature_spoofed', $flags, true)) {
+            $signals['signature_spoofed'] = true;
+            $certStatus = 'spoofed';
+        }
+
+        if (!empty($expectedList)) {
+            if ($apkSig === '' && $zipSig === '') {
+                $signals['signature_missing'] = true;
+                $certStatus = 'missing';
+            } else {
+                $pmMatch = $apkSig !== '' && in_array($apkSig, $expectedList, true);
+                $zipMatch = $zipSig === '' || in_array($zipSig, $expectedList, true);
+                if (!$pmMatch || !$zipMatch) {
+                    $signals['signature_mismatch'] = true;
+                    $certStatus = 'mismatch';
+                } elseif ($certStatus !== 'spoofed') {
+                    $certStatus = 'matched';
+                }
+            }
+        } elseif ($certStatus === 'unchecked' && $apkSig !== '' && $zipSig !== '' && hash_equals($apkSig, $zipSig)) {
+            $certStatus = 'self_consistent';
+        }
+
+        // 3. Anti-Clone / Virtual Space / Sandbox Container Detection
+        $apkSourcePath = strtolower(trim((string)($headers['apk_source_path'] ?? '')));
+        if (
+            in_array('cloned_app', $flags, true)
+            || ($apkSourcePath !== '' && preg_match('/(blackbox|parallel|dual|virtual|exposed|sandbox|lbe|vapp|clone)/i', $apkSourcePath))
+        ) {
+            $signals['apk_cloned'] = true;
+        }
+
+        // 4. Hooking, Debugger & Environment Threat Signals
+        if (in_array('hooking_mod', $flags, true) || in_array('hook', $flags, true) || in_array('tamper', $flags, true)) {
+            $signals['hooking_mod'] = true;
+        }
+        if (in_array('debugger', $flags, true) || (int)($headers['tracer_pid'] ?? 0) > 0) {
+            $signals['debugger'] = true;
+        }
         if (in_array('root', $flags, true) || in_array('rooted', $flags, true)) {
-            $triggers['root'] = (string)($settings['risk_policy_root'] ?? 'block_login');
+            $signals['root'] = true;
         }
         if (in_array('dev_mode', $flags, true) || in_array('adb_enabled', $flags, true)) {
-            $triggers['dev_mode'] = (string)($settings['risk_policy_dev_mode'] ?? 'block_login');
-        }
-        if (in_array('debugger', $flags, true)) {
-            $triggers['debugger'] = (string)($settings['risk_policy_debugger'] ?? 'block_login');
-        }
-        if (in_array('hooking_mod', $flags, true) || in_array('tamper', $flags, true) || in_array('hook', $flags, true)) {
-            $triggers['tamper'] = (string)($settings['risk_policy_tamper'] ?? 'block_login');
+            $signals['dev_mode'] = true;
         }
         if (in_array('vpn', $flags, true) || in_array('proxy', $flags, true)) {
-            $triggers['vpn_proxy'] = (string)($settings['risk_policy_vpn'] ?? 'block_login');
+            $signals['vpn_proxy'] = true;
         }
         if (in_array('mitm_cert', $flags, true) || in_array('sniffer', $flags, true)) {
-            $triggers['mitm_sniffer'] = (string)($settings['risk_policy_mitm_cert'] ?? 'block_login');
+            $signals['mitm_sniffer'] = true;
         }
         if (in_array('emulator', $flags, true)) {
-            $triggers['emulator'] = (string)($settings['risk_policy_emulator'] ?? 'warn');
-        }
-        if ($expectedSig !== '' && $apkSig !== '' && !hash_equals($expectedSig, $apkSig)) {
-            $triggers['signature_mismatch'] = (string)($settings['risk_policy_tamper'] ?? 'block_login');
+            $signals['emulator'] = true;
         }
 
+        // 5. Play Integrity Attestation & Supporting Installer Intelligence
+        $integrityVerdict = 'not_configured';
         if (class_exists('PlayIntegrityVerifier')) {
-            $pi = PlayIntegrityVerifier::assess($headers, $settings, $flags);
-            foreach ($pi['triggers'] as $k => $v) {
-                $triggers[$k] = $v;
+            $pi = PlayIntegrityVerifier::assess($pdo, $app, $headers, $settings, $flags, $context);
+            $integrityVerdict = (string)($pi['verdict'] ?? 'not_configured');
+            foreach (($pi['signals'] ?? []) as $sigKey => $active) {
+                if ($active) {
+                    $signals[$sigKey] = true;
+                }
             }
         } elseif (in_array('play_integrity_fail', $flags, true) || in_array('integrity_fail', $flags, true)) {
-            $triggers['play_integrity_fail'] = (string)($settings['risk_policy_play_integrity'] ?? 'warn');
+            $signals['play_integrity_unavailable'] = true;
+            $integrityVerdict = 'unavailable';
         }
 
-        if (empty($triggers)) {
-            return [
-                'action' => 'allow',
-                'flags' => $flags,
-                'triggers' => [],
-                'warning' => null,
+        // 6. Deterministic Multi-Signal Risk Scoring Engine
+        if (class_exists('RiskScoringEngine')) {
+            $assessment = RiskScoringEngine::assess($signals, $settings, $context);
+        } else {
+            $hasCritical = !empty($signals['identity_mismatch']) || !empty($signals['signature_mismatch']) || !empty($signals['signature_spoofed']) || !empty($signals['apk_cloned']);
+            $decision = $hasCritical ? 'block' : (!empty($signals) ? 'warn' : 'allow');
+            $assessment = [
+                'risk_score' => $hasCritical ? 100 : (!empty($signals) ? 40 : 0),
+                'risk_level' => $hasCritical ? 'critical' : 'low',
+                'decision' => $decision,
+                'action' => $decision === 'block' ? 'block_login' : $decision,
+                'triggers' => array_fill_keys(array_keys(array_filter($signals)), $decision === 'block' ? 'block_login' : $decision),
+                'score_breakdown' => [],
                 'message' => '',
-                'play_integrity_project_number' => $projectNum,
             ];
         }
 
-        $severityOrder = ['allow' => 0, 'warn' => 1, 'extra_verify' => 2, 'limit_trx' => 3, 'block_login' => 4];
-        $highest = 'allow';
-        foreach ($triggers as $act) {
-            if (($severityOrder[$act] ?? 0) > ($severityOrder[$highest] ?? 0)) {
-                $highest = $act;
-            }
+        $decision = (string)$assessment['decision'];
+        $legacyAction = (string)$assessment['action'];
+        $triggerKeys = array_keys($assessment['triggers'] ?? []);
+        $endpoint = trim((string)($_GET['route'] ?? ($_SERVER['REQUEST_URI'] ?? '')));
+
+        if (!empty($triggerKeys) || $decision !== 'allow') {
+            self::logSecurityEvent($pdo, $userId, (string)($headers['device_uuid'] ?? ''), implode(',', $triggerKeys) ?: 'policy_' . $decision, $legacyAction, [
+                'context' => $context,
+                'endpoint' => mb_substr($endpoint, 0, 120),
+                'package_claimed' => $claimedPkg,
+                'cert_status' => $certStatus,
+                'integrity_verdict' => $integrityVerdict,
+                'risk_score' => (int)$assessment['risk_score'],
+                'session_id' => $sessionId,
+                'decision' => $decision,
+                'flags' => $flags,
+                'installer' => $headers['installer_package'] ?? '',
+                'has_play_integrity' => !empty($headers['integrity_token']),
+                'score_breakdown' => $assessment['score_breakdown'] ?? [],
+                'app_version' => $headers['app_version'] ?? '',
+            ]);
         }
 
-        self::logSecurityEvent($pdo, $userId, $headers['device_uuid'] ?? '', implode(',', array_keys($triggers)), $highest, [
-            'context' => $context,
-            'flags' => $flags,
-            'installer' => $headers['installer_package'] ?? '',
-            'has_play_integrity' => !empty($headers['integrity_token']),
-            'app_version' => $headers['app_version'] ?? '',
-        ]);
-
-        if ($highest === 'block_login' && in_array($context, ['login', 'register', 'transaction', 'topup', 'daget'], true)) {
+        // Hard backend enforcement on all endpoints except bootstrap config screen (which passes rejection payload to native UI)
+        if ($decision === 'block' && !in_array($context, ['config', 'general'], true)) {
             Response::error(
-                'Akses aplikasi ditolak oleh kebijakan keamanan Skyzz Pedia (' . implode(', ', array_keys($triggers)) . '). Nonaktifkan VPN, Proxy, Sertifikat MITM, Mode Pengembangan, Root, atau modifikasi HP.',
+                $assessment['message'] ?: ('Akses ditolak kebijakan keamanan (' . implode(', ', $triggerKeys) . ').'),
                 'SECURITY_POLICY_BLOCKED',
                 403,
-                ['policy_action' => $highest, 'triggers' => array_keys($triggers)]
+                [
+                    'policy_action' => $legacyAction,
+                    'decision' => $decision,
+                    'risk_score' => (int)$assessment['risk_score'],
+                    'risk_level' => $assessment['risk_level'],
+                    'triggers' => $triggerKeys,
+                ]
             );
         }
-        if ($highest === 'limit_trx' && in_array($context, ['transaction', 'daget'], true)) {
+        if ($decision === 'limit_sensitive' && in_array($context, ['transaction', 'topup', 'daget', 'points'], true)) {
             Response::error(
-                'Transaksi dibatasi pada perangkat dengan indikator risiko tinggi (' . implode(', ', array_keys($triggers)) . ').',
+                'Transaksi dibatasi pada perangkat dengan skor risiko tinggi (' . (int)$assessment['risk_score'] . '/100: ' . implode(', ', $triggerKeys) . ').',
                 'SECURITY_TRX_LIMITED',
                 403,
-                ['policy_action' => $highest, 'triggers' => array_keys($triggers)]
+                [
+                    'policy_action' => $legacyAction,
+                    'decision' => $decision,
+                    'risk_score' => (int)$assessment['risk_score'],
+                    'risk_level' => $assessment['risk_level'],
+                    'triggers' => $triggerKeys,
+                ]
             );
         }
 
-        $msg = $highest === 'block_login'
-            ? 'Akses aplikasi ditolak: terdeteksi pelanggaran keamanan (' . implode(', ', array_keys($triggers)) . '). Nonaktifkan VPN, Sertifikat Pengguna, Mode Pengembangan, Root, atau modifikasi sistem.'
-            : ($highest !== 'allow'
-                ? 'Peringatan keamanan perangkat terdeteksi (' . implode(', ', array_keys($triggers)) . ').'
-                : '');
-
+        $msg = (string)($assessment['message'] ?? '');
         return [
-            'action' => $highest,
+            'action' => $legacyAction,
+            'decision' => $decision,
+            'risk_score' => (int)$assessment['risk_score'],
+            'risk_level' => $assessment['risk_level'],
             'flags' => $flags,
-            'triggers' => array_keys($triggers),
-            'warning' => $msg ?: null,
+            'triggers' => $triggerKeys,
+            'score_breakdown' => $assessment['score_breakdown'] ?? [],
+            'cert_status' => $certStatus,
+            'integrity_verdict' => $integrityVerdict,
+            'warning' => $msg !== '' ? $msg : null,
             'message' => $msg,
             'play_integrity_project_number' => $projectNum,
         ];
@@ -217,19 +325,44 @@ class Security
 
     public static function logSecurityEvent(PDO $pdo, ?int $userId, string $deviceUuid, string $eventType, string $actionTaken, array $meta = []): void
     {
+        // Strip any accidental credential fields before persisting telemetry
+        unset($meta['integrity_token'], $meta['access_token'], $meta['refresh_token'], $meta['pin'], $meta['password'], $meta['private_key']);
+        $metaJson = json_encode($meta);
         try {
             $pdo->prepare(
-                'INSERT INTO security_events (user_id, device_uuid, event_type, action_taken, ip_address, meta_json)
-                 VALUES (:uid, :dev, :et, :act, :ip, :meta)'
+                'INSERT INTO security_events
+                    (user_id, device_uuid, event_type, action_taken, ip_address, endpoint, package_claimed, cert_status, integrity_verdict, risk_score, session_id, decision, meta_json)
+                 VALUES (:uid, :dev, :et, :act, :ip, :ep, :pkg, :cs, :iv, :rs, :sid, :dec, :meta)'
             )->execute([
                 ':uid' => $userId,
                 ':dev' => mb_substr($deviceUuid, 0, 100),
                 ':et' => mb_substr($eventType, 0, 80),
                 ':act' => mb_substr($actionTaken, 0, 40),
                 ':ip' => self::clientIp(),
-                ':meta' => json_encode($meta),
+                ':ep' => mb_substr((string)($meta['endpoint'] ?? ''), 0, 120),
+                ':pkg' => mb_substr((string)($meta['package_claimed'] ?? ''), 0, 100),
+                ':cs' => mb_substr((string)($meta['cert_status'] ?? 'unchecked'), 0, 32),
+                ':iv' => mb_substr((string)($meta['integrity_verdict'] ?? 'not_configured'), 0, 32),
+                ':rs' => (int)($meta['risk_score'] ?? 0),
+                ':sid' => isset($meta['session_id']) ? (int)$meta['session_id'] : null,
+                ':dec' => mb_substr((string)($meta['decision'] ?? 'allow'), 0, 24),
+                ':meta' => $metaJson,
             ]);
         } catch (Throwable) {
+            try {
+                $pdo->prepare(
+                    'INSERT INTO security_events (user_id, device_uuid, event_type, action_taken, ip_address, meta_json)
+                     VALUES (:uid, :dev, :et, :act, :ip, :meta)'
+                )->execute([
+                    ':uid' => $userId,
+                    ':dev' => mb_substr($deviceUuid, 0, 100),
+                    ':et' => mb_substr($eventType, 0, 80),
+                    ':act' => mb_substr($actionTaken, 0, 40),
+                    ':ip' => self::clientIp(),
+                    ':meta' => $metaJson,
+                ]);
+            } catch (Throwable) {
+            }
         }
     }
 

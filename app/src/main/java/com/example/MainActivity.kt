@@ -538,7 +538,8 @@ private fun SkyzzPediaApp(
         val serverRejectedError = ((bootState as? BootState.Error)?.error as? ConnectionError.SecurityRejected)
             ?: (pageError as? ConnectionError.SecurityRejected)
         val serverRiskAction = readyCfg?.securityRisk?.action.orEmpty()
-        val serverPolicyRejected = serverRiskAction == "block_login" || serverRiskAction == "reject_app"
+        val serverRiskDecision = readyCfg?.securityRisk?.decision.orEmpty()
+        val serverPolicyRejected = serverRiskAction == "block_login" || serverRiskAction == "reject_app" || serverRiskDecision == "block"
         if (effectiveAudit.hasFatalViolation || serverRejectedError != null || serverPolicyRejected) {
             val combinedViolations = buildList {
                 addAll(effectiveAudit.violations)

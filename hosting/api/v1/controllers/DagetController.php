@@ -17,6 +17,11 @@ class DagetController
             Response::error('Kode Skyzz Daget tidak valid', 'INVALID_DAGET_CODE', 400);
         }
         $user = AuthMiddleware::optionalUser($pdo);
+        $h = AuthMiddleware::getAppHeaders();
+        if (trim((string)($h['device_uuid'] ?? '')) !== '') {
+            $app = AuthMiddleware::getAppConfig($pdo);
+            Security::evaluateDeviceRisk($pdo, $app, $h, $user ? (int)$user['id'] : null, 'history', $user ? (int)$user['session_id'] : null);
+        }
         $stmt = $pdo->prepare(
             'SELECT d.id, d.code, d.creator_type, d.title, d.description, d.total_amount, d.remaining_amount,
                     d.max_recipients, d.claimed_count, d.split_mode, (d.pin_hash IS NOT NULL) AS requires_pin,
@@ -83,10 +88,10 @@ class DagetController
     public static function createByMember(PDO $pdo): never
     {
         Security::enforceRateLimit($pdo, 'daget_create', 10);
-        Security::verifyAntiReplay($pdo);
+        Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
-        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'daget');
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'daget', (int)$user['session_id']);
 
         $b = Response::jsonBody();
         $title = trim((string)($b['title'] ?? 'Skyzz Daget dari ' . $user['full_name']));
@@ -176,10 +181,10 @@ class DagetController
     public static function claim(PDO $pdo, string $code): never
     {
         Security::enforceRateLimit($pdo, 'daget_claim', 15);
-        Security::verifyAntiReplay($pdo);
+        Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
-        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'daget');
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'daget', (int)$user['session_id']);
 
         $clean = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $code));
         $b = Response::jsonBody();
@@ -309,7 +314,9 @@ class DagetController
     /** GET /api/v1/daget/history/mine */
     public static function myHistory(PDO $pdo): never
     {
+        $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'history', (int)$user['session_id']);
         $claimed = $pdo->prepare(
             'SELECT dc.amount, dc.claimed_at, d.code, d.title
              FROM daget_claims dc INNER JOIN dagets d ON d.id = dc.daget_id
