@@ -51,6 +51,7 @@ window.SkyzzAdmin = (() => {
         { key: 'verifikasi_bayar', label: '18. Verifikasi Pembayaran', sub: 'Verifikasi bukti bayar transfer & QRIS' },
         { key: 'metode_bayar', label: '19. Metode Pembayaran', sub: 'Kelola metode pembayaran & mode topup' },
         { key: 'qris', label: '20. QRIS', sub: 'Upload & atur gambar QRIS resmi toko' },
+        { key: 'motazr_payment', label: '20B. MotaZR Direct Payment', sub: 'Konfigurasi Direct Payment, Webhook & Log Invoice' },
         { key: 'daget', label: '21. Skyzz Daget', sub: 'Buat, kelola & pantau klaim tautan saldo bagi-bagi' },
         { key: 'struk_mode', label: '22. Struk & Mode Proses', sub: 'Pengaturan default Manual/Auto & template struk' },
       ],

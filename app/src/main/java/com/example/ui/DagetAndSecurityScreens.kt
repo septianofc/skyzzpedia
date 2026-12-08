@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,6 +107,7 @@ fun SkyzzDagetScreen(
     var createAmount by remember { mutableStateOf("10000") }
     var createQuota by remember { mutableStateOf("5") }
     var createSplit by remember { mutableStateOf("random") }
+    var createStyle by remember { mutableStateOf("ocean") }
     var createNote by remember { mutableStateOf("Semoga berkah!") }
     var createPin by remember { mutableStateOf("") }
     var createTrxPin by remember { mutableStateOf("") }
@@ -153,11 +155,12 @@ fun SkyzzDagetScreen(
         ) {
             when (tab) {
                 0 -> {
+                    val claimGrad = dagetStyleColors(dagetInfo?.customStyle ?: "ocean")
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)))
+                            .background(Brush.linearGradient(claimGrad))
                             .padding(18.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -292,6 +295,25 @@ fun SkyzzDagetScreen(
                             FilterChip(selected = createSplit == "random", onClick = { createSplit = "random" }, label = { Text("Acak (Random)") })
                             FilterChip(selected = createSplit == "equal", onClick = { createSplit = "equal" }, label = { Text("Rata (Equal)") })
                         }
+                        Text("Tema Kartu Daget", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "ocean" to "Ocean",
+                                "sunset" to "Sunset",
+                                "emerald" to "Emerald",
+                                "royal" to "Royal",
+                                "gold" to "Gold"
+                            ).forEach { (styleKey, styleLabel) ->
+                                FilterChip(
+                                    selected = createStyle == styleKey,
+                                    onClick = { createStyle = styleKey },
+                                    label = { Text(styleLabel) }
+                                )
+                            }
+                        }
                         OutlinedTextField(value = createNote, onValueChange = { createNote = it }, label = { Text("Ucapan / Catatan") }, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(
                             value = createPin,
@@ -314,7 +336,7 @@ fun SkyzzDagetScreen(
                                 val q = createQuota.toIntOrNull() ?: 1
                                 scope.launch {
                                     claimLoading = true
-                                    val (created, err) = engine.createDaget(createTitle, amt, q, createSplit, createNote, createPin, createTrxPin)
+                                    val (created, err) = engine.createDaget(createTitle, amt, q, createSplit, createNote, createPin, createTrxPin, createStyle)
                                     claimLoading = false
                                     if (created != null) {
                                         createdDaget = created
@@ -380,6 +402,16 @@ fun SkyzzDagetScreen(
                 }
             }
         }
+    }
+}
+
+private fun dagetStyleColors(style: String): List<Color> {
+    return when (style.lowercase()) {
+        "sunset" -> listOf(Color(0xFFEA580C), Color(0xFFDB2777))
+        "emerald" -> listOf(Color(0xFF059669), Color(0xFF0D9488))
+        "royal" -> listOf(Color(0xFF4F46E5), Color(0xFF7C3AED))
+        "gold" -> listOf(Color(0xFFB45309), Color(0xFFD97706))
+        else -> listOf(Color(0xFF0284C7), Color(0xFF1D4ED8))
     }
 }
 

@@ -31,7 +31,7 @@ Seluruh respons REST API berbentuk JSON standar:
 - **`GET /api/v1/app/health`** — Cek konektivitas server & database.
 - **`GET /api/v1/app/config`** — Muat konfigurasi tema, navigasi bawah, version control, risk policy, pengumuman, ringkasan user (seluruh kunci privat & Service Account JSON disensor otomatis).
 - **`GET /api/v1/security/challenge`** — Mengeluarkan nonce challenge acak sekali pakai (TTL 3 menit) untuk mengikat request mutasi sensitif ke token Google Play Integrity (`X-Integrity-Challenge` & `X-Integrity-Request-Hash`).
-- **`GET /api/v1/pages/{page_id}`** — Muat halaman kustom dinamis (`rendered_html`, `query_params`, `version`, `cache_id`).
+- **`GET /api/v1/pages/{page_id}`** — Muat halaman kustom dinamis (`rendered_html`, `rendered_footer_html`, `query_params`, `version`, `cache_id`). Mendukung `{{footer_custom}}` dari editor `footer_html` halaman atau default footer di Pengaturan Aplikasi.
 - **`POST /api/v1/device/fcm-token`** — Simpan `device_uuid` & `fcm_token` (jika kosong tetap tersimpan berdasarkan `device_uuid`).
   ```json
   {
@@ -80,10 +80,29 @@ Seluruh respons REST API berbentuk JSON standar:
   Mengembalikan `balance`, `points`, daftar `ledgers` (`balance_before`, `balance_after`, `amount`, `reference_id`, `description`), dan `topups`.
 - **`POST /api/v1/wallet/topup`** *(Bearer)* — Body: `{"amount":50000,"payment_method_code":"QRIS","linked_transaction_ref":""}`
 - **`GET /api/v1/wallet/topups?status=all`** *(Bearer)* — Riwayat pengajuan top up.
-- **`GET /api/v1/wallet/topups/{idOrCode}`** & **`/receipt`** *(Bearer)* — Detail & struk top up.
+- **`GET /api/v1/wallet/topups/{idOrCode}`** & **`/receipt`** *(Bearer)* — Detail & struk top up (`actions.can_cancel` bernilai `true` selama status `pending`).
+- **`POST /api/v1/wallet/topup/{idOrCode}/cancel`** *(Bearer + Anti-Replay)* — Membatalkan permintaan top up berstatus `pending` agar member dapat membuat top up baru.
 - **`POST /api/v1/wallet/topup/{idOrCode}/proof`** *(Bearer Multipart)* — Upload bukti transfer top up.
 - **`POST /api/v1/points/convert`** *(Bearer)* — Body: `{"points":100}` (konversi poin ke saldo).
-- **`GET /api/v1/daget/{code}`**, **`POST /api/v1/daget/{code}/claim`** *(Bearer)*, **`POST /api/v1/daget/create`** *(Bearer)*.
+- **`GET /api/v1/daget/{code}`**, **`POST /api/v1/daget/{code}/claim`** *(Bearer)*, **`POST /api/v1/daget/create`** *(Bearer, mendukung `"custom_style": "ocean|sunset|emerald|royal|gold"`)* .
+
+### 2.5 Pembayaran Otomatis MotaZR Direct Payment & Active Pending Guard
+> **Aturan Keras Pending Payment:** Sistem **melarang** pembuatan invoice/top-up baru apabila member masih memiliki pembayaran atau top up berstatus `pending` (`HTTP 409`, `error_code: "PENDING_PAYMENT_EXISTS"`), kecuali pembayaran tersebut telah lunas (`paid`/`approved`), kedaluwarsa (`expired`), atau dibatalkan (`cancelled`/`rejected`).
+
+- **`POST /api/v1/payments/motazr`** *(Bearer + Anti-Replay + Idempotency)* — Membuat invoice baru ke MotaZR Direct Payment melalui backend PHP (`POST {motazr_api_url}/payment`).
+  - Request Body: `{"amount": 50000, "linked_transaction_ref": ""}`
+  - Response `201`: mengembalikan `invoice` (`uuid`, `client_ref`, `topup_code`, `amount`, `unique_code`, `total`, `payment_url`, `status`, `expires_at`). Member wajib membayar nominal **persis** sesuai `total` (nominal + kode unik).
+  - Response `409`: jika masih ada pending payment, mengembalikan `active_invoice` dan/atau `active_topup`.
+- **`GET /api/v1/payments`** *(Bearer)* — Daftar riwayat invoice member beserta `active_pending_invoice` dan `active_pending_topup`.
+- **`GET /api/v1/payments/{uuid}/status`** *(Bearer)* — Memeriksa status pembayaran ke gateway MotaZR secara live dan langsung mengkreditkan saldo dompet secara idempoten apabila status menjadi `paid`.
+- **`POST /api/v1/payments/{uuid}/cancel`** *(Bearer + Anti-Replay)* — Membatalkan invoice `pending` agar member dapat membuat pembayaran baru.
+- **`POST /api/v1/callbacks/motazr`** *(Webhook Server-to-Server)* — Callback otomatis dari MotaZR (`X-Motazr-Event`, `X-Motazr-Delivery`, `X-Motazr-Signature`, `X-Motazr-Timestamp`). Memverifikasi signature HMAC, mencatat ke `payment_webhook_logs`, dan mengkreditkan saldo atomik (`WalletService::mutate`).
+
+**Konfirmasi Teknis Dokumentasi Privat MotaZR (`https://app.motazr.com/dokumentasi`):**
+1. Formula input HMAC (`rawBody` vs `timestamp + "." + rawBody`), format prefix `sha256=`, serta apakah Webhook Secret terpisah dari API Key MotaZR.
+2. Nama header timestamp resmi (`X-Motazr-Timestamp`).
+3. Struktur JSON wrapper `GET /api/payment/{uuid}` serta variasi string status (`paid`/`settled`/`expired`/`cancelled`).
+4. Dukungan parameter batas waktu kadaluarsa (`expired_minutes`/`expired_at`) pada payload `POST /api/payment`.
 
 ---
 
@@ -211,6 +230,7 @@ Setiap request dari APK menyertakan header berikut ke backend:
 ### 5.2 Multi-Signal Risk Scoring Engine & Session Binding
 - **`RiskScoringEngine`** menghitung skor risiko `0..100` dari sinyal server + perangkat, mencocokkan threshold `risk_score_limit_threshold` dan `risk_score_block_threshold`, lalu menghasilkan keputusan: `allow`, `warn`, `extra_verify`, `limit_sensitive`, atau `block`.
 - **`enforce_device_session_binding`**: Setiap token sesi user terikat ke `device_uuid`. Jika sesi dipakai dari perangkat lain atau perangkat diblokir di tabel `user_devices`, backend langsung menolak dengan `401 SESSION_DEVICE_MISMATCH` atau `403 DEVICE_BLOCKED`.
+- **`enforce_cloudflare`**: Opsional via Panel Admin → **Keamanan & Risk Policy** (`35. Keamanan & Risk Policy`). Jika aktif (`1`), `Security::clientIp()` mempercayai `CF-Connecting-IP` hanya ketika request menyertakan header `CF-Ray` dan menolak koneksi langsung tanpa proxy Cloudflare (`403 CLOUDFLARE_REQUIRED`). Matikan (`0`) apabila domain tidak melewati Cloudflare Proxy.
 - Admin dapat mencabut sesi aktif kapan saja lewat Panel Admin → **Perangkat & Sesi** (`POST /api/v1/admin/sessions/{id}/revoke`).
 
 ### 5.3 Langkah Aktivasi Google Play Integrity di Google Cloud & Play Console

@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS custom_pages (
     name VARCHAR(120) NOT NULL,
     page_type VARCHAR(40) NOT NULL DEFAULT 'unified_code',
     unified_code LONGTEXT NOT NULL,
+    footer_html MEDIUMTEXT DEFAULT NULL,
     version INT UNSIGNED NOT NULL DEFAULT 1,
     cache_id VARCHAR(80) NOT NULL,
     requires_login TINYINT(1) NOT NULL DEFAULT 0,
@@ -457,6 +458,48 @@ CREATE TABLE IF NOT EXISTS topup_logs (
     FOREIGN KEY (topup_id) REFERENCES topups(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS payment_invoices (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    uuid VARCHAR(100) NOT NULL UNIQUE,
+    client_ref VARCHAR(100) NOT NULL UNIQUE,
+    topup_id BIGINT UNSIGNED DEFAULT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    gateway VARCHAR(40) NOT NULL DEFAULT 'motazr',
+    amount BIGINT UNSIGNED NOT NULL,
+    unique_code INT UNSIGNED NOT NULL DEFAULT 0,
+    total BIGINT UNSIGNED NOT NULL,
+    duplicate_flag TINYINT(1) NOT NULL DEFAULT 0,
+    payment_url VARCHAR(500) NOT NULL DEFAULT '',
+    status ENUM('pending','paid','expired','cancelled','failed') NOT NULL DEFAULT 'pending',
+    expires_at DATETIME DEFAULT NULL,
+    paid_at DATETIME DEFAULT NULL,
+    cancelled_at DATETIME DEFAULT NULL,
+    raw_response MEDIUMTEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_pinv_user_status (user_id, status, created_at),
+    INDEX idx_pinv_topup (topup_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (topup_id) REFERENCES topups(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS payment_webhook_logs (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    gateway VARCHAR(40) NOT NULL DEFAULT 'motazr',
+    event_name VARCHAR(64) NOT NULL DEFAULT 'unknown',
+    delivery_id VARCHAR(120) DEFAULT '',
+    uuid VARCHAR(100) DEFAULT '',
+    client_ref VARCHAR(100) DEFAULT '',
+    signature_valid TINYINT(1) NOT NULL DEFAULT 0,
+    process_status VARCHAR(40) NOT NULL DEFAULT 'received',
+    headers_json TEXT,
+    payload_json MEDIUMTEXT,
+    error_message VARCHAR(255) DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_pwl_time (created_at),
+    INDEX idx_pwl_uuid (uuid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 7. Notifications, Notification Logs, Announcements, API Logs, Error Logs, Rate Limits, Account Deletion
 CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -600,6 +643,7 @@ CREATE TABLE IF NOT EXISTS dagets (
     creator_admin_id INT UNSIGNED DEFAULT NULL,
     title VARCHAR(140) NOT NULL,
     description VARCHAR(500) DEFAULT '',
+    custom_style VARCHAR(64) NOT NULL DEFAULT 'ocean',
     total_amount BIGINT UNSIGNED NOT NULL,
     remaining_amount BIGINT UNSIGNED NOT NULL,
     max_recipients INT UNSIGNED NOT NULL,
@@ -719,6 +763,7 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('apk_expected_sha256', '', 'security'),
 ('enforce_device_session_binding', '1', 'security'),
 ('strict_anti_replay', '1', 'security'),
+('enforce_cloudflare', '0', 'security'),
 ('risk_score_limit_threshold', '50', 'security'),
 ('risk_score_block_threshold', '80', 'security'),
 ('assetlinks_sha256_fingerprints', '', 'deeplink'),
@@ -726,11 +771,19 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('open_api_require_token', '0', 'api_tokens'),
 ('theme_mode', 'system', 'theme'),
 ('home_page_id', 'beranda', 'api'),
+('custom_page_default_footer', '', 'general'),
 ('point_name', 'Skyzz Coin', 'api'),
 ('point_to_idr_rate', '10', 'api'),
 ('referral_bonus_points', '25', 'api'),
 ('store_open_hours', '00:00 - 23:59 WIB', 'api'),
 ('payment_gateway_webhook_secret', '', 'api'),
+('motazr_enabled', '0', 'payment'),
+('motazr_api_key', '', 'payment'),
+('motazr_webhook_secret', '', 'payment'),
+('motazr_api_url', 'https://app.motazr.com/api/payment', 'payment'),
+('motazr_min_amount', '10000', 'payment'),
+('motazr_max_amount', '5000000', 'payment'),
+('motazr_expiry_minutes', '60', 'payment'),
 ('receipt_header', 'SKYZZ PEDIA — STRUK RESMI', 'receipt'),
 ('receipt_footer', 'Terima kasih telah bertransaksi di Skyzz Pedia. Simpan struk ini sebagai bukti sah.', 'receipt'),
 ('receipt_paper_size', '58mm', 'receipt'),
@@ -791,6 +844,9 @@ INSERT IGNORE INTO payment_methods (code, name, method_type, account_number, acc
 ('BCA',      'Transfer Bank BCA',  'bank_transfer', '1234567890',     'PT SKYZZ PEDIA',     NULL,                   0,    10000, 50000000, 0, 1, 1, 1, 'Transfer ke rekening BCA sesuai total tagihan termasuk kode unik, lalu unggah bukti transfer.', 3),
 ('DANA_MAN', 'Transfer DANA',      'ewallet',       '081234567890',   'SKYZZ PEDIA',        NULL,                   500,  10000, 5000000,  0, 1, 1, 1, 'Kirim ke akun DANA resmi Skyzz Pedia lalu unggah screenshot bukti berhasil.', 4);
 
+INSERT IGNORE INTO payment_methods (code, name, method_type, topup_mode, account_number, account_name, qris_image_url, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled) VALUES
+('motazr', 'MotaZR Direct Payment', 'gateway', 'auto', NULL, 'MotaZR Gateway', NULL, 0, 10000, 5000000, 1, 0, 1, 0, 'Pembayaran otomatis melalui MotaZR Direct Payment. Transfer tepat sesuai Total Bayar hingga digit kode unik.', 1, 0);
+
 INSERT IGNORE INTO announcements (title, body, badge, target_page_id) VALUES
 ('Selamat Datang di Skyzz Pedia', 'Transaksi Pulsa, Paket Data, Token PLN, PDAM, BPJS, E-Wallet & Game cepat 24 jam dengan harga agen.', 'PROMO', 'produk');
 
@@ -842,14 +898,14 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     .chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}.ch{padding:6px 12px;border-radius:99px;border:1px solid var(--bd);background:var(--card);color:var(--ink);font-size:12px;font-weight:700}
   </style>
   <h3 style="margin:0 0 10px">Riwayat Transaksi</h3>
-  <div class="chips"><button class="ch" onclick="loadTrx(\'all\')">Semua</button><button class="ch" onclick="loadTrx(\'success\')">Sukses</button><button class="ch" onclick="loadTrx(\'pending\')">Proses</button><button class="ch" onclick="loadTrx(\'failed\')">Gagal</button><button class="ch" onclick="Skyzz.openPage(\'mutasi\',\'{}\')">Mutasi Saldo</button></div>
+  <div class="chips"><button class="ch" onclick="loadTrx(\'all\')">Semua</button><button class="ch" onclick="loadTrx(\'success\')">Sukses</button><button class="ch" onclick="loadTrx(\'pending\')">Proses</button><button class="ch" onclick="loadTrx(\'failed\')">Gagal</button></div>
   <div id="tlist"><div class="card mut">Memuat riwayat transaksi...</div></div>
   <script>
     function loadTrx(st){Skyzz.api("GET","/transactions?status="+st,"","onTrx");}
     window.onTrx=function(raw){var r=JSON.parse(raw),l=(r.success&&r.data)?r.data:[];tlist.innerHTML=l.length?l.map(function(t){return "<div class=card style=cursor:pointer onclick=Skyzz.openNative(\'trx_detail\',\'"+t.ref_id+"\')><div class=row><b>"+t.product_name+"</b><span style=font-size:11px;font-weight:700;color:var(--p)>"+t.status.toUpperCase()+"</span></div><div class=row style=margin-top:6px><span class=mut>"+t.ref_id+" • "+t.destination+"</span><b>Rp "+Number(t.total_amount).toLocaleString("id-ID")+"</b></div>"+(t.serial_number?"<div style=margin-top:5px;font-family:monospace;font-size:12px;color:#10B981>SN: "+t.serial_number+"</div>":"")+"<div class=row style=margin-top:8px;padding-top:6px;border-top:1px dashed var(--bd)><span class=mut>"+(t.created_at||"")+"</span><span style=font-size:11.5px;font-weight:700;color:var(--p)>Detail &amp; Cetak Struk ›</span></div></div>"}).join(""):"<div class=card style=text-align:center;padding:24px><b>Belum ada transaksi</b><p class=mut>Transaksi Anda akan tampil otomatis di sini.</p></div>";};
     loadTrx("all");
   </script>',
-  1, 'page-riwayat-v2', 0, '["transactions.read"]'
+  1, 'page-riwayat-v3', 0, '["transactions.read"]'
 ),
 (
   'qris', 'QRIS Skyzz Pedia', 'unified_code',

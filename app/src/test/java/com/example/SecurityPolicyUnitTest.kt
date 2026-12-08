@@ -229,4 +229,79 @@ class SecurityPolicyUnitTest {
             sanitized
         )
     }
+
+    @Test
+    fun shieldVault_allObfuscatedApiPathsDecodeAccurately() {
+        val expected = listOf(
+            "/transactions" to ShieldVault.pathTransactions(),
+            "/wallet/history" to ShieldVault.pathWalletHistory(),
+            "/wallet/topup" to ShieldVault.pathWalletTopup(),
+            "/wallet/topups" to ShieldVault.pathWalletTopups(),
+            "/payments" to ShieldVault.pathPayments(),
+            "/payments/motazr" to ShieldVault.pathPaymentsMotazr(),
+            "/payment-methods" to ShieldVault.pathPaymentMethods(),
+            "/daget" to ShieldVault.pathDaget(),
+            "/auth/login" to ShieldVault.pathAuthLogin(),
+            "/auth/register" to ShieldVault.pathAuthRegister(),
+            "/auth/google" to ShieldVault.pathAuthGoogle(),
+            "/auth/logout" to ShieldVault.pathAuthLogout(),
+            "/auth/account-deletion" to ShieldVault.pathAuthAccountDeletion(),
+            "/auth/pin" to ShieldVault.pathAuthPin(),
+            "/auth/verify-pin" to ShieldVault.pathAuthVerifyPin(),
+            "/auth/appeal" to ShieldVault.pathAuthAppeal(),
+            "/points/convert" to ShieldVault.pathPointsConvert(),
+            "/deeplinks/resolve" to ShieldVault.pathDeeplinksResolve()
+        )
+        expected.forEach { (plain, actual) ->
+            assertEquals(plain, actual)
+            assertEquals(plain, ShieldVault.reveal(ShieldVault.scramble(plain)))
+        }
+    }
+
+    @Test
+    fun paymentAndDagetModels_supportPendingGuardCancelAndCustomStyle() {
+        val inv = com.example.core.MotazrInvoice(
+            uuid = "uuid-motazr-123",
+            clientRef = "MTZ20261208001",
+            topupId = 42L,
+            topupCode = "TOP20261208001",
+            amount = 50_000L,
+            uniqueCode = 317,
+            total = 50_317L,
+            duplicateFlag = false,
+            paymentUrl = "https://app.motazr.com/pay/uuid-motazr-123",
+            status = "pending",
+            expiresAt = "2026-12-08 21:00:00",
+            paidAt = "",
+            cancelledAt = "",
+            createdAt = "2026-12-08 20:00:00"
+        )
+        val pendingOutcome = com.example.core.MotazrCreateOutcome.PendingExists(
+            message = "Pembayaran pending masih aktif",
+            activeInvoice = inv,
+            activeTopup = null
+        )
+        assertEquals("uuid-motazr-123", pendingOutcome.activeInvoice?.uuid)
+        assertEquals(50_317L, pendingOutcome.activeInvoice?.total)
+
+        val dg = com.example.core.DagetInfo(
+            code = "DG8899",
+            title = "Daget Jumat Berkah",
+            note = "Semoga berkah",
+            creatorName = "Skyzz",
+            totalAmount = 25_000L,
+            remainingAmount = 15_000L,
+            maxClaims = 5,
+            claimedCount = 2,
+            splitType = "random",
+            requiresPin = false,
+            status = "active",
+            expiresAt = "",
+            alreadyClaimed = false,
+            myClaimAmount = 0L,
+            shareUrl = "https://app.septianfr.web.id/daget/DG8899",
+            customStyle = "emerald"
+        )
+        assertEquals("emerald", dg.customStyle)
+    }
 }

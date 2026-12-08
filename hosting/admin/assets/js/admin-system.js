@@ -12,6 +12,8 @@
 
     const codeArea = el('textarea', { name: 'unified_code', class: 'code', required: true });
     codeArea.value = cur.unified_code || '';
+    const footerArea = el('textarea', { name: 'footer_html', class: 'code', style: 'min-height:110px', placeholder: '<div style="text-align:center;padding:12px;font-size:12px;color:#64748B">© {{tahun_sekarang}} {{nama_aplikasi}}</div>' });
+    footerArea.value = cur.footer_html || '';
 
     const versionBox = el('div', { class: 'btn-group', style: 'margin-top:8px' });
     async function loadVersions(pid) {
@@ -83,6 +85,10 @@
         el('label', { text: 'Kode Halaman Terpadu (HTML + CSS + JavaScript + Shortcode atau JSON jika tipe JSON)' }),
         codeArea,
       ]),
+      el('div', { class: 'field' }, [
+        el('label', { text: 'Footer HTML Kustom Halaman (Opsional — mendukung {{footer_custom}} & shortcode)' }),
+        footerArea,
+      ]),
       el('div', { class: 'btn-group' }, [
         el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan & Publikasikan ke APK' }),
         el('button', {
@@ -99,10 +105,14 @@
           type: 'button', class: 'btn btn-ok', text: 'Preview Langsung',
           onClick: () => {
             previewFrame.classList.remove('hidden');
-            previewFrame.srcdoc = codeArea.value;
+            const fHtml = footerArea.value || (d.app_config?.settings?.custom_page_default_footer || '');
+            let src = codeArea.value;
+            if (src.includes('{{footer_custom}}')) src = src.replace(/\{\{footer_custom\}\}/g, fHtml);
+            else if (fHtml) src = src + '\n' + fHtml;
+            previewFrame.srcdoc = src;
           },
         }),
-        el('button', { type: 'button', class: 'btn btn-outline', text: 'Buat Halaman Baru', onClick: () => { A.state.editPage = { page_id: '', name: '', page_type: 'unified_code', unified_code: '<style>\nbody{font-family:system-ui;padding:16px}\n</style>\n<h2>Halaman Baru {{nama_aplikasi}}</h2>\n<p><a href="' + baseUrl + '/kustom/beranda">Kembali ke Beranda</a></p>' }; A.selectMenu('custom_pages'); } }),
+        el('button', { type: 'button', class: 'btn btn-outline', text: 'Buat Halaman Baru', onClick: () => { A.state.editPage = { page_id: '', name: '', page_type: 'unified_code', footer_html: '', unified_code: '<style>\nbody{font-family:system-ui;padding:16px}\n</style>\n<h2>Halaman Baru {{nama_aplikasi}}</h2>\n<p><a href="' + baseUrl + '/kustom/beranda">Kembali ke Beranda</a></p>\n{{footer_custom}}' }; A.selectMenu('custom_pages'); } }),
         cur.page_id ? el('button', { type: 'button', class: 'btn btn-outline', text: 'Salin Link Halaman', onClick: () => { navigator.clipboard?.writeText(pagePublicUrl); toast('Link /kustom/' + cur.page_id + ' disalin'); } }) : null,
         cur.page_id ? el('a', { class: 'btn btn-accent', href: '/kustom/' + encodeURIComponent(cur.page_id), target: '_blank', rel: 'noopener', text: 'Buka /kustom/' + cur.page_id }) : null,
       ]),
@@ -248,10 +258,21 @@
   // 22. Pengaturan Aplikasi & Version Control
   registerRenderer('pengaturan_app', (ws, d) => {
     const ac = d.app_config || {};
+    const st = ac.settings || {};
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
-        try { await api('/admin/settings/save', { method: 'POST', json: { app_config: formToObj(form) } }); toast('Pengaturan aplikasi disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+        const o = formToObj(form);
+        const defaultFooter = o.custom_page_default_footer ?? '';
+        delete o.custom_page_default_footer;
+        try {
+          await api('/admin/settings/save', {
+            method: 'POST',
+            json: { setting_group: 'general', app_config: o, settings: { custom_page_default_footer: defaultFooter } },
+          });
+          toast('Pengaturan aplikasi disimpan');
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
       },
     }, [
       el('div', { class: 'form-row-3' }, [
@@ -266,6 +287,7 @@
       ]),
       fieldCheck('Aktifkan Maintenance Mode (Hentikan Akses Member Sementara)', 'maintenance_mode', Boolean(Number(ac.maintenance_mode || 0))),
       fieldInput('Pesan Maintenance Mode', 'maintenance_message', ac.maintenance_message || '', 'textarea'),
+      fieldInput('Footer Default Semua Custom Page (HTML/Shortcode, aktif jika halaman tidak punya footer_html sendiri)', 'custom_page_default_footer', st.custom_page_default_footer || '', 'textarea', { class: 'code' }),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengaturan Aplikasi' }),
     ]);
 
@@ -710,6 +732,7 @@
         fieldCheck('Wajib Instalasi Google Play Store (Tolak Sideload APK)', 'require_play_store_install', st.require_play_store_install === '1'),
         fieldCheck('Kunci Sesi ke Device UUID (Session Device Binding)', 'enforce_device_session_binding', (st.enforce_device_session_binding ?? '1') !== '0'),
         fieldCheck('Wajib Header Anti-Replay pada Mutasi Sensitif', 'strict_anti_replay', (st.strict_anti_replay ?? '1') !== '0'),
+        fieldCheck('Wajibkan Proxy Cloudflare (Tolak Direct IP Origin Bypass — hanya aktifkan jika domain sudah di belakang Cloudflare!)', 'enforce_cloudflare', st.enforce_cloudflare === '1'),
       ]),
       el('div', { class: 'form-row-3' }, [
         fieldInput('Maksimal Perangkat / Akun', 'max_devices_per_user', st.max_devices_per_user || '3', 'number'),
@@ -963,7 +986,10 @@
       ]),
       el('div', { class: 'form-row-3' }, [
         fieldInput('Catatan / Ucapan', 'description', 'Selamat mendapatkan saldo gratis dari Skyzz Pedia!'),
+        fieldSelect('Gaya Kartu & Hero Tautan Daget', 'custom_style', [['ocean', 'Ocean Blue'], ['sunset', 'Sunset Orange'], ['emerald', 'Emerald Green'], ['royal', 'Royal Indigo'], ['gold', 'Gold Luxury']], 'ocean'),
         fieldInput('Kedaluwarsa (YYYY-MM-DD HH:MM:SS)', 'expires_at', ''),
+      ]),
+      el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
         fieldCheck('Status Daget Aktif', 'is_active', true),
       ]),
       el('div', { class: 'btn-group' }, [
@@ -975,10 +1001,11 @@
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Buat Tautan Saldo SKYZZ DAGET' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Skyzz Daget (${(d.dagets || []).length})` })]),
-      makeTable(['Kode & Tautan', 'Judul', 'Total / Sisa', 'Klaim', 'Mode', 'Status', 'Aksi'], (d.dagets || []).map((dg) => [
+      makeTable(['Kode & Tautan', 'Judul', 'Total / Sisa', 'Klaim', 'Mode & Gaya', 'Status', 'Aksi'], (d.dagets || []).map((dg) => [
         el('a', { href: `${baseUrl}/daget/${dg.code}`, target: '_blank', rel: 'noopener', text: dg.code }),
         dg.title, `${A.fmtRp(dg.total_amount)} / ${A.fmtRp(dg.remaining_amount)}`, `${dg.claimed_count} / ${dg.max_recipients}`,
-        pill(dg.split_mode || 'random', 'info'), statusPill(Number(dg.is_active) === 1 ? 'active' : 'inactive'),
+        el('div', { class: 'btn-group' }, [pill(dg.split_mode || 'random', 'info'), pill(dg.custom_style || 'ocean', 'ok')]),
+        statusPill(Number(dg.is_active) === 1 ? 'active' : 'inactive'),
         el('div', { class: 'btn-group' }, [
           el('button', { class: 'btn btn-outline btn-sm', text: 'Salin Link', onClick: () => { navigator.clipboard?.writeText(`${baseUrl}/daget/${dg.code}`); toast('Tautan Daget disalin'); } }),
           el('button', {
@@ -988,6 +1015,7 @@
               form.elements.title.value = dg.title || '';
               form.elements.code.value = dg.code || '';
               form.elements.split_mode.value = dg.split_mode || 'random';
+              form.elements.custom_style.value = dg.custom_style || 'ocean';
               form.elements.total_amount.value = dg.total_amount || 1000;
               form.elements.max_recipients.value = dg.max_recipients || 1;
               form.elements.description.value = dg.description || '';

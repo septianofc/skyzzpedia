@@ -87,7 +87,10 @@ class ShortcodeEngine
         ];
 
         foreach ($extra as $k => $v) {
-            $vars[$k] = $e($v);
+            $vars[$k] = $k === 'footer_custom' ? (string)$v : $e($v);
+        }
+        if (!isset($vars['footer_custom'])) {
+            $vars['footer_custom'] = '';
         }
 
         // 1. Replace variable shortcodes {{key}} and {{obj.prop}}
@@ -152,6 +155,7 @@ class ShortcodeEngine
                 '{{app.version}}' => 'Versi aplikasi aktif',
                 '{{app.logo}}' => 'URL logo resmi',
                 '{{app.base_url}}' => 'Domain server HTTPS',
+                '{{footer_custom}}' => 'HTML Footer kustom halaman (atau default footer dari Admin)',
                 '{{warna_utama}}' => 'Hex warna utama dari Admin',
                 '{{warna_gelap}}' => 'Hex warna sekunder navy',
                 '{{warna_aksen}}' => 'Hex warna aksen',

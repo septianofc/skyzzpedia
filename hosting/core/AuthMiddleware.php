@@ -81,6 +81,8 @@ class AuthMiddleware
         $hasPlayIntegritySa = false;
         $hasFcmSa = false;
         $hasGatewaySecret = false;
+        $hasMotazrKey = false;
+        $hasMotazrWebhookSecret = false;
         foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
             $k = (string)$row['setting_key'];
             $v = (string)$row['setting_value'];
@@ -96,16 +98,60 @@ class AuthMiddleware
                 $hasGatewaySecret = trim($v) !== '';
                 continue;
             }
+            if ($k === 'motazr_api_key') {
+                $hasMotazrKey = trim($v) !== '';
+                continue;
+            }
+            if ($k === 'motazr_webhook_secret') {
+                $hasMotazrWebhookSecret = trim($v) !== '';
+                continue;
+            }
             if (in_array($k, ['open_api_token_hash', 'closed_api_token_hash'], true)) {
                 continue;
             }
             $settings[$k] = $v;
         }
+        $baseCfgUrl = rtrim((string)($app['website_url'] ?: (Database::config()['base_url'] ?? 'https://app.septianfr.web.id')), '/');
         $settings['has_play_integrity_sa'] = $hasPlayIntegritySa ? '1' : '0';
         $settings['has_fcm_sa'] = $hasFcmSa ? '1' : '0';
         $settings['has_payment_gateway_secret'] = $hasGatewaySecret ? '1' : '0';
+        $settings['has_motazr_api_key'] = $hasMotazrKey ? '1' : '0';
+        $settings['has_motazr_webhook_secret'] = $hasMotazrWebhookSecret ? '1' : '0';
+        $settings['motazr_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr';
         $app['settings'] = $settings;
         return $app;
+    }
+
+    /**
+     * Enforces Cloudflare Proxy edge headers (CF-Ray & CF-Connecting-IP) on public/app routes when admin enables enforce_cloudflare = '1'.
+     * Excludes admin dashboard, health probe, and external payment callbacks so admin/gateway webhooks cannot accidentally lock out.
+     */
+    public static function enforceCloudflareIfEnabled(PDO $pdo, string $route): void
+    {
+        if (
+            $route === '/'
+            || $route === '/app/health'
+            || str_starts_with($route, '/callbacks/')
+            || str_starts_with($route, '/admin')
+        ) {
+            return;
+        }
+        if (self::getSettingRaw($pdo, 'enforce_cloudflare') !== '1') {
+            return;
+        }
+        $cfRay = trim((string)($_SERVER['HTTP_CF_RAY'] ?? ''));
+        $cfIp = trim((string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
+        if ($cfRay === '' || $cfIp === '') {
+            Security::logSecurityEvent($pdo, null, self::getHeader('X-Device-Uuid'), 'cloudflare_bypass_blocked', 'block', [
+                'route' => $route,
+                'remote_addr' => $_SERVER['REMOTE_ADDR'] ?? '',
+            ]);
+            Response::error(
+                'Akses langsung ke origin server ditolak. Hubungkan domain melalui proxy Cloudflare resmi.',
+                'CLOUDFLARE_REQUIRED',
+                403
+            );
+        }
     }
 
     public static function getSettingRaw(PDO $pdo, string $key): string

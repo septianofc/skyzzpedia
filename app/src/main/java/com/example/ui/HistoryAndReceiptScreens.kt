@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -119,8 +118,7 @@ fun StatusPill(status: String) {
 @Composable
 fun MemberTransactionHistoryScreen(
     engine: SkyzzEngine,
-    onSelectTransaction: (String) -> Unit,
-    onOpenWalletLedger: () -> Unit = {}
+    onSelectTransaction: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -144,31 +142,20 @@ fun MemberTransactionHistoryScreen(
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Cari Ref ID, produk, tujuan...") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    IconButton(onClick = { load() }, modifier = Modifier.testTag("history_search_btn")) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Muat Ulang")
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f).testTag("history_search_input")
-            )
-            OutlinedButton(
-                onClick = onOpenWalletLedger,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 52.dp).testTag("open_mutasi_btn")
-            ) {
-                Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = "Mutasi Saldo", modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Mutasi", fontWeight = FontWeight.Bold)
-            }
-        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Cari Ref ID, produk, tujuan...") },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                IconButton(onClick = { load() }, modifier = Modifier.testTag("history_search_btn")) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Muat Ulang")
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().testTag("history_search_input")
+        )
         Spacer(Modifier.height(8.dp))
 
         val statuses = listOf(
@@ -557,14 +544,20 @@ fun TopupDetailScreen(
     val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<TopupDetailData?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var showCancelDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(topupCode) {
-        loading = true
-        val (d, err) = engine.fetchTopupDetail(topupCode)
-        detail = d
-        if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-        loading = false
+    fun load() {
+        scope.launch {
+            loading = true
+            val (d, err) = engine.fetchTopupDetail(topupCode)
+            detail = d
+            if (err != null) Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+            loading = false
+        }
     }
+
+    LaunchedEffect(topupCode) { load() }
 
     if (loading) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -604,6 +597,7 @@ fun TopupDetailScreen(
         }
         if (d.canPrintReceipt) {
             Button(
+                enabled = !busy,
                 onClick = {
                     scope.launch {
                         val (rcp, err) = engine.fetchTopupReceipt(tp.topupCode)
@@ -621,6 +615,7 @@ fun TopupDetailScreen(
         }
         if (d.canUploadProof) {
             Button(
+                enabled = !busy,
                 onClick = { onUploadProof(tp.topupCode) },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp)
@@ -630,9 +625,49 @@ fun TopupDetailScreen(
                 Text("Upload Bukti Transfer")
             }
         }
+        if (d.canCancel) {
+            OutlinedButton(
+                enabled = !busy,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                onClick = { showCancelDialog = true },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("topup_cancel_btn")
+            ) {
+                Icon(Icons.Rounded.Cancel, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Batalkan Top Up")
+            }
+        }
         if (d.logs.isNotEmpty()) {
             TimelineCard(title = "Riwayat Status Top Up", logs = d.logs)
         }
+    }
+
+    if (showCancelDialog) {
+        AlertDialog(
+            onDismissRequest = { showCancelDialog = false },
+            title = { Text("Batalkan Top Up?", fontWeight = FontWeight.Bold) },
+            text = { Text("Top Up ${tp.topupCode} akan dibatalkan sehingga Anda dapat membuat permintaan top up baru.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        showCancelDialog = false
+                        scope.launch {
+                            busy = true
+                            val (ok, msg) = engine.cancelManualTopup(tp.topupCode)
+                            busy = false
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            if (ok) load()
+                        }
+                    },
+                    modifier = Modifier.testTag("topup_cancel_confirm_btn")
+                ) { Text("Ya, Batalkan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelDialog = false }) { Text("Kembali") }
+            }
+        )
     }
 }
 

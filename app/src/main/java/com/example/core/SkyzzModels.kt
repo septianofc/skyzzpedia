@@ -98,7 +98,8 @@ data class TopupDetailData(
     val item: TopupItem,
     val logs: List<StatusTimelineItem>,
     val canUploadProof: Boolean,
-    val canPrintReceipt: Boolean
+    val canPrintReceipt: Boolean,
+    val canCancel: Boolean = false
 )
 
 data class ReceiptPayload(
@@ -160,8 +161,73 @@ data class DagetInfo(
     val expiresAt: String,
     val alreadyClaimed: Boolean,
     val myClaimAmount: Long,
-    val shareUrl: String
+    val shareUrl: String,
+    val customStyle: String = "ocean"
 )
+
+data class PaymentMethodOption(
+    val code: String,
+    val name: String,
+    val methodType: String,
+    val topupMode: String,
+    val accountNumber: String,
+    val accountName: String,
+    val qrisImageUrl: String,
+    val adminFee: Long,
+    val minAmount: Long,
+    val maxAmount: Long,
+    val requiresProof: Boolean,
+    val instructions: String
+)
+
+data class MotazrInvoice(
+    val uuid: String,
+    val clientRef: String,
+    val topupId: Long,
+    val topupCode: String,
+    val amount: Long,
+    val uniqueCode: Int,
+    val total: Long,
+    val duplicateFlag: Boolean,
+    val paymentUrl: String,
+    val status: String,
+    val expiresAt: String,
+    val paidAt: String,
+    val cancelledAt: String,
+    val createdAt: String
+)
+
+data class PaymentsOverviewData(
+    val invoices: List<MotazrInvoice>,
+    val activePendingInvoice: MotazrInvoice?,
+    val activePendingTopup: TopupItem?
+)
+
+data class MotazrDetailData(
+    val invoice: MotazrInvoice,
+    val logs: List<StatusTimelineItem>,
+    val gatewaySyncError: String? = null
+)
+
+sealed class MotazrCreateOutcome {
+    data class Created(val invoice: MotazrInvoice, val message: String) : MotazrCreateOutcome()
+    data class PendingExists(
+        val message: String,
+        val activeInvoice: MotazrInvoice?,
+        val activeTopup: TopupItem?
+    ) : MotazrCreateOutcome()
+    data class Error(val message: String) : MotazrCreateOutcome()
+}
+
+sealed class TopupCreateOutcome {
+    data class Created(val topupCode: String, val message: String) : TopupCreateOutcome()
+    data class PendingExists(
+        val message: String,
+        val activeInvoice: MotazrInvoice?,
+        val activeTopup: TopupItem?
+    ) : TopupCreateOutcome()
+    data class Error(val message: String) : TopupCreateOutcome()
+}
 
 data class DagetClaimResult(
     val amount: Long,

@@ -33,7 +33,11 @@ ALTER TABLE products
     ADD COLUMN IF NOT EXISTS processing_mode ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit' AFTER stock;
 
 ALTER TABLE payment_methods
+    MODIFY COLUMN method_type ENUM('wallet','qris_static','qris_dynamic','bank_transfer','ewallet','virtual_account','gateway') NOT NULL,
     ADD COLUMN IF NOT EXISTS topup_mode ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit' AFTER method_type;
+
+ALTER TABLE custom_pages
+    ADD COLUMN IF NOT EXISTS footer_html MEDIUMTEXT DEFAULT NULL AFTER unified_code;
 
 ALTER TABLE transactions
     ADD COLUMN IF NOT EXISTS processing_mode ENUM('manual','auto') NOT NULL DEFAULT 'manual' AFTER payment_status,
@@ -55,6 +59,48 @@ CREATE TABLE IF NOT EXISTS topup_logs (
     actor VARCHAR(64) DEFAULT 'system',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (topup_id) REFERENCES topups(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS payment_invoices (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    uuid VARCHAR(100) NOT NULL UNIQUE,
+    client_ref VARCHAR(100) NOT NULL UNIQUE,
+    topup_id BIGINT UNSIGNED DEFAULT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    gateway VARCHAR(40) NOT NULL DEFAULT 'motazr',
+    amount BIGINT UNSIGNED NOT NULL,
+    unique_code INT UNSIGNED NOT NULL DEFAULT 0,
+    total BIGINT UNSIGNED NOT NULL,
+    duplicate_flag TINYINT(1) NOT NULL DEFAULT 0,
+    payment_url VARCHAR(500) NOT NULL DEFAULT '',
+    status ENUM('pending','paid','expired','cancelled','failed') NOT NULL DEFAULT 'pending',
+    expires_at DATETIME DEFAULT NULL,
+    paid_at DATETIME DEFAULT NULL,
+    cancelled_at DATETIME DEFAULT NULL,
+    raw_response MEDIUMTEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_pinv_user_status (user_id, status, created_at),
+    INDEX idx_pinv_topup (topup_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (topup_id) REFERENCES topups(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS payment_webhook_logs (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    gateway VARCHAR(40) NOT NULL DEFAULT 'motazr',
+    event_name VARCHAR(64) NOT NULL DEFAULT 'unknown',
+    delivery_id VARCHAR(120) DEFAULT '',
+    uuid VARCHAR(100) DEFAULT '',
+    client_ref VARCHAR(100) DEFAULT '',
+    signature_valid TINYINT(1) NOT NULL DEFAULT 0,
+    process_status VARCHAR(40) NOT NULL DEFAULT 'received',
+    headers_json TEXT,
+    payload_json MEDIUMTEXT,
+    error_message VARCHAR(255) DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_pwl_time (created_at),
+    INDEX idx_pwl_uuid (uuid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS account_deletion_logs (
@@ -115,6 +161,7 @@ CREATE TABLE IF NOT EXISTS dagets (
     creator_admin_id INT UNSIGNED DEFAULT NULL,
     title VARCHAR(140) NOT NULL,
     description VARCHAR(500) DEFAULT '',
+    custom_style VARCHAR(64) NOT NULL DEFAULT 'ocean',
     total_amount BIGINT UNSIGNED NOT NULL,
     remaining_amount BIGINT UNSIGNED NOT NULL,
     max_recipients INT UNSIGNED NOT NULL,
@@ -126,6 +173,9 @@ CREATE TABLE IF NOT EXISTS dagets (
     is_active TINYINT(1) NOT NULL DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE dagets
+    ADD COLUMN IF NOT EXISTS custom_style VARCHAR(64) NOT NULL DEFAULT 'ocean' AFTER description;
 
 CREATE TABLE IF NOT EXISTS daget_claims (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -188,16 +238,28 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('apk_expected_sha256', '', 'security'),
 ('enforce_device_session_binding', '1', 'security'),
 ('strict_anti_replay', '1', 'security'),
+('enforce_cloudflare', '0', 'security'),
 ('risk_score_limit_threshold', '50', 'security'),
 ('risk_score_block_threshold', '80', 'security'),
 ('assetlinks_sha256_fingerprints', '', 'deeplink'),
 ('open_api_require_token', '0', 'api_tokens'),
+('custom_page_default_footer', '', 'general'),
 ('receipt_header', 'SKYZZ PEDIA — STRUK RESMI', 'receipt'),
 ('receipt_footer', 'Terima kasih telah bertransaksi di Skyzz Pedia. Simpan struk ini sebagai bukti sah.', 'receipt'),
 ('receipt_paper_size', '58mm', 'receipt'),
 ('receipt_show_qr', '1', 'receipt'),
 ('receipt_support_text', 'Bantuan CS: WhatsApp 6281234567890', 'receipt'),
-('payment_gateway_webhook_secret', '', 'api');
+('payment_gateway_webhook_secret', '', 'api'),
+('motazr_enabled', '0', 'payment'),
+('motazr_api_key', '', 'payment'),
+('motazr_webhook_secret', '', 'payment'),
+('motazr_api_url', 'https://app.motazr.com/api/payment', 'payment'),
+('motazr_min_amount', '10000', 'payment'),
+('motazr_max_amount', '5000000', 'payment'),
+('motazr_expiry_minutes', '60', 'payment');
+
+INSERT IGNORE INTO payment_methods (code, name, method_type, topup_mode, account_number, account_name, qris_image_url, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled) VALUES
+('motazr', 'MotaZR Direct Payment', 'gateway', 'auto', NULL, 'MotaZR Gateway', NULL, 0, 10000, 5000000, 1, 0, 1, 0, 'Pembayaran otomatis melalui MotaZR Direct Payment. Transfer tepat sesuai Total Bayar hingga digit kode unik.', 1, 0);
 
 UPDATE app_settings SET setting_value = '0' WHERE setting_key IN ('guest_mode_enabled', 'guest_checkout_enabled');
 UPDATE app_settings SET setting_value = 'block_login' WHERE setting_key IN ('risk_policy_root', 'risk_policy_debugger', 'risk_policy_dev_mode', 'risk_policy_tamper', 'risk_policy_vpn', 'risk_policy_mitm_cert');
@@ -207,10 +269,10 @@ ALTER TABLE notifications
     ADD COLUMN IF NOT EXISTS target_device_uuid VARCHAR(100) DEFAULT NULL AFTER target_id;
 
 UPDATE custom_pages
-SET unified_code = '<style>:root{--p:{{warna_utama}};--bg:#F4F8FC;--card:#fff;--ink:#0F1F33;--mut:#5D7086;--bd:#E2EBF4}@media(prefers-color-scheme:dark){:root{--bg:#091422;--card:#102236;--ink:#F1F6FC;--mut:#9CB0C5;--bd:#1E3650}}body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}.card{background:var(--card);border:1px solid var(--bd);border-radius:15px;padding:14px;margin-bottom:10px}.row{display:flex;justify-content:space-between;align-items:center}.mut{color:var(--mut);font-size:12px}.chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}.ch{padding:6px 12px;border-radius:99px;border:1px solid var(--bd);background:var(--card);color:var(--ink);font-size:12px;font-weight:700}</style><h3 style="margin:0 0 10px">Riwayat Transaksi</h3><div class="chips"><button class="ch" onclick="loadTrx(\'all\')">Semua</button><button class="ch" onclick="loadTrx(\'success\')">Sukses</button><button class="ch" onclick="loadTrx(\'pending\')">Proses</button><button class="ch" onclick="loadTrx(\'failed\')">Gagal</button><button class="ch" onclick="Skyzz.openPage(\'mutasi\',\'{}\')">Mutasi Saldo</button></div><div id="tlist"><div class="card mut">Memuat riwayat transaksi...</div></div><script>function loadTrx(st){Skyzz.api("GET","/transactions?status="+st,"","onTrx");}window.onTrx=function(raw){var r=JSON.parse(raw),l=(r.success&&r.data)?r.data:[];tlist.innerHTML=l.length?l.map(function(t){return "<div class=card style=cursor:pointer onclick=Skyzz.openNative(\'trx_detail\',\'"+t.ref_id+"\')><div class=row><b>"+t.product_name+"</b><span style=font-size:11px;font-weight:700;color:var(--p)>"+t.status.toUpperCase()+"</span></div><div class=row style=margin-top:6px><span class=mut>"+t.ref_id+" • "+t.destination+"</span><b>Rp "+Number(t.total_amount).toLocaleString("id-ID")+"</b></div>"+(t.serial_number?"<div style=margin-top:5px;font-family:monospace;font-size:12px;color:#10B981>SN: "+t.serial_number+"</div>":"")+"<div class=row style=margin-top:8px;padding-top:6px;border-top:1px dashed var(--bd)><span class=mut>"+(t.created_at||"")+"</span><span style=font-size:11.5px;font-weight:700;color:var(--p)>Detail &amp; Cetak Struk ›</span></div></div>"}).join(""):"<div class=card style=text-align:center;padding:24px><b>Belum ada transaksi</b><p class=mut>Transaksi Anda akan tampil otomatis di sini.</p></div>";};loadTrx("all");</script>',
+SET unified_code = '<style>:root{--p:{{warna_utama}};--bg:#F4F8FC;--card:#fff;--ink:#0F1F33;--mut:#5D7086;--bd:#E2EBF4}@media(prefers-color-scheme:dark){:root{--bg:#091422;--card:#102236;--ink:#F1F6FC;--mut:#9CB0C5;--bd:#1E3650}}body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}.card{background:var(--card);border:1px solid var(--bd);border-radius:15px;padding:14px;margin-bottom:10px}.row{display:flex;justify-content:space-between;align-items:center}.mut{color:var(--mut);font-size:12px}.chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}.ch{padding:6px 12px;border-radius:99px;border:1px solid var(--bd);background:var(--card);color:var(--ink);font-size:12px;font-weight:700}</style><h3 style="margin:0 0 10px">Riwayat Transaksi</h3><div class="chips"><button class="ch" onclick="loadTrx(\'all\')">Semua</button><button class="ch" onclick="loadTrx(\'success\')">Sukses</button><button class="ch" onclick="loadTrx(\'pending\')">Proses</button><button class="ch" onclick="loadTrx(\'failed\')">Gagal</button></div><div id="tlist"><div class="card mut">Memuat riwayat transaksi...</div></div><script>function loadTrx(st){Skyzz.api("GET","/transactions?status="+st,"","onTrx");}window.onTrx=function(raw){var r=JSON.parse(raw),l=(r.success&&r.data)?r.data:[];tlist.innerHTML=l.length?l.map(function(t){return "<div class=card style=cursor:pointer onclick=Skyzz.openNative(\'trx_detail\',\'"+t.ref_id+"\')><div class=row><b>"+t.product_name+"</b><span style=font-size:11px;font-weight:700;color:var(--p)>"+t.status.toUpperCase()+"</span></div><div class=row style=margin-top:6px><span class=mut>"+t.ref_id+" • "+t.destination+"</span><b>Rp "+Number(t.total_amount).toLocaleString("id-ID")+"</b></div>"+(t.serial_number?"<div style=margin-top:5px;font-family:monospace;font-size:12px;color:#10B981>SN: "+t.serial_number+"</div>":"")+"<div class=row style=margin-top:8px;padding-top:6px;border-top:1px dashed var(--bd)><span class=mut>"+(t.created_at||"")+"</span><span style=font-size:11.5px;font-weight:700;color:var(--p)>Detail &amp; Cetak Struk ›</span></div></div>"}).join(""):"<div class=card style=text-align:center;padding:24px><b>Belum ada transaksi</b><p class=mut>Transaksi Anda akan tampil otomatis di sini.</p></div>";};loadTrx("all");</script>',
     version = version + 1,
-    cache_id = 'page-riwayat-v2'
-WHERE page_id = 'riwayat' AND cache_id LIKE 'page-riwayat-v1%';
+    cache_id = 'page-riwayat-v3'
+WHERE page_id = 'riwayat' AND (cache_id LIKE 'page-riwayat-v1%' OR cache_id LIKE 'page-riwayat-v2%');
 
 INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version, cache_id, requires_login, api_permissions_json) VALUES
 (

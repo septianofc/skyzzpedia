@@ -20,9 +20,11 @@ require_once __DIR__ . '/../../core/WalletService.php';
 require_once __DIR__ . '/../../core/OkeConnectService.php';
 require_once __DIR__ . '/../../core/DigiflazzService.php';
 require_once __DIR__ . '/../../core/FcmService.php';
+require_once __DIR__ . '/../../core/MotazrService.php';
 require_once __DIR__ . '/controllers/AppController.php';
 require_once __DIR__ . '/controllers/AuthController.php';
 require_once __DIR__ . '/controllers/TransactionController.php';
+require_once __DIR__ . '/controllers/PaymentController.php';
 require_once __DIR__ . '/controllers/DagetController.php';
 require_once __DIR__ . '/controllers/DeeplinkController.php';
 require_once __DIR__ . '/controllers/AdminController.php';
@@ -87,6 +89,9 @@ try {
         }
     });
 
+    // Optional Cloudflare edge enforcement (when enabled in Admin Security Policy)
+    AuthMiddleware::enforceCloudflareIfEnabled($pdo, $route);
+
     // Optional or Enforced X-Open-Api-Token guard for external Open API calls
     AuthMiddleware::enforceOpenApiTokenIfRequired($pdo, $route);
 
@@ -135,6 +140,12 @@ try {
     if ($method === 'GET'  && preg_match('#^/wallet/topups/([A-Za-z0-9_-]+)$#', $route, $m)) TransactionController::topupDetail($pdo, $m[1]);
     if ($method === 'POST' && $route === '/wallet/topup') TransactionController::createTopup($pdo);
     if ($method === 'POST' && preg_match('#^/wallet/topup/([A-Za-z0-9_-]+)/proof$#', $route, $m)) TransactionController::uploadTopupProof($pdo, $m[1]);
+    if ($method === 'POST' && preg_match('#^/wallet/topup/([A-Za-z0-9_-]+)/cancel$#', $route, $m)) TransactionController::cancelTopup($pdo, $m[1]);
+    if ($method === 'POST' && $route === '/payments/motazr') PaymentController::createMotazrPayment($pdo);
+    if ($method === 'GET'  && $route === '/payments') PaymentController::listPayments($pdo);
+    if ($method === 'GET'  && preg_match('#^/payments/([A-Za-z0-9_-]+)/status$#', $route, $m)) PaymentController::getPaymentStatus($pdo, $m[1], true);
+    if ($method === 'GET'  && preg_match('#^/payments/([A-Za-z0-9_-]+)$#', $route, $m)) PaymentController::getPaymentStatus($pdo, $m[1], false);
+    if ($method === 'POST' && preg_match('#^/payments/([A-Za-z0-9_-]+)/cancel$#', $route, $m)) PaymentController::cancelPayment($pdo, $m[1]);
     if ($method === 'POST' && $route === '/points/convert') TransactionController::convertPoints($pdo);
 
     // 4. SKYZZ DAGET & Verified Deep Link Resolver
@@ -148,6 +159,7 @@ try {
     if ($method === 'POST' && $route === '/callbacks/digiflazz') TransactionController::digiflazzCallback($pdo);
     if (($method === 'GET' || $method === 'POST') && $route === '/callbacks/okeconnect') TransactionController::okeconnectCallback($pdo);
     if ($method === 'POST' && $route === '/callbacks/payment-gateway') TransactionController::paymentGatewayCallback($pdo);
+    if ($method === 'POST' && $route === '/callbacks/motazr') PaymentController::handleWebhook($pdo);
 
     // 6. Admin Dashboard API (RBAC + CSRF protected)
     if ($method === 'POST'   && $route === '/admin/login') AdminController::login($pdo);
@@ -180,6 +192,7 @@ try {
     if ($method === 'POST'   && $route === '/admin/payment-methods/save') AdminController::savePaymentMethod($pdo);
     if ($method === 'POST'   && $route === '/admin/payment-methods/upload-qris') AdminController::uploadQrisImage($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/payment-methods/(\d+)$#', $route, $m)) AdminController::deletePaymentMethod($pdo, (int)$m[1]);
+    if ($method === 'POST'   && $route === '/admin/motazr/test') AdminController::testMotazrConnection($pdo);
     if ($method === 'POST'   && $route === '/admin/dagets/save') AdminSystemController::saveDaget($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/dagets/(\d+)$#', $route, $m)) AdminSystemController::deleteDaget($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/deeplinks/save') AdminSystemController::saveDeeplink($pdo);

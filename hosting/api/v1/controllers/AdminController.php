@@ -246,6 +246,17 @@ class AdminController
             'providers' => $providers,
             'transactions' => $transactions,
             'topups' => $topups,
+            'payment_invoices' => $safeAll($pdo,
+                'SELECT pi.*, u.full_name AS user_name, u.email AS user_email, t.topup_code
+                 FROM payment_invoices pi
+                 LEFT JOIN users u ON u.id = pi.user_id
+                 LEFT JOIN topups t ON t.id = pi.topup_id
+                 ORDER BY pi.id DESC LIMIT 120'
+            ),
+            'payment_webhook_logs' => $safeAll($pdo,
+                'SELECT id, gateway, event_name, delivery_id, uuid, client_ref, signature_valid, process_status, headers_json, payload_json, error_message, created_at
+                 FROM payment_webhook_logs ORDER BY id DESC LIMIT 120'
+            ),
             'wallet_ledgers' => $walletLedgers,
             'payment_methods' => $pdo->query('SELECT * FROM payment_methods ORDER BY sort_order ASC, id ASC')->fetchAll(),
             'points_logs' => $pointsRows,
@@ -1061,5 +1072,22 @@ class AdminController
         $pdo->prepare('DELETE FROM payment_methods WHERE id = :id AND code <> "saldo"')->execute([':id' => $id]);
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'payment_method_delete', "Hapus metode #{$id}");
         Response::ok(['deleted' => true], 'Metode pembayaran dihapus');
+    }
+
+    /** POST /api/v1/admin/motazr/test */
+    public static function testMotazrConnection(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'admin'], true);
+        $cfg = MotazrService::getConfig($pdo);
+        $res = MotazrService::testConnection($cfg);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'motazr_test', ($res['ok'] ? 'OK: ' : 'FAIL: ') . $res['message']);
+        if (!$res['ok']) {
+            Response::error($res['message'], 'MOTAZR_TEST_FAILED', 422, ['http_code' => $res['http_code']]);
+        }
+        Response::ok([
+            'http_code' => $res['http_code'],
+            'api_url' => $cfg['api_url'],
+            'callback_url' => $cfg['callback_url'],
+        ], $res['message']);
     }
 }

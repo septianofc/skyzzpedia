@@ -614,6 +614,7 @@ class TransactionController
             'actions' => [
                 'can_upload_proof' => $st === 'pending' && (int)($t['requires_proof'] ?? 1) === 1,
                 'can_print_receipt' => $st === 'approved',
+                'can_cancel' => $st === 'pending',
                 'can_create_new' => in_array($st, ['rejected', 'expired'], true),
             ],
         ]);
@@ -671,10 +672,16 @@ class TransactionController
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'topup', (int)$user['session_id']);
+        if (class_exists('PaymentController')) {
+            PaymentController::assertNoPendingPayment($pdo, (int)$user['id']);
+        }
         $b = Response::jsonBody();
 
         $amount = (int)($b['amount'] ?? 0);
         $payCode = trim((string)($b['payment_method_code'] ?? 'QRIS'));
+        if (strtolower($payCode) === 'motazr') {
+            Response::error('Metode MotaZR Direct Payment harus dibuat melalui endpoint /payments/motazr.', 'USE_MOTAZR_ENDPOINT', 400);
+        }
         $pmStmt = $pdo->prepare('SELECT * FROM payment_methods WHERE LOWER(code) = LOWER(:c) AND enabled = 1 AND allow_topup = 1 LIMIT 1');
         $pmStmt->execute([':c' => $payCode]);
         $pm = $pmStmt->fetch();
@@ -756,6 +763,49 @@ class TransactionController
             ->execute([':tid' => $topup['id'], ':a' => 'user:' . $user['id']]);
 
         Response::ok(['proof_image_url' => $path, 'status' => 'waiting_confirmation'], 'Bukti top up berhasil diunggah. Menunggu verifikasi admin.');
+    }
+
+    /** POST /api/v1/wallet/topup/{idOrCode}/cancel */
+    public static function cancelTopup(PDO $pdo, string $topupCode): never
+    {
+        Security::verifyAntiReplay($pdo, true);
+        $app = AuthMiddleware::getAppConfig($pdo);
+        $user = AuthMiddleware::requireUser($pdo);
+        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'topup', (int)$user['session_id']);
+
+        $pdo->beginTransaction();
+        try {
+            $stmt = ctype_digit($topupCode)
+                ? $pdo->prepare('SELECT * FROM topups WHERE id = :c AND user_id = :uid LIMIT 1 FOR UPDATE')
+                : $pdo->prepare('SELECT * FROM topups WHERE topup_code = :c AND user_id = :uid LIMIT 1 FOR UPDATE');
+            $stmt->execute([':c' => ctype_digit($topupCode) ? (int)$topupCode : $topupCode, ':uid' => $user['id']]);
+            $topup = $stmt->fetch();
+            if (!$topup) {
+                $pdo->rollBack();
+                Response::error('Data top up tidak ditemukan', 'TOPUP_NOT_FOUND', 404);
+            }
+            if (($topup['status'] ?? '') !== 'pending') {
+                $pdo->rollBack();
+                Response::error('Hanya top up berstatus pending yang dapat dibatalkan.', 'INVALID_TOPUP_STATE', 409);
+            }
+            $pdo->prepare('UPDATE topups SET status = "rejected", admin_note = "Dibatalkan oleh pengguna" WHERE id = :id')
+                ->execute([':id' => $topup['id']]);
+            $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, "pending", "rejected", "Dibatalkan oleh pengguna", :a)')
+                ->execute([':tid' => $topup['id'], ':a' => 'user:' . $user['id']]);
+
+            try {
+                $pdo->prepare('UPDATE payment_invoices SET status = "cancelled", cancelled_at = NOW() WHERE topup_id = :tid AND status = "pending"')
+                    ->execute([':tid' => $topup['id']]);
+            } catch (Throwable) {
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+        Response::ok(['status' => 'rejected', 'topup_code' => $topup['topup_code']], 'Permintaan top up berhasil dibatalkan.');
     }
 
     /** POST /api/v1/points/convert */

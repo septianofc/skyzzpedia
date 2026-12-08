@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +76,7 @@ import com.example.core.SkyzzFirebaseMessagingService
 import com.example.core.SkyzzFormatters
 import com.example.core.SkyzzPageLinkParser
 import com.example.core.SuspendedAccountInfo
+import com.example.security.ShieldVault
 import com.example.ui.AutoAccountDeletionDialog
 import com.example.ui.BootSkeletonScreen
 import com.example.ui.ConnectionErrorScreen
@@ -85,12 +85,15 @@ import com.example.ui.MaintenanceScreen
 import com.example.ui.MemberTopupHistoryScreen
 import com.example.ui.MemberTransactionHistoryScreen
 import com.example.ui.MemberWalletLedgerScreen
+import com.example.ui.MotazrPaymentDetailScreen
 import com.example.ui.OfflineAlertBanner
+import com.example.ui.PaymentInvoiceHistoryScreen
 import com.example.ui.PermissionsAndPrinterScreen
 import com.example.ui.ReceiptPreviewScreen
 import com.example.ui.SkyzzDagetScreen
 import com.example.ui.SuspendedAccountScreen
 import com.example.ui.TopupDetailScreen
+import com.example.ui.TopupScreen
 import com.example.ui.TransactionDetailScreen
 import com.example.ui.dialogs.PinLockScreen
 import com.example.ui.dialogs.PinSetupDialog
@@ -114,6 +117,9 @@ private sealed class NativeOverlay(val title: String) {
     data object TransactionHistory : NativeOverlay("Riwayat Transaksi")
     data class TransactionDetail(val refId: String) : NativeOverlay("Detail Transaksi")
     data object WalletHistory : NativeOverlay("Mutasi Saldo")
+    data class Topup(val initialAmount: Long = 0L, val linkedTransactionRef: String = "") : NativeOverlay("Top Up Saldo")
+    data class MotazrPaymentDetail(val uuidOrRef: String) : NativeOverlay("Pembayaran MotaZR")
+    data object PaymentHistory : NativeOverlay("Riwayat Pembayaran")
     data object TopupHistory : NativeOverlay("Riwayat Top Up")
     data class TopupDetail(val topupCode: String) : NativeOverlay("Detail Top Up")
     data class Daget(val initialCode: String = "") : NativeOverlay("Skyzz Daget")
@@ -291,9 +297,9 @@ private fun SkyzzPediaApp(
             val (code, body) = when (pickerMode) {
                 PickerMode.PROOF -> {
                     val endpoint = if (pendingUploadTarget.startsWith("TRX")) {
-                        "/transactions/$pendingUploadTarget/proof"
+                        "${ShieldVault.pathTransactions()}/$pendingUploadTarget/proof"
                     } else {
-                        "/wallet/topup/$pendingUploadTarget/proof"
+                        "${ShieldVault.pathWalletTopup()}/$pendingUploadTarget/proof"
                     }
                     engine.uploadImageUri(
                         endpointPath = endpoint,
@@ -302,7 +308,8 @@ private fun SkyzzPediaApp(
                     )
                 }
                 PickerMode.PROFILE_PHOTO -> {
-                    engine.uploadImageUri(endpointPath = "/auth/profile/photo", fieldName = "photo", uri = uri)
+                    val authBase = ShieldVault.pathAuthLogin().substringBeforeLast("/")
+                    engine.uploadImageUri(endpointPath = "$authBase/profile/photo", fieldName = "photo", uri = uri)
                 }
                 PickerMode.RESELLER_LOGO -> 200 to "{}"
             }
@@ -363,9 +370,29 @@ private fun SkyzzPediaApp(
                 if (!isLoggedIn) { openLoginPage(); return }
                 if (param.isNotBlank()) nativeStack.add(NativeOverlay.TransactionDetail(param))
             }
-            "wallet_history", "mutasi", "mutasi_saldo", "wallet_ledger", "ledger" -> {
+            "wallet_history", "mutasi_native", "wallet_ledger", "ledger" -> {
                 if (!isLoggedIn) { openLoginPage(); return }
                 nativeStack.add(NativeOverlay.WalletHistory)
+            }
+            "mutasi", "mutasi_saldo" -> {
+                if (!isLoggedIn) { openLoginPage(); return }
+                nativeStack.clear()
+                val e = PageEntry("mutasi", "{}")
+                pageStack.add(e)
+                loadPageEntry(e)
+            }
+            "topup", "topup_create" -> {
+                if (!isLoggedIn) { openLoginPage(); return }
+                val amt = param.toLongOrNull() ?: 0L
+                nativeStack.add(NativeOverlay.Topup(initialAmount = amt))
+            }
+            "payment_detail", "motazr_detail" -> {
+                if (!isLoggedIn) { openLoginPage(); return }
+                if (param.isNotBlank()) nativeStack.add(NativeOverlay.MotazrPaymentDetail(param))
+            }
+            "payment_history", "payments" -> {
+                if (!isLoggedIn) { openLoginPage(); return }
+                nativeStack.add(NativeOverlay.PaymentHistory)
             }
             "topup_history", "topups" -> {
                 if (!isLoggedIn) { openLoginPage(); return }
@@ -399,7 +426,7 @@ private fun SkyzzPediaApp(
                     when (res.targetType.lowercase()) {
                         "daget" -> nativeStack.add(NativeOverlay.Daget(res.targetValue))
                         "history" -> handleNativeTarget("history", "", isLoggedIn)
-                        "topup" -> handleNativeTarget("topup_history", "", isLoggedIn)
+                        "topup" -> handleNativeTarget("topup", "", isLoggedIn)
                         "page" -> {
                             nativeStack.clear()
                             val e = PageEntry(res.targetValue, "{}")
@@ -664,7 +691,7 @@ private fun SkyzzPediaApp(
                                 deliverJsCallback(callbackName, respBody)
 
                                 // Handle login success (sync config + FCM) OR suspended account screen
-                                if (path == "/auth/login" || path == "/auth/register" || path == "/auth/google") {
+                                if (path == ShieldVault.pathAuthLogin() || path == ShieldVault.pathAuthRegister() || path == ShieldVault.pathAuthGoogle()) {
                                     runCatching {
                                         val parsed = JSONObject(respBody)
                                         if (parsed.optBoolean("success", false)) {
@@ -692,6 +719,17 @@ private fun SkyzzPediaApp(
                                 val lower = pageId.lowercase()
                                 if (lower == "daget") {
                                     nativeStack.add(NativeOverlay.Daget())
+                                    return@runOnUiThread
+                                }
+                                if (lower == "topup" || lower == "topup_native") {
+                                    if (!isLoggedIn) {
+                                        openLoginPage()
+                                        return@runOnUiThread
+                                    }
+                                    val pObj = runCatching { JSONObject(paramsJson.ifBlank { "{}" }) }.getOrNull()
+                                    val amt = pObj?.optLong("amount", 0L) ?: 0L
+                                    val linkedRef = pObj?.optString("linked_transaction_ref", "").orEmpty()
+                                    nativeStack.add(NativeOverlay.Topup(initialAmount = amt, linkedTransactionRef = linkedRef))
                                     return@runOnUiThread
                                 }
                                 if (lower == "riwayat_native" || lower == "history_native") {
@@ -768,7 +806,7 @@ private fun SkyzzPediaApp(
 
                         override fun onLogout() {
                             scope.launch {
-                                engine.callApiRaw("/auth/logout", "POST", "{}")
+                                engine.callApiRaw(ShieldVault.pathAuthLogout(), "POST", "{}")
                                 engine.clearSession()
                                 nativeStack.clear()
                                 Toast.makeText(context, "Berhasil keluar akun", Toast.LENGTH_SHORT).show()
@@ -797,23 +835,24 @@ private fun SkyzzPediaApp(
                 }
 
                 val activeOverlay = nativeStack.lastOrNull()
+                val showSubpageTopBar = activeOverlay != null || pageStack.size > 1
 
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 2.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .statusBarsPadding()
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        if (showSubpageTopBar) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 2.dp,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (activeOverlay != null || pageStack.size > 1) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     IconButton(
                                         onClick = {
                                             if (nativeStack.isNotEmpty()) nativeStack.removeAt(nativeStack.lastIndex)
@@ -826,22 +865,14 @@ private fun SkyzzPediaApp(
                                     ) {
                                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Kembali")
                                     }
-                                }
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = activeOverlay?.title ?: (if (pageStack.size > 1) activePage?.name ?: cfg.appName else cfg.storeName),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (activeOverlay == null) {
-                                    IconButton(
-                                        onClick = { nativeStack.add(NativeOverlay.PermissionsAndPrinter) },
-                                        modifier = Modifier.testTag("topbar_printer_permissions_button")
-                                    ) {
-                                        Icon(Icons.Rounded.Settings, contentDescription = "Izin, FCM & Printer Bluetooth")
-                                    }
-                                    if (pageStack.size > 1) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = activeOverlay?.title ?: (activePage?.name ?: cfg.appName),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (activeOverlay == null && pageStack.size > 1) {
                                         IconButton(
                                             onClick = { loadPageEntry(pageStack.last()) },
                                             modifier = Modifier.testTag("subpage_refresh_button")
@@ -890,7 +921,12 @@ private fun SkyzzPediaApp(
                         }
                     }
                 ) { innerPadding ->
-                    Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .then(if (!showSubpageTopBar) Modifier.statusBarsPadding() else Modifier)
+                    ) {
                         OfflineAlertBanner(
                             offlineStatus = offlineStatus,
                             dismissed = offlineAlertDismissed,
@@ -902,8 +938,7 @@ private fun SkyzzPediaApp(
                             when (activeOverlay) {
                             is NativeOverlay.TransactionHistory -> MemberTransactionHistoryScreen(
                                 engine = engine,
-                                onSelectTransaction = { ref -> nativeStack.add(NativeOverlay.TransactionDetail(ref)) },
-                                onOpenWalletLedger = { nativeStack.add(NativeOverlay.WalletHistory) }
+                                onSelectTransaction = { ref -> nativeStack.add(NativeOverlay.TransactionDetail(ref)) }
                             )
                             is NativeOverlay.TransactionDetail -> TransactionDetailScreen(
                                 engine = engine,
@@ -932,6 +967,32 @@ private fun SkyzzPediaApp(
                             is NativeOverlay.WalletHistory -> MemberWalletLedgerScreen(
                                 engine = engine,
                                 onOpenTransactionDetail = { ref -> nativeStack.add(NativeOverlay.TransactionDetail(ref)) }
+                            )
+                            is NativeOverlay.Topup -> TopupScreen(
+                                engine = engine,
+                                initialAmount = activeOverlay.initialAmount,
+                                linkedTransactionRef = activeOverlay.linkedTransactionRef,
+                                onCopy = { copyText(it) },
+                                onOpenExternalUrl = { openExternalSafe(it) },
+                                onOpenMotazrDetail = { uuid -> nativeStack.add(NativeOverlay.MotazrPaymentDetail(uuid)) },
+                                onOpenManualTopupDetail = { code -> nativeStack.add(NativeOverlay.TopupDetail(code)) },
+                                onOpenInvoiceHistory = { nativeStack.add(NativeOverlay.PaymentHistory) },
+                                onBalanceUpdated = { runOnlineBootstrap(reloadCurrentPage = true) }
+                            )
+                            is NativeOverlay.MotazrPaymentDetail -> MotazrPaymentDetailScreen(
+                                engine = engine,
+                                uuidOrRef = activeOverlay.uuidOrRef,
+                                onCopy = { copyText(it) },
+                                onOpenExternalUrl = { openExternalSafe(it) },
+                                onBalanceUpdated = { runOnlineBootstrap(reloadCurrentPage = true) },
+                                onCreateNewTopup = {
+                                    if (nativeStack.isNotEmpty()) nativeStack.removeAt(nativeStack.lastIndex)
+                                    nativeStack.add(NativeOverlay.Topup())
+                                }
+                            )
+                            is NativeOverlay.PaymentHistory -> PaymentInvoiceHistoryScreen(
+                                engine = engine,
+                                onSelectInvoice = { uuid -> nativeStack.add(NativeOverlay.MotazrPaymentDetail(uuid)) }
                             )
                             is NativeOverlay.TopupHistory -> MemberTopupHistoryScreen(
                                 engine = engine,
@@ -1012,14 +1073,14 @@ private fun SkyzzPediaApp(
                             engine.saveLocalAppPin(pin)
                             if (cfg.user != null) {
                                 scope.launch {
-                                    engine.callApiRaw("/auth/pin", "POST", JSONObject(mapOf("type" to "app", "pin" to pin)).toString())
+                                    engine.callApiRaw(ShieldVault.pathAuthPin(), "POST", JSONObject(mapOf("type" to "app", "pin" to pin)).toString())
                                 }
                             }
                             Toast.makeText(context, if (pin.isBlank()) "PIN aplikasi dihapus" else "PIN aplikasi disimpan", Toast.LENGTH_SHORT).show()
                         },
                         onSaveTrxPin = { pin ->
                             scope.launch {
-                                val (_, body) = engine.callApiRaw("/auth/pin", "POST", JSONObject(mapOf("type" to "trx", "pin" to pin)).toString())
+                                val (_, body) = engine.callApiRaw(ShieldVault.pathAuthPin(), "POST", JSONObject(mapOf("type" to "trx", "pin" to pin)).toString())
                                 val msg = runCatching { JSONObject(body).optString("message") }.getOrDefault("PIN transaksi disimpan")
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 runOnlineBootstrap(reloadCurrentPage = true)
@@ -1036,7 +1097,7 @@ private fun SkyzzPediaApp(
                         onConfirm = { enteredPin ->
                             scope.launch {
                                 val (code, body) = engine.callApiRaw(
-                                    "/auth/verify-pin",
+                                    ShieldVault.pathAuthVerifyPin(),
                                     "POST",
                                     JSONObject(mapOf("type" to "trx", "pin" to enteredPin)).toString()
                                 )

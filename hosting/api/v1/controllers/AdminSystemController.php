@@ -27,30 +27,42 @@ class AdminSystemController
         $newVer = $ex ? ((int)$ex['version'] + 1) : 1;
         $cacheId = $pageId . '-v' . $newVer . '-' . substr(bin2hex(random_bytes(3)), 0, 6);
         $perms = json_encode(is_array($b['api_permissions'] ?? null) ? $b['api_permissions'] : []);
+        $footerHtml = (string)($b['footer_html'] ?? '');
+        $hasFooterCol = self::hasColumn($pdo, 'custom_pages', 'footer_html');
 
         if ($ex) {
-            $pdo->prepare(
-                'UPDATE custom_pages SET name=:n, page_type=:pt, unified_code=:uc, version=:v, cache_id=:cid,
-                 requires_login=:rl, cache_enabled=:ce, api_permissions_json=:ap, enabled=:en WHERE id=:id'
-            )->execute([
+            $sql = 'UPDATE custom_pages SET name=:n, page_type=:pt, unified_code=:uc, version=:v, cache_id=:cid,
+                    requires_login=:rl, cache_enabled=:ce, api_permissions_json=:ap, enabled=:en';
+            $params = [
                 ':n' => $name, ':pt' => trim((string)($b['page_type'] ?? 'unified_code')),
                 ':uc' => $code, ':v' => $newVer, ':cid' => $cacheId,
                 ':rl' => !empty($b['requires_login']) ? 1 : 0,
                 ':ce' => isset($b['cache_enabled']) ? (int)(bool)$b['cache_enabled'] : 1,
                 ':ap' => $perms, ':en' => isset($b['enabled']) ? (int)(bool)$b['enabled'] : 1,
                 ':id' => $ex['id'],
-            ]);
+            ];
+            if ($hasFooterCol) {
+                $sql .= ', footer_html=:fh';
+                $params[':fh'] = $footerHtml;
+            }
+            $sql .= ' WHERE id=:id';
+            $pdo->prepare($sql)->execute($params);
         } else {
-            $pdo->prepare(
-                'INSERT INTO custom_pages (page_id, name, page_type, unified_code, version, cache_id, requires_login, cache_enabled, api_permissions_json, enabled)
-                 VALUES (:pid, :n, :pt, :uc, :v, :cid, :rl, :ce, :ap, :en)'
-            )->execute([
+            $cols = 'page_id, name, page_type, unified_code, version, cache_id, requires_login, cache_enabled, api_permissions_json, enabled';
+            $vals = ':pid, :n, :pt, :uc, :v, :cid, :rl, :ce, :ap, :en';
+            $params = [
                 ':pid' => $pageId, ':n' => $name, ':pt' => trim((string)($b['page_type'] ?? 'unified_code')),
                 ':uc' => $code, ':v' => 1, ':cid' => $cacheId,
                 ':rl' => !empty($b['requires_login']) ? 1 : 0,
                 ':ce' => isset($b['cache_enabled']) ? (int)(bool)$b['cache_enabled'] : 1,
                 ':ap' => $perms, ':en' => isset($b['enabled']) ? (int)(bool)$b['enabled'] : 1,
-            ]);
+            ];
+            if ($hasFooterCol) {
+                $cols .= ', footer_html';
+                $vals .= ', :fh';
+                $params[':fh'] = $footerHtml;
+            }
+            $pdo->prepare("INSERT INTO custom_pages ({$cols}) VALUES ({$vals})")->execute($params);
         }
 
         // Save version snapshot for rollback
@@ -184,6 +196,14 @@ class AdminSystemController
                 'play_integrity_service_account_json' => 'clear_play_integrity_sa',
                 'fcm_service_account_json' => 'clear_fcm_sa',
                 'payment_gateway_webhook_secret' => 'clear_payment_gateway_secret',
+                'motazr_api_key' => 'clear_motazr_api_key',
+                'motazr_webhook_secret' => 'clear_motazr_webhook_secret',
+            ];
+            $skipKeys = [
+                'clear_play_integrity_sa', 'clear_fcm_sa', 'clear_payment_gateway_secret',
+                'clear_motazr_api_key', 'clear_motazr_webhook_secret',
+                'has_play_integrity_sa', 'has_fcm_sa', 'has_payment_gateway_secret',
+                'has_motazr_api_key', 'has_motazr_webhook_secret', 'motazr_callback_url',
             ];
             $stmt = $pdo->prepare(
                 'INSERT INTO app_settings (setting_key, setting_value, setting_group) VALUES (:k, :v, :g)
@@ -191,10 +211,13 @@ class AdminSystemController
             );
             foreach ($settingsIn as $k => $v) {
                 $safeKey = preg_replace('/[^a-zA-Z0-9_]/', '', (string)$k);
-                if ($safeKey === '' || in_array($safeKey, ['clear_play_integrity_sa', 'clear_fcm_sa', 'clear_payment_gateway_secret', 'has_play_integrity_sa', 'has_fcm_sa', 'has_payment_gateway_secret'], true)) {
+                if ($safeKey === '' || in_array($safeKey, $skipKeys, true)) {
                     continue;
                 }
                 $valStr = is_bool($v) ? ($v ? '1' : '0') : (string)$v;
+                if ($safeKey === 'motazr_api_url' && trim($valStr) !== '') {
+                    $valStr = MotazrService::assertSafeMotazrUrl($valStr);
+                }
                 if (isset($secretClearMap[$safeKey])) {
                     $clearFlag = $settingsIn[$secretClearMap[$safeKey]] ?? '0';
                     $shouldClear = ($clearFlag === '1' || $clearFlag === true);
@@ -212,6 +235,11 @@ class AdminSystemController
                     }
                 }
                 $stmt->execute([':k' => $safeKey, ':v' => $valStr, ':g' => $group]);
+            }
+
+            if (array_key_exists('motazr_enabled', $settingsIn) || array_key_exists('motazr_min_amount', $settingsIn) || array_key_exists('motazr_max_amount', $settingsIn)) {
+                $mCfg = MotazrService::getConfig($pdo);
+                self::syncMotazrPaymentMethod($pdo, $mCfg);
             }
         }
 
@@ -486,6 +514,8 @@ class AdminSystemController
         }
         $expiresAt = trim((string)($b['expires_at'] ?? ''));
         $pinPlain = preg_replace('/[^0-9]/', '', (string)($b['pin'] ?? ''));
+        $customStyle = preg_replace('/[^a-zA-Z0-9_#-]/', '', trim((string)($b['custom_style'] ?? 'ocean'))) ?: 'ocean';
+        $hasStyle = self::hasColumn($pdo, 'dagets', 'custom_style');
 
         if ($title === '') {
             Response::error('Judul Skyzz Daget wajib diisi', 'INVALID_DAGET', 422);
@@ -494,6 +524,10 @@ class AdminSystemController
         if ($id > 0) {
             $sets = ['title = :t', 'description = :d', 'is_active = :ia', 'expires_at = :ex'];
             $params = [':t' => mb_substr($title, 0, 140), ':d' => mb_substr($description, 0, 500), ':ia' => $isActive, ':ex' => $expiresAt ?: null, ':id' => $id];
+            if ($hasStyle) {
+                $sets[] = 'custom_style = :cs';
+                $params[':cs'] = mb_substr($customStyle, 0, 60);
+            }
             if ($pinPlain !== '' && strlen($pinPlain) >= 4) {
                 $sets[] = 'pin_hash = :ph';
                 $params[':ph'] = Security::hashPassword($pinPlain);
@@ -507,15 +541,20 @@ class AdminSystemController
         if (strlen($code) < 6) {
             $code = 'DG' . Security::generateCryptoCode(10);
         }
-        $pdo->prepare(
-            'INSERT INTO dagets (code, creator_type, creator_admin_id, title, description, total_amount, remaining_amount, max_recipients, split_mode, pin_hash, is_active, expires_at)
-             VALUES (:c, "admin", :aid, :t, :d, :ta, :ra, :mr, :sm, :ph, :ia, :ex)'
-        )->execute([
+        $cols = 'code, creator_type, creator_admin_id, title, description, total_amount, remaining_amount, max_recipients, split_mode, pin_hash, is_active, expires_at';
+        $vals = ':c, "admin", :aid, :t, :d, :ta, :ra, :mr, :sm, :ph, :ia, :ex';
+        $insParams = [
             ':c' => $code, ':aid' => $admin['id'], ':t' => mb_substr($title, 0, 140), ':d' => mb_substr($description, 0, 500),
             ':ta' => $totalAmount, ':ra' => $totalAmount, ':mr' => $maxRecipients, ':sm' => $splitMode,
             ':ph' => ($pinPlain !== '' && strlen($pinPlain) >= 4) ? Security::hashPassword($pinPlain) : null,
             ':ia' => $isActive, ':ex' => $expiresAt ?: null,
-        ]);
+        ];
+        if ($hasStyle) {
+            $cols .= ', custom_style';
+            $vals .= ', :cs';
+            $insParams[':cs'] = mb_substr($customStyle, 0, 60);
+        }
+        $pdo->prepare("INSERT INTO dagets ({$cols}) VALUES ({$vals})")->execute($insParams);
         $newId = (int)$pdo->lastInsertId();
         $baseUrl = rtrim((string)(Database::config()['base_url'] ?? 'https://app.septianfr.web.id'), '/');
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_create', "Buat Daget {$code} Rp {$totalAmount}");
@@ -745,5 +784,37 @@ class AdminSystemController
         $newCache = 'skyzz-' . date('YmdHis') . '-' . substr(bin2hex(random_bytes(2)), 0, 4);
         $pdo->prepare('UPDATE app_configs SET cache_id = :c ORDER BY id ASC LIMIT 1')->execute([':c' => $newCache]);
         return $newCache;
+    }
+
+    private static function hasColumn(PDO $pdo, string $table, string $column): bool
+    {
+        try {
+            $safeTable = preg_replace('/[^a-zA-Z0-9_]/', '', $table);
+            $safeCol = preg_replace('/[^a-zA-Z0-9_]/', '', $column);
+            return (bool)$pdo->query("SHOW COLUMNS FROM `{$safeTable}` LIKE '{$safeCol}'")->fetch();
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private static function syncMotazrPaymentMethod(PDO $pdo, array $cfg): void
+    {
+        try {
+            $enabled = (!empty($cfg['enabled']) && trim((string)($cfg['api_key'] ?? '')) !== '') ? 1 : 0;
+            $min = max(1000, (int)($cfg['min_amount'] ?? 10000));
+            $max = max($min, (int)($cfg['max_amount'] ?? 5000000));
+            $exists = $pdo->query("SELECT id FROM payment_methods WHERE code = 'motazr' LIMIT 1")->fetchColumn();
+            if ($exists) {
+                $pdo->prepare(
+                    'UPDATE payment_methods SET enabled = :en, min_amount = :mn, max_amount = :mx, topup_mode = "auto", requires_proof = 0, allow_topup = 1 WHERE id = :id'
+                )->execute([':en' => $enabled, ':mn' => $min, ':mx' => $max, ':id' => (int)$exists]);
+            } else {
+                $pdo->prepare(
+                    'INSERT INTO payment_methods (code, name, method_type, topup_mode, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled)
+                     VALUES ("motazr", "MotaZR Direct Payment", "gateway", "auto", 0, :mn, :mx, 1, 0, 1, 0, "Pembayaran otomatis via MotaZR Direct Payment. Transfer tepat sesuai Total Bayar hingga kode unik.", 1, :en)'
+                )->execute([':mn' => $min, ':mx' => $max, ':en' => $enabled]);
+            }
+        } catch (Throwable) {
+        }
     }
 }

@@ -22,10 +22,12 @@ class DagetController
             $app = AuthMiddleware::getAppConfig($pdo);
             Security::evaluateDeviceRisk($pdo, $app, $h, $user ? (int)$user['id'] : null, 'history', $user ? (int)$user['session_id'] : null);
         }
+        $hasCustomStyle = self::hasCustomStyleColumn($pdo);
+        $extraSelect = $hasCustomStyle ? ', d.custom_style' : '';
         $stmt = $pdo->prepare(
             'SELECT d.id, d.code, d.creator_type, d.title, d.description, d.total_amount, d.remaining_amount,
                     d.max_recipients, d.claimed_count, d.split_mode, (d.pin_hash IS NOT NULL) AS requires_pin,
-                    d.min_membership_id, d.expires_at, d.is_active, d.created_at,
+                    d.min_membership_id, d.expires_at, d.is_active, d.created_at' . $extraSelect . ',
                     COALESCE(u.full_name, "Skyzz Pedia Official") AS creator_name
              FROM dagets d
              LEFT JOIN users u ON u.id = d.creator_user_id
@@ -66,6 +68,7 @@ class DagetController
                 'share_url' => $baseUrl . '/daget/' . $d['code'],
                 'title' => $d['title'],
                 'description' => $d['description'],
+                'custom_style' => (string)($d['custom_style'] ?? 'ocean'),
                 'creator_name' => $d['creator_name'],
                 'total_amount' => (int)$d['total_amount'],
                 'remaining_amount' => (int)$d['remaining_amount'],
@@ -101,6 +104,7 @@ class DagetController
         $splitMode = ($b['split_mode'] ?? $b['split_type'] ?? 'random') === 'equal' ? 'equal' : 'random';
         $pin = trim((string)($b['pin'] ?? ''));
         $trxPin = trim((string)($b['trx_pin'] ?? ''));
+        $customStyle = preg_replace('/[^a-zA-Z0-9_#-]/', '', trim((string)($b['custom_style'] ?? 'ocean'))) ?: 'ocean';
         $expiresHours = max(1, min(720, (int)($b['expires_hours'] ?? 24)));
 
         if ($totalAmount < 1000 || $totalAmount > 50000000) {
@@ -126,6 +130,7 @@ class DagetController
         }
 
         $code = Security::generateCryptoCode(10);
+        $hasStyle = self::hasCustomStyleColumn($pdo);
         $pdo->beginTransaction();
         try {
             WalletService::mutate(
@@ -139,11 +144,9 @@ class DagetController
                 'user:' . $user['id']
             );
 
-            $pdo->prepare(
-                'INSERT INTO dagets (code, creator_type, creator_user_id, title, description, total_amount, remaining_amount,
-                                     max_recipients, split_mode, pin_hash, expires_at, is_active)
-                 VALUES (:c, "user", :uid, :t, :d, :ta, :ra, :mr, :sm, :ph, DATE_ADD(NOW(), INTERVAL :eh HOUR), 1)'
-            )->execute([
+            $cols = 'code, creator_type, creator_user_id, title, description, total_amount, remaining_amount, max_recipients, split_mode, pin_hash, expires_at, is_active';
+            $vals = ':c, "user", :uid, :t, :d, :ta, :ra, :mr, :sm, :ph, DATE_ADD(NOW(), INTERVAL :eh HOUR), 1';
+            $execParams = [
                 ':c' => $code,
                 ':uid' => $user['id'],
                 ':t' => mb_substr($title, 0, 140),
@@ -154,7 +157,13 @@ class DagetController
                 ':sm' => $splitMode,
                 ':ph' => $pin !== '' ? Security::hashPassword($pin) : null,
                 ':eh' => $expiresHours,
-            ]);
+            ];
+            if ($hasStyle) {
+                $cols .= ', custom_style';
+                $vals .= ', :cs';
+                $execParams[':cs'] = mb_substr($customStyle, 0, 60);
+            }
+            $pdo->prepare("INSERT INTO dagets ({$cols}) VALUES ({$vals})")->execute($execParams);
             $pdo->commit();
         } catch (RuntimeException $e) {
             $pdo->rollBack();
@@ -334,5 +343,14 @@ class DagetController
             'claimed' => $claimed->fetchAll(),
             'created' => $created->fetchAll(),
         ]);
+    }
+
+    private static function hasCustomStyleColumn(PDO $pdo): bool
+    {
+        try {
+            return (bool)$pdo->query("SHOW COLUMNS FROM dagets LIKE 'custom_style'")->fetch();
+        } catch (Throwable) {
+            return false;
+        }
     }
 }

@@ -271,7 +271,20 @@ class AppController
         }
 
         $baseUrl = rtrim((string)($app['website_url'] ?: Database::config()['base_url']), '/');
-        $renderedHtml = ShortcodeEngine::render((string)$page['unified_code'], $app, $user, $extra);
+        $rawTemplate = (string)$page['unified_code'];
+        $rawFooter = trim((string)($page['footer_html'] ?? ''));
+        if ($rawFooter === '') {
+            $rawFooter = trim((string)($app['settings']['custom_page_default_footer'] ?? ''));
+        }
+        $renderedFooter = $rawFooter !== '' ? ShortcodeEngine::render($rawFooter, $app, $user, $extra) : '';
+        $hasFooterPlaceholder = str_contains($rawTemplate, '{{footer_custom}}');
+        if ($renderedFooter !== '') {
+            $extra['footer_custom'] = $renderedFooter;
+        }
+        $renderedHtml = ShortcodeEngine::render($rawTemplate, $app, $user, $extra);
+        if ($renderedFooter !== '' && !$hasFooterPlaceholder) {
+            $renderedHtml .= '<footer class="skyzz-custom-footer">' . $renderedFooter . '</footer>';
+        }
 
         Response::ok([
             'page_id' => $page['page_id'],
@@ -285,6 +298,7 @@ class AppController
             'cache_enabled' => (bool)$page['cache_enabled'],
             'api_permissions' => json_decode((string)($page['api_permissions_json'] ?? '[]'), true) ?: [],
             'rendered_html' => $renderedHtml,
+            'rendered_footer_html' => $renderedFooter,
             'updated_at' => $page['updated_at'],
         ], 'Halaman berhasil dimuat');
     }
@@ -303,6 +317,14 @@ class AppController
             $where .= ' AND allow_checkout = 1';
         }
         $rows = $pdo->query("SELECT * FROM payment_methods WHERE {$where} ORDER BY sort_order ASC, id ASC")->fetchAll();
+        $st = $app['settings'] ?? [];
+        $motazrReady = ($st['motazr_enabled'] ?? '0') === '1' && ($st['has_motazr_api_key'] ?? '0') === '1';
+        $rows = array_values(array_filter($rows, static function (array $r) use ($motazrReady): bool {
+            if (strtolower((string)($r['code'] ?? '')) === 'motazr') {
+                return $motazrReady;
+            }
+            return true;
+        }));
         Response::ok($rows);
     }
 
