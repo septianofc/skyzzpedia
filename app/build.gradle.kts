@@ -21,8 +21,6 @@ android {
 
     buildConfigField("String", "SKYZZ_APP_NAME", "\"Skyzz Pedia\"")
     buildConfigField("String", "SKYZZ_APP_ID", "\"APP-SKYZZ-001\"")
-    buildConfigField("String", "SKYZZ_API_BASE_URL", "\"https://app.septianfr.web.id/api/v1\"")
-    buildConfigField("String", "SKYZZ_WEB_BASE_URL", "\"https://app.septianfr.web.id\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

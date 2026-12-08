@@ -1,0 +1,143 @@
+package com.example.security
+
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Banking-grade anti-decompile string vault and AES-256-GCM encrypted cache helper.
+ * Ensures server domains, API paths, and cached JSON payloads never appear in plaintext
+ * inside classes.dex, BuildConfig, AndroidManifest, or local SharedPreferences.
+ */
+object ShieldVault {
+
+    private val kA = intArrayOf(0x5A, 0xA3, 0x19, 0xC7, 0x4E, 0x92, 0x6B, 0xF1)
+    private val kB = intArrayOf(0x3D, 0x84, 0xE2, 0x51, 0x79, 0x0B, 0xC4, 0x66)
+
+    // Pre-scrambled byte tables (decoded strictly at runtime via multi-salt XOR + rotation)
+    private val encScheme = intArrayOf(0x04, 0xAE, 0xEC, 0x51, 0x3B)
+    private val encHost = intArrayOf(
+        0x0D, 0xAA, 0xE8, 0x0F, 0x3B, 0x0D, 0x40, 0x58, 0xFD, 0x83,
+        0x9E, 0x6F, 0x22, 0x5E, 0x5F, 0x21, 0xDE, 0x24, 0xA1, 0x15
+    )
+    private val encApiSeg = intArrayOf(0x43, 0xBB, 0xE8, 0x48, 0x67, 0x1E, 0x01)
+    private val encPlayPkg = intArrayOf(
+        0x0F, 0xB5, 0xF5, 0x0F, 0x29, 0x06, 0x54, 0x5E, 0xFB, 0x8B,
+        0x94, 0x27, 0x26, 0x15, 0x46, 0x20, 0xD5, 0x64, 0xAF
+    )
+    private val encCachePrefix = intArrayOf(0x3F, 0x80, 0xDF, 0x62, 0x05, 0x1E, 0x00, 0x1D)
+
+    private val encPathConfig = intArrayOf(0x43, 0xBB, 0xE8, 0x51, 0x67, 0x0B, 0x5F, 0x42, 0xF2, 0x8B, 0x97)
+    private val encPathHealth = intArrayOf(0x43, 0xBB, 0xE8, 0x51, 0x67, 0x00, 0x55, 0x4D, 0xF8, 0x96, 0x98)
+    private val encPathPages = intArrayOf(0x43, 0xAA, 0xF9, 0x46, 0x2D, 0x1B, 0x1F)
+    private val encPathDevice = intArrayOf(
+        0x43, 0xBE, 0xFD, 0x57, 0x21, 0x0B, 0x55, 0x03, 0xF2, 0x81,
+        0x9D, 0x24, 0x24, 0x1F, 0x43, 0x21, 0xD2
+    )
+    private val encPathNotifPending = intArrayOf(
+        0x43, 0xB4, 0xF7, 0x55, 0x21, 0x0E, 0x59, 0x4F, 0xF5, 0x96, 0x99,
+        0x66, 0x3E, 0x03, 0x07, 0x34, 0xD9, 0x64, 0xAC, 0x18, 0x16, 0xFF
+    )
+    private val encPathAuthRefresh = intArrayOf(
+        0x43, 0xBB, 0xED, 0x55, 0x20, 0x47, 0x42, 0x49, 0xF2, 0x90, 0x95, 0x7A, 0x38
+    )
+
+    fun httpsScheme(): String = reveal(encScheme)
+    fun trustedHost(): String = reveal(encHost)
+    fun apiPathSegment(): String = reveal(encApiSeg)
+    fun playStorePackage(): String = reveal(encPlayPkg)
+
+    fun webBase(): String = "${httpsScheme()}://${trustedHost()}"
+    fun apiBase(): String = "${webBase()}${apiPathSegment()}"
+
+    fun pathAppConfig(): String = reveal(encPathConfig)
+    fun pathAppHealth(): String = reveal(encPathHealth)
+    fun pathPagesPrefix(): String = reveal(encPathPages)
+    fun pathDeviceSync(): String = reveal(encPathDevice)
+    fun pathNotifPending(): String = reveal(encPathNotifPending)
+    fun pathNotifications(): String = reveal(encPathNotifPending).substring(0, 14)
+    fun pathAuthRefresh(): String = reveal(encPathAuthRefresh)
+
+    fun reveal(table: IntArray): String {
+        val sb = StringBuilder(table.size)
+        for (i in table.indices) {
+            val mask = (kA[i % kA.size] xor kB[(i * 3) % kB.size] xor ((i * 29 + 11) and 0xFF)) and 0xFF
+            sb.append((table[i] xor mask).toChar())
+        }
+        return sb.toString()
+    }
+
+    /** Used by unit tests and tooling to generate/verify obfuscated tables cleanly */
+    internal fun scramble(plain: String): IntArray {
+        val out = IntArray(plain.length)
+        for (i in plain.indices) {
+            val mask = (kA[i % kA.size] xor kB[(i * 3) % kB.size] xor ((i * 29 + 11) and 0xFF)) and 0xFF
+            out[i] = plain[i].code xor mask
+        }
+        return out
+    }
+
+    /**
+     * Encrypts local cached responses (AES-256-GCM) bound to device UUID so decoded storage
+     * never exposes readable JSON or links on rooted/computer inspection.
+     */
+    fun seal(plainText: String, deviceSalt: String): String {
+        if (plainText.isEmpty()) return ""
+        return runCatching {
+            val key = deriveAesKey(deviceSalt)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val enc = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + enc.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(enc, 0, combined, iv.size, enc.size)
+            reveal(encCachePrefix) + ":" + hexEncode(combined)
+        }.getOrElse { "" }
+    }
+
+    fun unseal(cipherText: String?, deviceSalt: String): String? {
+        if (cipherText.isNullOrBlank()) return null
+        val prefix = reveal(encCachePrefix) + ":"
+        if (!cipherText.startsWith(prefix)) return null
+        return runCatching {
+            val raw = hexDecode(cipherText.removePrefix(prefix))
+            if (raw.size <= 12) return null
+            val iv = raw.copyOfRange(0, 12)
+            val body = raw.copyOfRange(12, raw.size)
+            val key = deriveAesKey(deviceSalt)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(body), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun deriveAesKey(deviceSalt: String): SecretKeySpec {
+        val seed = "${trustedHost()}|${kA.sum()}|$deviceSalt|${kB.sum()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(digest, "AES")
+    }
+
+    private fun hexEncode(bytes: ByteArray): String {
+        val chars = "0123456789abcdef"
+        val out = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            out[i * 2] = chars[v ushr 4]
+            out[i * 2 + 1] = chars[v and 0x0F]
+        }
+        return String(out)
+    }
+
+    private fun hexDecode(hex: String): ByteArray {
+        val len = hex.length
+        val out = ByteArray(len / 2)
+        var i = 0
+        while (i < len) {
+            out[i / 2] = ((Character.digit(hex[i], 16) shl 4) + Character.digit(hex[i + 1], 16)).toByte()
+            i += 2
+        }
+        return out
+    }
+}

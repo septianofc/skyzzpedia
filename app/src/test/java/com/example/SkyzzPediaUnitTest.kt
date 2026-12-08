@@ -130,4 +130,37 @@ class SkyzzPediaUnitTest {
         assertEquals(0x40.toByte(), bytes80[1])
         assertTrue(bytes80.size > bytes58.size)
     }
+
+    @Test
+    fun shieldVault_decodesAllHiddenServerUrlsAndPathsAccurately() {
+        assertEquals("https", com.example.security.ShieldVault.httpsScheme())
+        assertEquals("app.septianfr.web.id", com.example.security.ShieldVault.trustedHost())
+        assertEquals("/api/v1", com.example.security.ShieldVault.apiPathSegment())
+        assertEquals("com.android.vending", com.example.security.ShieldVault.playStorePackage())
+        assertEquals("https://app.septianfr.web.id", com.example.security.ShieldVault.webBase())
+        assertEquals("https://app.septianfr.web.id/api/v1", com.example.security.ShieldVault.apiBase())
+        assertEquals("/app/config", com.example.security.ShieldVault.pathAppConfig())
+        assertEquals("/app/health", com.example.security.ShieldVault.pathAppHealth())
+        assertEquals("/pages/", com.example.security.ShieldVault.pathPagesPrefix())
+        assertEquals("/device/fcm-token", com.example.security.ShieldVault.pathDeviceSync())
+        assertEquals("/notifications/pending", com.example.security.ShieldVault.pathNotifPending())
+        assertEquals("/notifications", com.example.security.ShieldVault.pathNotifications())
+        assertEquals("/auth/refresh", com.example.security.ShieldVault.pathAuthRefresh())
+    }
+
+    @Test
+    fun shieldVault_sealAndUnsealRoundtripAndRejectsWrongDeviceSalt() {
+        val sampleJson = """{"status":true,"url":"https://app.septianfr.web.id/api/v1"}"""
+        val sealed = com.example.security.ShieldVault.seal(sampleJson, "device-uuid-123")
+        assertTrue(sealed.isNotBlank())
+        assertFalse(sealed.contains("septianfr"))
+        assertFalse(sealed.contains("status"))
+
+        val unsealed = com.example.security.ShieldVault.unseal(sealed, "device-uuid-123")
+        assertEquals(sampleJson, unsealed)
+
+        assertNull(com.example.security.ShieldVault.unseal(sealed, "wrong-device-uuid"))
+        assertNull(com.example.security.ShieldVault.unseal("tampered-plaintext", "device-uuid-123"))
+    }
 }
+

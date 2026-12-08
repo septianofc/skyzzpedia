@@ -177,3 +177,7 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 
 UPDATE app_settings SET setting_value = '0' WHERE setting_key IN ('guest_mode_enabled', 'guest_checkout_enabled');
 UPDATE app_settings SET setting_value = 'block_login' WHERE setting_key IN ('risk_policy_root', 'risk_policy_debugger', 'risk_policy_dev_mode', 'risk_policy_tamper');
+
+ALTER TABLE notifications
+    MODIFY COLUMN target_type ENUM('all','user','membership','device') NOT NULL DEFAULT 'all',
+    ADD COLUMN IF NOT EXISTS target_device_uuid VARCHAR(100) DEFAULT NULL AFTER target_id;

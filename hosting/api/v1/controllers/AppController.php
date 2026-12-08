@@ -84,17 +84,14 @@ class AppController
              FROM announcements WHERE is_active = 1 ORDER BY id DESC LIMIT 10'
         )->fetchAll();
 
-        // Unread notification count
+        // Unread notification count & pending built-in notifications (works with or without FCM)
+        $deviceUuid = trim((string)($h['device_uuid'] ?? ''));
+        $pendingNotifs = self::queryMatchingNotifications($pdo, $user, $deviceUuid, 0, 10);
         $unreadNotif = 0;
-        if ($user) {
-            $uStmt = $pdo->prepare(
-                'SELECT COUNT(*) FROM notifications
-                 WHERE is_read = 0 AND (target_type = "all"
-                   OR (target_type = "user" AND target_id = :uid)
-                   OR (target_type = "membership" AND target_id = :mid))'
-            );
-            $uStmt->execute([':uid' => $user['id'], ':mid' => $user['membership_id']]);
-            $unreadNotif = (int)$uStmt->fetchColumn();
+        foreach ($pendingNotifs as $pn) {
+            if ((int)($pn['is_read'] ?? 0) === 0) {
+                $unreadNotif++;
+            }
         }
 
         // Cache optimization hint ONLY when client Cache-ID matches server AND user auth state hasn't changed
@@ -188,6 +185,7 @@ class AppController
             ], $pagesMeta),
             'announcements' => $announcements,
             'unread_notifications' => $unreadNotif,
+            'pending_notifications' => $pendingNotifs,
             'user' => $user ? self::formatUserSummary($user) : null,
         ], 'Konfigurasi aplikasi dimuat');
     }
@@ -295,24 +293,56 @@ class AppController
     public static function notifications(PDO $pdo): never
     {
         $user = AuthMiddleware::optionalUser($pdo);
-        if ($user) {
-            $stmt = $pdo->prepare(
-                'SELECT id, target_type, title, body, image_url, channel_id, target_page_id, is_read, created_at
-                 FROM notifications
-                 WHERE target_type = "all"
-                    OR (target_type = "user" AND target_id = :uid)
-                    OR (target_type = "membership" AND target_id = :mid)
-                 ORDER BY id DESC LIMIT 50'
-            );
-            $stmt->execute([':uid' => $user['id'], ':mid' => $user['membership_id']]);
-            $rows = $stmt->fetchAll();
-        } else {
-            $rows = $pdo->query(
-                'SELECT id, target_type, title, body, image_url, channel_id, target_page_id, is_read, created_at
-                 FROM notifications WHERE target_type = "all" ORDER BY id DESC LIMIT 25'
-            )->fetchAll();
-        }
+        $h = AuthMiddleware::getAppHeaders();
+        $deviceUuid = trim((string)($h['device_uuid'] ?? ''));
+        $rows = self::queryMatchingNotifications($pdo, $user, $deviceUuid, 0, 50);
         Response::ok($rows);
+    }
+
+    /** GET /api/v1/notifications/pending?since_id=0 */
+    public static function pendingNotifications(PDO $pdo): never
+    {
+        $user = AuthMiddleware::optionalUser($pdo);
+        $h = AuthMiddleware::getAppHeaders();
+        $deviceUuid = trim((string)($h['device_uuid'] ?? ($_GET['device_uuid'] ?? '')));
+        $sinceId = max(0, (int)($_GET['since_id'] ?? 0));
+        $rows = self::queryMatchingNotifications($pdo, $user, $deviceUuid, $sinceId, 20);
+        Response::ok([
+            'device_uuid' => $deviceUuid,
+            'notifications' => $rows,
+        ]);
+    }
+
+    private static function queryMatchingNotifications(PDO $pdo, ?array $user, string $deviceUuid, int $sinceId, int $limit): array
+    {
+        $limit = max(1, min(100, $limit));
+        $conds = ['target_type = "all"'];
+        $params = [':sid' => $sinceId];
+        if ($user) {
+            $conds[] = '(target_type = "user" AND target_id = :uid)';
+            $conds[] = '(target_type = "membership" AND target_id = :mid)';
+            $params[':uid'] = $user['id'];
+            $params[':mid'] = $user['membership_id'];
+        }
+        $hasDevCol = false;
+        if ($deviceUuid !== '') {
+            try {
+                $colChk = $pdo->query("SHOW COLUMNS FROM notifications LIKE 'target_device_uuid'")->fetch();
+                $hasDevCol = (bool)$colChk;
+            } catch (Throwable) {
+                $hasDevCol = false;
+            }
+            if ($hasDevCol) {
+                $conds[] = '(target_type = "device" AND target_device_uuid = :dev)';
+                $params[':dev'] = mb_substr($deviceUuid, 0, 100);
+            }
+        }
+        $where = 'id > :sid AND (' . implode(' OR ', $conds) . ')';
+        $sql = "SELECT id, target_type, title, body, image_url, channel_id, target_page_id, is_read, created_at
+                FROM notifications WHERE {$where} ORDER BY id DESC LIMIT {$limit}";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll();
     }
 
     /** POST /api/v1/notifications/{id}/read */

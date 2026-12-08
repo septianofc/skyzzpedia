@@ -460,8 +460,9 @@ CREATE TABLE IF NOT EXISTS topup_logs (
 -- 7. Notifications, Notification Logs, Announcements, API Logs, Error Logs, Rate Limits, Account Deletion
 CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    target_type ENUM('all','user','membership') NOT NULL DEFAULT 'all',
+    target_type ENUM('all','user','membership','device') NOT NULL DEFAULT 'all',
     target_id BIGINT UNSIGNED DEFAULT NULL,
+    target_device_uuid VARCHAR(100) DEFAULT NULL,
     title VARCHAR(160) NOT NULL,
     body TEXT NOT NULL,
     image_url VARCHAR(255) DEFAULT NULL,
@@ -472,7 +473,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     is_read TINYINT(1) NOT NULL DEFAULT 0,
     fcm_status VARCHAR(32) DEFAULT 'queued',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_notif_target (target_type, target_id, created_at)
+    INDEX idx_notif_target (target_type, target_id, created_at),
+    INDEX idx_notif_device (target_device_uuid, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS notification_logs (

@@ -47,16 +47,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
-            <!-- Verified Android App Links for https://app.septianfr.web.id -->
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="app.septianfr.web.id" android:pathPrefix="/open" />
-                <data android:scheme="https" android:host="app.septianfr.web.id" android:pathPrefix="/daget" />
-                <data android:scheme="https" android:host="app.septianfr.web.id" android:pathPrefix="/kustom" />
-            </intent-filter>
         </activity>
 
         <service

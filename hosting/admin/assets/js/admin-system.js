@@ -469,7 +469,7 @@
     ]));
   });
 
-  // 26. Notifikasi
+  // 26. Notifikasi (FCM + Built-In Device-ID Delivery)
   registerRenderer('notifikasi', (ws, d) => {
     const form = el('form', {
       onSubmit: async (ev) => {
@@ -478,24 +478,29 @@
       },
     }, [
       el('div', { class: 'form-row-3' }, [
-        fieldSelect('Target Penerima', 'target_type', [['all', 'Semua Pengguna'], ['user', 'User Tertentu (ID)'], ['membership', 'Tier Membership (ID)']], 'all'),
-        fieldInput('Target ID (jika bukan Semua)', 'target_id', '', 'number'),
-        fieldSelect('Channel', 'channel_id', [['transactions', 'Transaksi'], ['promos', 'Promo & Info'], ['system', 'Sistem']], 'promos'),
+        fieldSelect('Target Penerima', 'target_type', [['all', 'Semua Pengguna'], ['device', 'Perangkat Tertentu (Device UUID)'], ['user', 'User Tertentu (ID)'], ['membership', 'Tier Membership (ID)']], 'all'),
+        fieldInput('Target User/Membership ID (opsional)', 'target_id', '', 'number'),
+        fieldInput('Target Device UUID (jika target Perangkat)', 'target_device_uuid', ''),
       ]),
       el('div', { class: 'form-row-3' }, [
+        fieldSelect('Channel', 'channel_id', [['transactions', 'Transaksi'], ['promos', 'Promo & Info'], ['system', 'Sistem']], 'promos'),
         fieldInput('Judul Notifikasi', 'title', '', 'text', { required: true }),
         fieldInput('Target Halaman Internal (page_id)', 'target_page_id', 'beranda'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
         fieldSelect('Prioritas', 'importance', [['high', 'High'], ['default', 'Default'], ['low', 'Low']], 'high'),
+        fieldInput('URL Gambar Banner (opsional)', 'image_url', ''),
+        el('div'),
       ]),
       fieldInput('Isi Pesan', 'body', '', 'textarea', { required: true }),
-      fieldInput('URL Gambar Banner (opsional)', 'image_url', ''),
-      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Kirim Push Notification & In-App' }),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Kirim Notifikasi (FCM + Device-ID Otomatis)' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Kirim Notifikasi Push & In-App' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Kirim Notifikasi Push & Built-In Device-ID' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: 'Riwayat Notifikasi Terkirim' })]),
-      makeTable(['Target', 'Judul', 'Pesan', 'Halaman Tujuan', 'Status FCM', 'Waktu'], (d.notifications || []).map((n) => [
-        `${n.target_type} ${n.target_id || ''}`, n.title, n.body, n.target_page_id, statusPill(n.fcm_status), n.created_at,
+      makeTable(['Target', 'Judul', 'Pesan', 'Halaman Tujuan', 'Status Pengiriman', 'Waktu'], (d.notifications || []).map((n) => [
+        n.target_type === 'device' ? `device:${n.target_device_uuid || '-'}` : `${n.target_type} ${n.target_id || ''}`,
+        n.title, n.body, n.target_page_id, statusPill(n.fcm_status), n.created_at,
       ])),
     ]));
   });
@@ -941,11 +946,25 @@
         el('h3', { text: `Perangkat Terdaftar & Token FCM (${fcmList.length})` }),
         pill('Siap Push: ' + (d.stats?.fcm_ready_devices || 0), 'ok'),
       ]),
-      makeTable(['Device UUID', 'Member', 'Model & OS', 'Versi APK', 'Token FCM', 'IP', 'Update Terakhir'], fcmList.map((fd) => [
+      makeTable(['Device UUID', 'Member', 'Model & OS', 'Versi APK', 'Token FCM / Channel', 'IP', 'Aksi'], fcmList.map((fd) => [
         fd.device_uuid, fd.user_name ? `${fd.user_name} (${fd.user_email})` : 'Pengunjung (Belum Login)',
         `${fd.device_name || '-'} (${fd.os_version || 'Android'})`, fd.app_version || '-',
-        fd.fcm_token ? pill(String(fd.fcm_token).slice(0, 18) + '...', 'ok') : pill('Menunggu Token FCM', 'warn'),
-        fd.last_ip || '-', fd.updated_at,
+        fd.fcm_token ? pill(String(fd.fcm_token).slice(0, 18) + '...', 'ok') : pill('Built-In Device-ID Aktif', 'info'),
+        fd.last_ip || '-',
+        el('button', {
+          class: 'btn btn-primary btn-sm', text: 'Kirim Notif',
+          onClick: async () => {
+            const title = prompt('Judul notifikasi ke ' + fd.device_uuid + ':', 'Info Skyzz Pedia');
+            if (!title) return;
+            const body = prompt('Isi pesan notifikasi:', 'Halo! Ada pembaruan untuk perangkat Anda.');
+            if (!body) return;
+            try {
+              const r = await api('/admin/notifications/send', { method: 'POST', json: { target_type: 'device', target_device_uuid: fd.device_uuid, title, body, channel_id: 'promos', target_page_id: 'beranda' } });
+              toast(r.message);
+              await refreshData();
+            } catch (e) { toast(e.message, 'err'); }
+          },
+        }),
       ])),
     ]));
     ws.appendChild(el('div', { class: 'card' }, [

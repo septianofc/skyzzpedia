@@ -1,15 +1,26 @@
 package com.example.core
 
 import android.net.Uri
+import com.example.security.ShieldVault
 import java.text.NumberFormat
 import java.util.Locale
 
 data class ReceiptSettingsConfig(
     val header: String = "SKYZZ PEDIA — STRUK RESMI",
     val footer: String = "Terima kasih telah bertransaksi di Skyzz Pedia.",
-    val supportText: String = "Bantuan: https://app.septianfr.web.id",
+    val supportText: String = "Bantuan Resmi Skyzz Pedia",
     val paperSize: String = "58mm",
     val showQr: Boolean = true
+)
+
+data class AppNotificationItem(
+    val id: Long,
+    val title: String,
+    val body: String,
+    val channelId: String = "skyzz_general",
+    val targetPageId: String = "beranda",
+    val targetType: String = "all",
+    val createdAt: String = ""
 )
 
 data class SecurityRiskInfo(
@@ -171,9 +182,9 @@ object SkyzzFormatters {
     fun parseAppLinkUrl(rawUrl: String?): AppLinkRoute? {
         if (rawUrl.isNullOrBlank()) return null
         val parsed = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return null
-        if (!parsed.scheme.equals("https", ignoreCase = true)) return null
-        if (!parsed.host.equals("app.septianfr.web.id", ignoreCase = true)) return null
-        return when (val link = SkyzzPageLinkParser.parse(rawUrl, "https://app.septianfr.web.id")) {
+        if (!parsed.scheme.equals(ShieldVault.httpsScheme(), ignoreCase = true)) return null
+        if (!parsed.host.equals(ShieldVault.trustedHost(), ignoreCase = true)) return null
+        return when (val link = SkyzzPageLinkParser.parse(rawUrl, ShieldVault.webBase())) {
             is ParsedCustomLink.CustomPage -> AppLinkRoute.OpenCustomPage(link.pageId, link.paramsJson)
             is ParsedCustomLink.Daget -> AppLinkRoute.OpenDaget(link.code)
             is ParsedCustomLink.Alias -> AppLinkRoute.OpenAlias(link.alias, link.paramsJson)

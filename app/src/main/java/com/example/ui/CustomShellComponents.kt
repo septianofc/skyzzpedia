@@ -1,5 +1,8 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -25,14 +28,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -48,10 +55,89 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.ConnectionError
+import com.example.core.OfflineStatus
 import com.example.core.VersionControlConfig
 
 /**
- * Animated Material 3 Boot Loading Skeleton (displayed during strict online health + config fetch).
+ * Visible Offline Mode Alert Banner shown whenever internet/server connection drops
+ * while cached server data remains displayed.
+ */
+@Composable
+fun OfflineAlertBanner(
+    offlineStatus: OfflineStatus,
+    dismissed: Boolean,
+    isRetrying: Boolean,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AnimatedVisibility(
+        visible = offlineStatus.isOffline && !dismissed,
+        enter = expandVertically(),
+        exit = shrinkVertically()
+    ) {
+        Surface(
+            color = Color(0xFFFFF4E5),
+            contentColor = Color(0xFF7C2D12),
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("offline_alert_banner")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WifiOff,
+                    contentDescription = "Mode Offline",
+                    tint = Color(0xFFC2410C),
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Koneksi Terputus (Mode Offline)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF9A3412)
+                    )
+                    Text(
+                        text = offlineStatus.reason.ifBlank { "Menampilkan data tersimpan dari cache." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF7C2D12)
+                    )
+                }
+                TextButton(
+                    onClick = onRetry,
+                    enabled = !isRetrying,
+                    modifier = Modifier.testTag("offline_banner_retry_btn")
+                ) {
+                    Text(
+                        text = if (isRetrying) "..." else "Hubungkan",
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFC2410C)
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Tutup peringatan offline",
+                        tint = Color(0xFF9A3412),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Animated Material 3 Boot Loading Skeleton (only shown on very first launch before any cache exists).
  */
 @Composable
 fun BootSkeletonScreen(statusMessage: String) {

@@ -23,6 +23,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +44,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -57,6 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.AppBootstrapConfig
 import com.example.core.AppLinkRoute
 import com.example.core.ConnectionError
@@ -78,6 +81,7 @@ import com.example.ui.ForceUpdateScreen
 import com.example.ui.MaintenanceScreen
 import com.example.ui.MemberTopupHistoryScreen
 import com.example.ui.MemberTransactionHistoryScreen
+import com.example.ui.OfflineAlertBanner
 import com.example.ui.PermissionsAndPrinterScreen
 import com.example.ui.ReceiptPreviewScreen
 import com.example.ui.SkyzzDagetScreen
@@ -92,6 +96,8 @@ import com.example.ui.security.SecurityRejectedScreen
 import com.example.ui.theme.SkyzzPediaTheme
 import com.example.ui.webview.FullCustomWebView
 import com.example.ui.webview.SkyzzJsBridgeActions
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -154,17 +160,43 @@ private fun SkyzzPediaApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var bootState by remember { mutableStateOf<BootState>(BootState.Loading("Memeriksa keamanan perangkat & koneksi...")) }
+    val initialCache = remember { engine.loadCachedBootstrap() }
+    val initialHomeId = remember(initialCache) {
+        initialCache?.navigation?.firstOrNull()?.target ?: initialCache?.features?.homePageId ?: "beranda"
+    }
+    val initialNavKey = remember(initialCache) {
+        initialCache?.navigation?.firstOrNull()?.navKey ?: "beranda"
+    }
+    val initialPage = remember(initialCache) {
+        if (initialCache != null) engine.loadCachedPage(initialHomeId) else null
+    }
+
+    var bootState by remember {
+        mutableStateOf<BootState>(
+            if (initialCache != null) BootState.Ready(initialCache)
+            else BootState.Loading("Memuat Skyzz Pedia...")
+        )
+    }
     var isRetrying by remember { mutableStateOf(false) }
     var securityAudit by remember { mutableStateOf(SecurityAuditor.collect(context)) }
     var appUnlocked by remember { mutableStateOf(!engine.hasLocalAppPin()) }
     var pinLockError by remember { mutableStateOf<String?>(null) }
 
+    val offlineStatus by engine.offlineStatus.collectAsStateWithLifecycle()
+    var offlineAlertDismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(offlineStatus.isOffline) {
+        if (offlineStatus.isOffline) offlineAlertDismissed = false
+    }
+
     // Navigation stacks: WebView Custom Pages + Native Fintech Overlays
-    val pageStack = remember { mutableStateListOf<PageEntry>() }
+    val pageStack = remember {
+        mutableStateListOf<PageEntry>().apply {
+            if (initialCache != null) add(PageEntry(initialHomeId, "{}"))
+        }
+    }
     val nativeStack = remember { mutableStateListOf<NativeOverlay>() }
-    var activeNavKey by remember { mutableStateOf("") }
-    var activePage by remember { mutableStateOf<RenderedPage?>(null) }
+    var activeNavKey by remember { mutableStateOf(initialNavKey) }
+    var activePage by remember { mutableStateOf<RenderedPage?>(initialPage) }
     var pageLoading by remember { mutableStateOf(false) }
     var pageError by remember { mutableStateOf<ConnectionError?>(null) }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
@@ -253,22 +285,31 @@ private fun SkyzzPediaApp(
     }
 
     fun loadPageEntry(entry: PageEntry) {
-        scope.launch {
-            pageLoading = true
-            pageError = null
-            val paramsMap = buildMap<String, String> {
-                runCatching {
-                    val obj = JSONObject(entry.paramsJson)
-                    obj.keys().forEach { k -> put(k, obj.optString(k, "")) }
-                }
+        val paramsMap = buildMap<String, String> {
+            runCatching {
+                val obj = JSONObject(entry.paramsJson)
+                obj.keys().forEach { k -> put(k, obj.optString(k, "")) }
             }
+        }
+        val cached = engine.loadCachedPage(entry.pageId, paramsMap)
+        if (cached != null) {
+            activePage = cached
+            pageError = null
+        }
+        scope.launch {
+            pageLoading = cached == null
+            if (cached == null) pageError = null
             when (val res = engine.fetchCustomPage(entry.pageId, paramsMap)) {
                 is EngineResult.Success -> {
                     activePage = res.data
                     pageError = null
                 }
                 is EngineResult.Failure -> {
-                    pageError = res.error
+                    if (res.error is ConnectionError.SecurityRejected) {
+                        pageError = res.error
+                    } else if (cached == null && (activePage == null || activePage?.pageId != entry.pageId)) {
+                        pageError = res.error
+                    }
                 }
             }
             pageLoading = false
@@ -344,47 +385,82 @@ private fun SkyzzPediaApp(
         }
     }
 
-    fun runOnlineBootstrap(reloadCurrentPage: Boolean = false) {
+    fun runOnlineBootstrap(reloadCurrentPage: Boolean = false, silent: Boolean = false) {
         scope.launch {
             isRetrying = true
-            if (bootState !is BootState.Ready) {
-                bootState = BootState.Loading("Memeriksa koneksi internet...")
+            if (bootState !is BootState.Ready && !silent) {
+                bootState = BootState.Loading("Menghubungkan ke server...")
             }
             when (val res = engine.bootstrapOnline { msg ->
-                if (bootState !is BootState.Ready) {
+                if (bootState !is BootState.Ready && !silent) {
                     bootState = BootState.Loading(msg)
                 }
             }) {
                 is EngineResult.Success -> {
                     val cfg = res.data
+                    val prevCacheId = (bootState as? BootState.Ready)?.config?.cacheId
                     bootState = BootState.Ready(cfg)
                     if (cfg.securityRisk.message.isNotBlank() && cfg.securityRisk.action != "allow") {
                         Toast.makeText(context, cfg.securityRisk.message, Toast.LENGTH_LONG).show()
                     }
-                    if (!reloadCurrentPage || pageStack.isEmpty()) {
+                    // Deliver Device-ID / pending notifications & run telemetry asynchronously (non-blocking)
+                    if (cfg.pendingNotifications.isNotEmpty()) {
+                        launch { engine.syncPendingDeviceNotifications(cfg.pendingNotifications) }
+                    }
+                    launch { engine.runBackgroundTelemetryAndNotifications() }
+
+                    if (pageStack.isEmpty()) {
                         val firstTab = cfg.navigation.firstOrNull()
                         val homeId = firstTab?.target ?: cfg.features.homePageId
                         activeNavKey = firstTab?.navKey ?: "beranda"
-                        pageStack.clear()
                         val rootEntry = PageEntry(homeId, "{}")
                         pageStack.add(rootEntry)
                         loadPageEntry(rootEntry)
-                    } else {
+                    } else if (reloadCurrentPage || activePage == null || activePage?.fromCache == true || prevCacheId != cfg.cacheId) {
                         loadPageEntry(pageStack.last())
                     }
                 }
                 is EngineResult.Failure -> {
-                    bootState = BootState.Error(res.error)
+                    val err = res.error
+                    if (err is ConnectionError.SecurityRejected || bootState !is BootState.Ready) {
+                        bootState = BootState.Error(err)
+                    } else {
+                        offlineAlertDismissed = false
+                        if (!silent) {
+                            Toast.makeText(context, "Koneksi terputus — Menampilkan data cache (Mode Offline)", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
             isRetrying = false
         }
     }
 
-    LaunchedEffect(Unit) { runOnlineBootstrap() }
+    DisposableEffect(Unit) {
+        engine.startNetworkMonitor {
+            scope.launch { runOnlineBootstrap(reloadCurrentPage = true, silent = true) }
+        }
+        onDispose { engine.stopNetworkMonitor() }
+    }
 
-    // Cold-start & warm-start Verified App Links + FCM notification intent router
+    LaunchedEffect(Unit) {
+        if (initialCache != null && activePage == null) {
+            loadPageEntry(PageEntry(initialHomeId, "{}"))
+        }
+        runOnlineBootstrap(silent = initialCache != null)
+    }
+
+    // Cold-start & warm-start notification intent router + periodic built-in Device-ID notification polling
     val readyCfg = (bootState as? BootState.Ready)?.config
+    LaunchedEffect(readyCfg != null) {
+        if (readyCfg == null) return@LaunchedEffect
+        while (isActive) {
+            delay(20_000L)
+            if (engine.isInternetAvailable()) {
+                engine.syncPendingDeviceNotifications()
+            }
+        }
+    }
     LaunchedEffect(incomingIntent, readyCfg != null) {
         if (incomingIntent == null || readyCfg == null) return@LaunchedEffect
         val isLoggedIn = readyCfg.user != null
@@ -775,8 +851,16 @@ private fun SkyzzPediaApp(
                         }
                     }
                 ) { innerPadding ->
-                    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                        when (activeOverlay) {
+                    Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        OfflineAlertBanner(
+                            offlineStatus = offlineStatus,
+                            dismissed = offlineAlertDismissed,
+                            isRetrying = isRetrying,
+                            onRetry = { runOnlineBootstrap(reloadCurrentPage = true, silent = false) },
+                            onDismiss = { offlineAlertDismissed = true }
+                        )
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when (activeOverlay) {
                             is NativeOverlay.TransactionHistory -> MemberTransactionHistoryScreen(
                                 engine = engine,
                                 onSelectTransaction = { ref -> nativeStack.add(NativeOverlay.TransactionDetail(ref)) }
@@ -860,6 +944,7 @@ private fun SkyzzPediaApp(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

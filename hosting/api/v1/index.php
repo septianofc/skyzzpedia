@@ -90,6 +90,7 @@ try {
     if ($method === 'GET'  && $route === '/app/config') AppController::config($pdo);
     if ($method === 'GET'  && preg_match('#^/pages/([a-zA-Z0-9_-]+)$#', $route, $m)) AppController::getPage($pdo, $m[1]);
     if ($method === 'GET'  && $route === '/payment-methods') AppController::paymentMethods($pdo);
+    if ($method === 'GET'  && $route === '/notifications/pending') AppController::pendingNotifications($pdo);
     if ($method === 'GET'  && $route === '/notifications') AppController::notifications($pdo);
     if ($method === 'POST' && preg_match('#^/notifications/(\d+)/read$#', $route, $m)) AppController::markNotificationRead($pdo, (int)$m[1]);
     if ($method === 'POST' && ($route === '/device/fcm-token' || $route === '/device/register')) AppController::registerFcmToken($pdo);

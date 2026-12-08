@@ -1,5 +1,6 @@
 package com.example.core
 
+import com.example.security.ShieldVault
 import java.net.URI
 import java.net.URLDecoder
 
@@ -16,18 +17,17 @@ sealed class ParsedCustomLink {
 }
 
 /**
- * Parses internal & HTTPS links such as:
- * - https://app.septianfr.web.id/kustom/{page_id}?category_id=2
- * - https://app.septianfr.web.id/api/v1/pages/{page_id}?product_id=5
- * - /kustom/{page_id}?tab=all
- * - https://app.septianfr.web.id/daget/{code}
- * - https://app.septianfr.web.id/open/{alias_or_route}
+ * Parses internal & trusted HTTPS custom-page links such as:
+ * - /kustom/{page_id}?category_id=2
+ * - /api/v1/pages/{page_id}?product_id=5
+ * - /daget/{code}
+ * - /open/{alias_or_route}
  * Preserves ALL query parameters as both Map<String, String> and JSON string so WebView
- * and /api/v1/pages/{page_id} always receive full context.
+ * and the pages JSON API always receive full context.
  */
 object SkyzzPageLinkParser {
 
-    fun parse(rawUrl: String?, trustedWebBaseUrl: String = "https://app.septianfr.web.id"): ParsedCustomLink? {
+    fun parse(rawUrl: String?, trustedWebBaseUrl: String = ShieldVault.webBase()): ParsedCustomLink? {
         if (rawUrl.isNullOrBlank()) return null
         val trimmed = rawUrl.trim()
 
@@ -46,7 +46,7 @@ object SkyzzPageLinkParser {
         if (scheme != "https" && scheme != "http") return null
 
         val trustedHost = runCatching { URI(trustedWebBaseUrl).host?.lowercase() }.getOrNull()
-            ?: "app.septianfr.web.id"
+            ?: ShieldVault.trustedHost()
         if (!parsed.host.equals(trustedHost, ignoreCase = true)) return null
 
         val queryMap = decodeQuery(parsed.rawQuery.orEmpty())

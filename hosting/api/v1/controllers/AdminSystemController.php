@@ -270,15 +270,29 @@ class AdminSystemController
             Response::error('Judul dan pesan notifikasi wajib diisi', 'INVALID_NOTIF', 422);
         }
 
-        $targetType = in_array($b['target_type'] ?? 'all', ['all', 'user', 'membership'], true) ? $b['target_type'] : 'all';
+        $targetType = in_array($b['target_type'] ?? 'all', ['all', 'user', 'membership', 'device'], true) ? $b['target_type'] : 'all';
         $targetId = !empty($b['target_id']) ? (int)$b['target_id'] : null;
+        $targetDeviceUuid = trim((string)($b['target_device_uuid'] ?? ''));
+        if ($targetType === 'device' && $targetDeviceUuid === '') {
+            Response::error('Device UUID tujuan wajib diisi saat mengirim ke perangkat tertentu', 'MISSING_TARGET_DEVICE', 422);
+        }
+
+        // Ensure schema supports target_type='device' and target_device_uuid gracefully
+        try {
+            $colChk = $pdo->query("SHOW COLUMNS FROM notifications LIKE 'target_device_uuid'")->fetch();
+            if (!$colChk) {
+                $pdo->exec("ALTER TABLE notifications MODIFY COLUMN target_type ENUM('all','user','membership','device') NOT NULL DEFAULT 'all', ADD COLUMN target_device_uuid VARCHAR(100) DEFAULT NULL AFTER target_id");
+            }
+        } catch (Throwable) {
+        }
 
         $pdo->prepare(
-            'INSERT INTO notifications (target_type, target_id, title, body, image_url, sound, importance, channel_id, target_page_id, fcm_status)
-             VALUES (:tt, :tid, :t, :b, :img, :snd, :imp, :ch, :tp, "queued")'
+            'INSERT INTO notifications (target_type, target_id, target_device_uuid, title, body, image_url, sound, importance, channel_id, target_page_id, fcm_status)
+             VALUES (:tt, :tid, :tdev, :t, :b, :img, :snd, :imp, :ch, :tp, "queued")'
         )->execute([
             ':tt' => $targetType,
             ':tid' => $targetId,
+            ':tdev' => $targetType === 'device' ? mb_substr($targetDeviceUuid, 0, 100) : null,
             ':t' => $title,
             ':b' => $body,
             ':img' => trim((string)($b['image_url'] ?? '')) ?: null,
@@ -295,7 +309,7 @@ class AdminSystemController
         $dispatch = $notifRow ? FcmService::sendNotification($pdo, $notifRow) : ['sent' => 0, 'failed' => 0];
 
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'notif_send', "Kirim notifikasi #{$nid}: {$title}");
-        Response::ok(['notification_id' => $nid, 'dispatch' => $dispatch], 'Notifikasi tersimpan dan diproses');
+        Response::ok(['notification_id' => $nid, 'dispatch' => $dispatch], 'Notifikasi tersimpan & dikirim ke perangkat');
     }
 
     /** POST /api/v1/admin/account-deletions/{id}/process */

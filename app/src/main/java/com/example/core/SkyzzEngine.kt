@@ -4,12 +4,21 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import com.example.BuildConfig
+import com.example.security.PlayIntegrityModule
+import com.example.security.ShieldVault
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -19,8 +28,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import com.google.firebase.FirebaseApp
-import com.google.firebase.messaging.FirebaseMessaging
+import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -30,12 +38,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
-import kotlinx.coroutines.suspendCancellableCoroutine
-
-/**
- * Typed Online Connection Errors matching strict online-only specification.
- */
-import com.example.security.PlayIntegrityModule
 
 sealed class ConnectionError(
     val title: String,
@@ -68,6 +70,11 @@ sealed class EngineResult<out T> {
     data class Success<T>(val data: T) : EngineResult<T>()
     data class Failure(val error: ConnectionError) : EngineResult<Nothing>()
 }
+
+data class OfflineStatus(
+    val isOffline: Boolean = false,
+    val reason: String = ""
+)
 
 data class ThemeConfig(
     val primary: String = "#1B8EF2",
@@ -153,7 +160,9 @@ data class AppBootstrapConfig(
     val securityRisk: SecurityRiskInfo = SecurityRiskInfo(),
     val navigation: List<NavItemConfig>,
     val unreadNotifications: Int,
-    val user: UserProfile?
+    val user: UserProfile?,
+    val pendingNotifications: List<AppNotificationItem> = emptyList(),
+    val fromCache: Boolean = false
 )
 
 data class RenderedPage(
@@ -164,28 +173,37 @@ data class RenderedPage(
     val cacheId: String,
     val html: String,
     val rawEnvelopeJson: String = "{}",
-    val requiresLogin: Boolean
+    val requiresLogin: Boolean,
+    val fromCache: Boolean = false
 )
 
 /**
- * SkyzzEngine — Lightweight, Strict Online-Only Dynamic JSON Client.
- * Server URL and App identity are baked into BuildConfig (never user-editable).
- * Zero Deep Link logic.
+ * SkyzzEngine — Lightweight, Cache-First, Offline-Capable & Encrypted Dynamic JSON Client.
+ * - All domains & API routes are hidden inside ShieldVault (zero plaintext URLs in DEX/BuildConfig).
+ * - All cached server responses are AES-256-GCM encrypted via ShieldVault.seal/unseal.
+ * - Instant startup from cache when available + silent background sync & Offline Alert state.
+ * - Built-in Device-ID Notification Delivery even when FCM token is empty.
  */
 class SkyzzEngine(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("skyzz_pedia_runtime", Context.MODE_PRIVATE)
     private val pageCachePrefs = context.getSharedPreferences("skyzz_pedia_page_cache", Context.MODE_PRIVATE)
+    private val apiCachePrefs = context.getSharedPreferences("skyzz_pedia_api_cache", Context.MODE_PRIVATE)
     private val iconMemoryCache = ConcurrentHashMap<String, Bitmap>()
 
-    val apiBaseUrl: String = BuildConfig.SKYZZ_API_BASE_URL.trimEnd('/')
-    val webBaseUrl: String = BuildConfig.SKYZZ_WEB_BASE_URL.trimEnd('/')
+    val apiBaseUrl: String get() = ShieldVault.apiBase()
+    val webBaseUrl: String get() = ShieldVault.webBase()
+
+    private val _offlineStatus = MutableStateFlow(OfflineStatus())
+    val offlineStatus: StateFlow<OfflineStatus> = _offlineStatus.asStateFlow()
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .writeTimeout(18, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -239,8 +257,10 @@ class SkyzzEngine(private val context: Context) {
         prefs.edit()
             .remove("access_token")
             .remove("refresh_token")
+            .remove("enc_bootstrap_config")
             .apply()
         pageCachePrefs.edit().clear().apply()
+        apiCachePrefs.edit().clear().apply()
     }
 
     // Local device App Lock PIN hash (salted SHA-256) + biometric toggle
@@ -269,7 +289,47 @@ class SkyzzEngine(private val context: Context) {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    /** Strictly checks active, validated network connectivity */
+    fun markOffline(reason: String = "Koneksi terputus. Menampilkan data tersimpan (Mode Offline).") {
+        _offlineStatus.value = OfflineStatus(isOffline = true, reason = reason)
+    }
+
+    fun markOnline() {
+        if (_offlineStatus.value.isOffline) {
+            _offlineStatus.value = OfflineStatus(isOffline = false, reason = "")
+        }
+    }
+
+    fun startNetworkMonitor(onReconnected: () -> Unit) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        if (!isInternetAvailable()) {
+            markOffline("Koneksi internet terputus. Menampilkan data cache (Mode Offline).")
+        }
+        if (networkCallback != null) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val wasOffline = _offlineStatus.value.isOffline
+                markOnline()
+                if (wasOffline) onReconnected()
+            }
+
+            override fun onLost(network: Network) {
+                if (!isInternetAvailable()) {
+                    markOffline("Koneksi internet terputus. Menampilkan data cache (Mode Offline).")
+                }
+            }
+        }
+        networkCallback = cb
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+    }
+
+    fun stopNetworkMonitor() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    /** Checks active, validated network connectivity */
     fun isInternetAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val network = cm.activeNetwork ?: return false
@@ -330,35 +390,91 @@ class SkyzzEngine(private val context: Context) {
         return builder.build()
     }
 
+    // ==================== ENCRYPTED CACHE HELPERS ====================
+
+    fun loadCachedBootstrap(): AppBootstrapConfig? {
+        val sealed = prefs.getString("enc_bootstrap_config", null) ?: return null
+        val jsonStr = ShieldVault.unseal(sealed, getDeviceUuid()) ?: return null
+        return runCatching {
+            parseBootstrapConfig(JSONObject(jsonStr)).copy(fromCache = true)
+        }.getOrNull()
+    }
+
+    private fun saveCachedBootstrap(dataJson: String) {
+        val sealed = ShieldVault.seal(dataJson, getDeviceUuid())
+        if (sealed.isNotBlank()) {
+            prefs.edit().putString("enc_bootstrap_config", sealed).apply()
+        }
+    }
+
+    private fun pageCacheKey(pageId: String, queryParams: Map<String, String>): String {
+        val safeId = pageId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        if (queryParams.isEmpty()) return "pg_$safeId"
+        val sorted = queryParams.entries.sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }
+        return "pg_${safeId}_${sha256(sorted).take(12)}"
+    }
+
+    fun loadCachedPage(pageId: String, queryParams: Map<String, String> = emptyMap()): RenderedPage? {
+        val key = pageCacheKey(pageId, queryParams)
+        val sealed = pageCachePrefs.getString(key, null) ?: return null
+        val jsonStr = ShieldVault.unseal(sealed, getDeviceUuid()) ?: return null
+        return runCatching {
+            val data = JSONObject(jsonStr)
+            buildRenderedPage(pageId, data, fromCache = true)
+        }.getOrNull()
+    }
+
+    private fun saveCachedPage(pageId: String, queryParams: Map<String, String>, dataJson: String) {
+        val key = pageCacheKey(pageId, queryParams)
+        val sealed = ShieldVault.seal(dataJson, getDeviceUuid())
+        if (sealed.isBlank()) return
+        val editor = pageCachePrefs.edit().putString(key, sealed)
+        // Keep cache lightweight (max ~35 pages)
+        val allKeys = pageCachePrefs.all.keys
+        if (allKeys.size > 35) {
+            allKeys.filter { it != key }.take(allKeys.size - 35).forEach { editor.remove(it) }
+        }
+        editor.apply()
+    }
+
+    private fun saveCachedApi(path: String, body: String) {
+        if (body.length > 180_000) return
+        val key = "api_${sha256(path).take(16)}"
+        val sealed = ShieldVault.seal(body, getDeviceUuid())
+        if (sealed.isNotBlank()) {
+            val editor = apiCachePrefs.edit().putString(key, sealed)
+            val allKeys = apiCachePrefs.all.keys
+            if (allKeys.size > 45) {
+                allKeys.filter { it != key }.take(allKeys.size - 45).forEach { editor.remove(it) }
+            }
+            editor.apply()
+        }
+    }
+
+    private fun loadCachedApi(path: String): String? {
+        val key = "api_${sha256(path).take(16)}"
+        val sealed = apiCachePrefs.getString(key, null) ?: return null
+        return ShieldVault.unseal(sealed, getDeviceUuid())
+    }
+
     /**
-     * Strict Online Startup Sequence:
-     * 1. Check internet connectivity
-     * 2. Verify server health (/app/health) with exponential backoff retry
-     * 3. Fetch & validate dynamic app configuration (/app/config)
+     * Fast Non-Blocking Startup Sequence (Cache-First + Single-Hop /app/config):
+     * Eliminates slow multi-second startup skeleton screens.
      */
-    suspend fun bootstrapOnline(onProgress: (String) -> Unit): EngineResult<AppBootstrapConfig> = withContext(Dispatchers.IO) {
-        onProgress("Memeriksa koneksi internet...")
+    suspend fun bootstrapOnline(
+        onProgress: (String) -> Unit = {}
+    ): EngineResult<AppBootstrapConfig> = withContext(Dispatchers.IO) {
         if (!isInternetAvailable()) {
+            markOffline("Koneksi internet terputus. Menampilkan data cache (Mode Offline).")
             return@withContext EngineResult.Failure(ConnectionError.NoInternet())
         }
 
-        onProgress("Memverifikasi modul Google Play Integrity...")
-        val savedProjectNum = prefs.getLong("play_integrity_project_number", 0L)
-        runCatching { PlayIntegrityModule.requestIntegrityToken(context, savedProjectNum) }
-
-        onProgress("Memeriksa status server Skyzz Pedia...")
-        val health = executeWithRetry("/app/health", onProgress = onProgress)
-        if (health is EngineResult.Failure) {
-            return@withContext health
-        }
-        val healthJson = (health as EngineResult.Success).data
-        if (!healthJson.optBoolean("success", false)) {
-            return@withContext EngineResult.Failure(ConnectionError.ServerProblem("Server mengembalikan status tidak sehat."))
-        }
-
-        onProgress("Mengambil konfigurasi, tema & navigasi...")
-        val cfgRes = executeWithRetry("/app/config", onProgress = onProgress)
+        val cfgRes = executeWithRetry(ShieldVault.pathAppConfig(), maxAttempts = 2, onProgress = onProgress)
         if (cfgRes is EngineResult.Failure) {
+            val err = cfgRes.error
+            if (err is ConnectionError.NoInternet || err is ConnectionError.ServerUnreachable || err is ConnectionError.ServerProblem) {
+                markOffline("Koneksi ke server terputus. Menampilkan data cache (Mode Offline).")
+            }
             return@withContext cfgRes
         }
         val root = (cfgRes as EngineResult.Success).data
@@ -371,17 +487,29 @@ class SkyzzEngine(private val context: Context) {
                 .putString("cache_id", parsed.cacheId)
                 .putLong("play_integrity_project_number", parsed.securityRisk.playIntegrityProjectNumber)
                 .apply()
-            // Always register Device UUID + real FCM token (if available) immediately on boot
-            runCatching { syncDeviceAndFcmToken() }
+            saveCachedBootstrap(data.toString())
+            markOnline()
             EngineResult.Success(parsed)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             EngineResult.Failure(ConnectionError.InvalidConfig("Struktur JSON konfigurasi aplikasi tidak valid."))
         }
     }
 
     /**
-     * Always persists Device UUID + hardware metadata + real FCM token (when Firebase is configured)
-     * to /device/fcm-token so Admin Panel -> Perangkat & FCM Device always records every device.
+     * Refreshes Play Integrity token + registers Device UUID & FCM token asynchronously
+     * without delaying initial UI render.
+     */
+    suspend fun runBackgroundTelemetryAndNotifications() = withContext(Dispatchers.IO) {
+        if (!isInternetAvailable()) return@withContext
+        val savedProjectNum = prefs.getLong("play_integrity_project_number", 0L)
+        runCatching { PlayIntegrityModule.requestIntegrityToken(context, savedProjectNum) }
+        runCatching { syncDeviceAndFcmToken() }
+        runCatching { syncPendingDeviceNotifications() }
+    }
+
+    /**
+     * Always persists Device UUID + hardware metadata + FCM token (or empty string if FCM absent)
+     * so the backend records every device for Built-In Device-ID Notifications.
      */
     suspend fun syncDeviceAndFcmToken(explicitToken: String? = null): Boolean = withContext(Dispatchers.IO) {
         if (!isInternetAvailable()) return@withContext false
@@ -404,9 +532,62 @@ class SkyzzEngine(private val context: Context) {
             put("app_version", BuildConfig.VERSION_NAME)
         }.toString()
         runCatching {
-            httpClient.newCall(buildRequest("/device/fcm-token", "POST", payload)).execute().use { it.isSuccessful }
+            httpClient.newCall(buildRequest(ShieldVault.pathDeviceSync(), "POST", payload)).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
+
+    /**
+     * Built-In Device-ID Notification Delivery Engine:
+     * Fetches new/pending notifications addressed to ALL, User, Membership, OR this Device UUID
+     * and dispatches real Android tray notifications even when FCM token is empty/unused.
+     */
+    suspend fun syncPendingDeviceNotifications(preloaded: List<AppNotificationItem> = emptyList()): Int =
+        withContext(Dispatchers.IO) {
+            val itemsToDeliver = mutableListOf<AppNotificationItem>()
+            if (preloaded.isNotEmpty()) {
+                itemsToDeliver.addAll(preloaded)
+            } else if (isInternetAvailable()) {
+                val sinceId = SkyzzFirebaseMessagingService.getLastDeliveredNotifId(context)
+                val pathPending = "${ShieldVault.pathNotifPending()}?since_id=$sinceId"
+                var (code, raw) = callApiRaw(pathPending, allowOfflineCache = false)
+                if (code == 404) {
+                    val fallback = callApiRaw(ShieldVault.pathNotifications(), allowOfflineCache = false)
+                    code = fallback.first
+                    raw = fallback.second
+                }
+                if (code in 200..299) {
+                    runCatching {
+                        val root = JSONObject(raw)
+                        val dataObj = root.optJSONObject("data")
+                        val arr = dataObj?.optJSONArray("notifications")
+                            ?: root.optJSONArray("data")
+                            ?: JSONArray()
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val item = parseNotificationObj(o)
+                            if (item.id > 0L) itemsToDeliver.add(item)
+                        }
+                    }
+                }
+            }
+
+            var shownCount = 0
+            itemsToDeliver.sortedBy { it.id }.forEach { notif ->
+                if (notif.id > 0L && !SkyzzFirebaseMessagingService.wasNotificationDelivered(context, notif.id)) {
+                    SkyzzFirebaseMessagingService.markNotificationDelivered(context, notif.id)
+                    SkyzzFirebaseMessagingService.showLocalNotification(
+                        context = context,
+                        notificationId = notif.id,
+                        title = notif.title,
+                        body = notif.body,
+                        channelId = notif.channelId,
+                        targetPage = notif.targetPageId
+                    )
+                    shownCount++
+                }
+            }
+            shownCount
+        }
 
     private suspend fun fetchFirebaseTokenSafely(): String {
         val hasApp = runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
@@ -420,55 +601,71 @@ class SkyzzEngine(private val context: Context) {
         }.getOrDefault("")
     }
 
-    /** Fetch a single dynamic Custom Page from server (strictly online, using cache only if server permits) */
+    /**
+     * Fetches a dynamic Custom Page with automatic Offline Cache Fallback.
+     * When offline or server unreachable, serves encrypted cached page if available and marks offline alert.
+     */
     suspend fun fetchCustomPage(
         pageId: String,
         queryParams: Map<String, String> = emptyMap()
     ): EngineResult<RenderedPage> = withContext(Dispatchers.IO) {
-        if (!isInternetAvailable()) {
-            return@withContext EngineResult.Failure(ConnectionError.NoInternet())
-        }
         val safeId = pageId.replace(Regex("[^a-zA-Z0-9_-]"), "")
         if (safeId.isBlank()) {
             return@withContext EngineResult.Failure(ConnectionError.InvalidConfig("ID halaman tidak valid."))
         }
+
+        if (!isInternetAvailable()) {
+            markOffline("Koneksi terputus. Menampilkan halaman tersimpan (Mode Offline).")
+            loadCachedPage(safeId, queryParams)?.let { return@withContext EngineResult.Success(it) }
+            return@withContext EngineResult.Failure(ConnectionError.NoInternet())
+        }
+
         val qs = if (queryParams.isEmpty()) "" else "?" + queryParams.entries.joinToString("&") {
             "${Uri.encode(it.key)}=${Uri.encode(it.value)}"
         }
-        val res = executeWithRetry("/pages/$safeId$qs")
+        val res = executeWithRetry("${ShieldVault.pathPagesPrefix()}$safeId$qs", maxAttempts = 2)
         if (res is EngineResult.Failure) {
+            val err = res.error
+            if (err is ConnectionError.NoInternet || err is ConnectionError.ServerUnreachable || err is ConnectionError.ServerProblem) {
+                markOffline("Koneksi ke server terputus. Menampilkan data cache (Mode Offline).")
+                loadCachedPage(safeId, queryParams)?.let { return@withContext EngineResult.Success(it) }
+            }
             return@withContext res
         }
         val root = (res as EngineResult.Success).data
         val data = root.optJSONObject("data")
             ?: return@withContext EngineResult.Failure(ConnectionError.InvalidConfig("Data halaman kosong."))
 
+        val cacheEnabled = data.optBoolean("cache_enabled", true)
+        val rendered = buildRenderedPage(safeId, data, fromCache = false)
+        if (cacheEnabled && rendered.html.isNotBlank()) {
+            saveCachedPage(safeId, queryParams, data.toString())
+        }
+        markOnline()
+        EngineResult.Success(rendered)
+    }
+
+    private fun buildRenderedPage(safeId: String, data: JSONObject, fromCache: Boolean): RenderedPage {
         val rawHtml = data.optString("rendered_html", "")
         val pageType = data.optString("page_type", "unified_code")
         val version = data.optInt("version", 1)
         val cacheId = data.optString("cache_id", "")
-        val cacheEnabled = data.optBoolean("cache_enabled", true)
         val trimmed = rawHtml.trim()
         val displayHtml = if (pageType.equals("json", true) && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
             buildJsonPageHtml(data.optString("name", safeId), rawHtml)
         } else {
             rawHtml
         }
-        if (cacheEnabled && displayHtml.isNotBlank()) {
-            pageCachePrefs.edit().putString("page_$safeId", displayHtml).putString("cid_$safeId", cacheId).apply()
-        }
-
-        EngineResult.Success(
-            RenderedPage(
-                pageId = data.optString("page_id", safeId),
-                name = data.optString("name", safeId),
-                pageType = pageType,
-                version = version,
-                cacheId = cacheId,
-                html = displayHtml,
-                rawEnvelopeJson = data.toString(),
-                requiresLogin = data.optBoolean("requires_login", false)
-            )
+        return RenderedPage(
+            pageId = data.optString("page_id", safeId),
+            name = data.optString("name", safeId),
+            pageType = pageType,
+            version = version,
+            cacheId = cacheId,
+            html = displayHtml,
+            rawEnvelopeJson = data.toString(),
+            requiresLogin = data.optBoolean("requires_login", false),
+            fromCache = fromCache
         )
     }
 
@@ -486,25 +683,35 @@ class SkyzzEngine(private val context: Context) {
         """.trimIndent()
     }
 
-    /** Generic JSON API proxy for Custom Pages JS Bridge (auto-refreshes token on 401) */
+    /** Generic JSON API proxy for Custom Pages JS Bridge with encrypted GET response cache & offline fallback */
     suspend fun callApiRaw(
         path: String,
         method: String = "GET",
         jsonBody: String? = null,
-        idempotencyKey: String? = null
+        idempotencyKey: String? = null,
+        allowOfflineCache: Boolean = true
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
-        if (!isInternetAvailable()) {
-            return@withContext 0 to JSONObject(
-                mapOf("success" to false, "message" to "Tidak ada koneksi internet")
-            ).toString()
-        }
         val cleanPath = if (path.startsWith("/")) path else "/$path"
-        // Block any external URL or directory traversal from WebView bridge
+        val isGet = method.equals("GET", ignoreCase = true)
+
         if (cleanPath.contains("://") || cleanPath.contains("..")) {
             return@withContext 400 to JSONObject(
                 mapOf("success" to false, "message" to "Endpoint API tidak diizinkan")
             ).toString()
         }
+
+        if (!isInternetAvailable()) {
+            markOffline("Koneksi internet terputus. Menampilkan data cache (Mode Offline).")
+            if (isGet && allowOfflineCache) {
+                loadCachedApi(cleanPath)?.let { cached ->
+                    return@withContext 200 to tagCachedJson(cached)
+                }
+            }
+            return@withContext 0 to JSONObject(
+                mapOf("success" to false, "offline" to true, "message" to "Koneksi terputus (Mode Offline)")
+            ).toString()
+        }
+
         val extra = if (!idempotencyKey.isNullOrBlank()) mapOf("X-Idempotency-Key" to idempotencyKey) else emptyMap()
         try {
             var code: Int
@@ -521,6 +728,18 @@ class SkyzzEngine(private val context: Context) {
                     }
                 }
             }
+            if (code in 200..299) {
+                markOnline()
+                if (isGet && allowOfflineCache && bodyStr.isNotBlank()) {
+                    saveCachedApi(cleanPath, bodyStr)
+                }
+            } else if (code >= 500 && isGet && allowOfflineCache) {
+                markOffline("Server sedang bermasalah. Menampilkan data cache (Mode Offline).")
+                loadCachedApi(cleanPath)?.let { cached ->
+                    return@withContext 200 to tagCachedJson(cached)
+                }
+            }
+
             // Intercept auth login/register responses so native engine persists rotated tokens automatically
             if (code in 200..299 && (cleanPath == "/auth/login" || cleanPath == "/auth/register" || cleanPath == "/auth/google")) {
                 runCatching {
@@ -537,9 +756,23 @@ class SkyzzEngine(private val context: Context) {
                 clearSession()
             }
             code to bodyStr
-        } catch (e: Exception) {
-            0 to JSONObject(mapOf("success" to false, "message" to "Gagal terhubung ke server")).toString()
+        } catch (_: Exception) {
+            markOffline("Koneksi ke server terputus. Menampilkan data cache (Mode Offline).")
+            if (isGet && allowOfflineCache) {
+                loadCachedApi(cleanPath)?.let { cached ->
+                    return@withContext 200 to tagCachedJson(cached)
+                }
+            }
+            0 to JSONObject(mapOf("success" to false, "offline" to true, "message" to "Gagal terhubung ke server")).toString()
         }
+    }
+
+    private fun tagCachedJson(raw: String): String {
+        return runCatching {
+            val obj = JSONObject(raw)
+            obj.put("offline_cached", true)
+            obj.toString()
+        }.getOrDefault(raw)
     }
 
     /** Uploads an image selected via Android Photo Picker (Zero Storage Permissions) */
@@ -550,6 +783,7 @@ class SkyzzEngine(private val context: Context) {
         extraFields: Map<String, String> = emptyMap()
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
         if (!isInternetAvailable()) {
+            markOffline()
             return@withContext 0 to JSONObject(mapOf("success" to false, "message" to "Tidak ada koneksi internet")).toString()
         }
         try {
@@ -587,7 +821,7 @@ class SkyzzEngine(private val context: Context) {
             httpClient.newCall(req).execute().use { resp ->
                 resp.code to resp.body?.string().orEmpty()
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             0 to JSONObject(mapOf("success" to false, "message" to "Gagal mengunggah gambar ke server")).toString()
         }
     }
@@ -595,14 +829,27 @@ class SkyzzEngine(private val context: Context) {
     suspend fun loadNavIconBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext null
         iconMemoryCache[url]?.let { return@withContext it }
+
+        val iconDir = File(context.cacheDir, "nav_icons").apply { mkdirs() }
+        val iconFile = File(iconDir, sha256(url).take(24) + ".img")
+        if (iconFile.exists()) {
+            val diskBmp = runCatching { BitmapFactory.decodeFile(iconFile.absolutePath) }.getOrNull()
+            if (diskBmp != null) {
+                iconMemoryCache[url] = diskBmp
+                return@withContext diskBmp
+            }
+        }
+
+        if (!isInternetAvailable()) return@withContext null
         val resolved = if (url.startsWith("http")) url else (webBaseUrl + if (url.startsWith("/")) url else "/$url")
         if (!resolved.startsWith("https://")) return@withContext null
         runCatching {
             httpClient.newCall(Request.Builder().url(resolved).get().build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
                 val bytes = resp.body?.bytes() ?: return@runCatching null
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also {
-                    iconMemoryCache[url] = it
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bmp ->
+                    iconMemoryCache[url] = bmp
+                    runCatching { iconFile.writeBytes(bytes) }
                 }
             }
         }.getOrNull()
@@ -610,7 +857,7 @@ class SkyzzEngine(private val context: Context) {
 
     private suspend fun executeWithRetry(
         path: String,
-        maxAttempts: Int = 3,
+        maxAttempts: Int = 2,
         onProgress: ((String) -> Unit)? = null
     ): EngineResult<JSONObject> {
         var lastError: ConnectionError = ConnectionError.ServerUnreachable()
@@ -620,7 +867,7 @@ class SkyzzEngine(private val context: Context) {
             }
             if (attempt > 1) {
                 onProgress?.invoke("Mencoba ulang koneksi ($attempt/$maxAttempts)...")
-                delay(700L * (1L shl (attempt - 2)))
+                delay(350L)
             }
             try {
                 httpClient.newCall(buildRequest(path)).execute().use { resp ->
@@ -661,7 +908,7 @@ class SkyzzEngine(private val context: Context) {
                     }
                     val parsed = try {
                         JSONObject(raw)
-                    } catch (je: JSONException) {
+                    } catch (_: JSONException) {
                         return EngineResult.Failure(ConnectionError.InvalidConfig("Format JSON dari server rusak atau tidak valid."))
                     }
                     if (!parsed.has("success")) {
@@ -669,13 +916,13 @@ class SkyzzEngine(private val context: Context) {
                     }
                     return EngineResult.Success(parsed)
                 }
-            } catch (e: UnknownHostException) {
+            } catch (_: UnknownHostException) {
                 lastError = ConnectionError.ServerUnreachable("Alamat server tidak dapat ditemukan (DNS error).")
-            } catch (e: SSLException) {
+            } catch (_: SSLException) {
                 lastError = ConnectionError.ServerUnreachable("Verifikasi sertifikat keamanan SSL gagal.")
-            } catch (e: SocketTimeoutException) {
+            } catch (_: SocketTimeoutException) {
                 lastError = ConnectionError.ServerUnreachable("Waktu koneksi ke server habis (timeout).")
-            } catch (e: IOException) {
+            } catch (_: IOException) {
                 lastError = ConnectionError.ServerUnreachable("Koneksi ke server terputus saat memuat data.")
             }
         }
@@ -687,7 +934,7 @@ class SkyzzEngine(private val context: Context) {
         if (rt.isBlank()) return false
         return runCatching {
             val payload = JSONObject(mapOf("refresh_token" to rt)).toString()
-            httpClient.newCall(buildRequest("/auth/refresh", "POST", payload)).execute().use { resp ->
+            httpClient.newCall(buildRequest(ShieldVault.pathAuthRefresh(), "POST", payload)).execute().use { resp ->
                 if (!resp.isSuccessful) return@use false
                 val d = JSONObject(resp.body?.string().orEmpty()).optJSONObject("data") ?: return@use false
                 val newAt = d.optString("access_token", "")
@@ -699,6 +946,16 @@ class SkyzzEngine(private val context: Context) {
             }
         }.getOrDefault(false)
     }
+
+    private fun parseNotificationObj(o: JSONObject): AppNotificationItem = AppNotificationItem(
+        id = o.optLong("id", 0L),
+        title = o.optString("title", "Skyzz Pedia"),
+        body = o.optString("body", ""),
+        channelId = o.optString("channel_id", "skyzz_general").ifBlank { "skyzz_general" },
+        targetPageId = o.optString("target_page_id", "beranda").ifBlank { "beranda" },
+        targetType = o.optString("target_type", "all"),
+        createdAt = o.optString("created_at", "")
+    )
 
     private fun parseBootstrapConfig(data: JSONObject): AppBootstrapConfig {
         val app = data.getJSONObject("app")
@@ -731,6 +988,14 @@ class SkyzzEngine(private val context: Context) {
 
         val clArr = vcObj.optJSONArray("changelog") ?: JSONArray()
         val changelog = (0 until clArr.length()).map { clArr.optString(it) }.filter { it.isNotBlank() }
+
+        val pendingNotifArr = data.optJSONArray("pending_notifications") ?: JSONArray()
+        val pendingNotifs = buildList {
+            for (i in 0 until pendingNotifArr.length()) {
+                val obj = pendingNotifArr.optJSONObject(i) ?: continue
+                add(parseNotificationObj(obj))
+            }
+        }
 
         val uObj = data.optJSONObject("user")
         val user = if (uObj != null) {
@@ -818,7 +1083,9 @@ class SkyzzEngine(private val context: Context) {
             } ?: SecurityRiskInfo(),
             navigation = navList,
             unreadNotifications = data.optInt("unread_notifications", 0),
-            user = user
+            user = user,
+            pendingNotifications = pendingNotifs,
+            fromCache = false
         )
     }
 

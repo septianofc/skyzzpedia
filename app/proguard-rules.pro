@@ -1,23 +1,40 @@
-# Skyzz Pedia Release R8 / ProGuard Rules
+# Skyzz Pedia Release R8 / Banking-Grade Obfuscation Rules
 
-# Preserve WebView JavascriptInterface bridge methods & annotated signatures
+# Aggressively obfuscate & repackage all application classes, fields, and methods
+# so decompiling the APK yields random/short identifiers (o.a, o.b, etc.)
+-repackageclasses 'o'
+-allowaccessmodification
+-overloadaggressively
+-optimizationpasses 5
+-renamesourcefileattribute o
+
+# Strip all Log calls in Release builds
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int i(...);
+    public static int w(...);
+    public static int d(...);
+}
+
+# Preserve WebView @JavascriptInterface bridge methods only (class internals stay obfuscated)
 -keepattributes JavascriptInterface
 -keepattributes *Annotation*
 -keepattributes Signature,InnerClasses,EnclosingMethod
+-keepclassmembers class com.example.ui.webview.SkyzzJsBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
--keep class com.example.ui.SkyzzJsBridge { *; }
--keep interface com.example.ui.SkyzzJsBridgeActions { *; }
 
-# Keep Firebase Cloud Messaging service & Parcelables
--keep class com.example.core.SkyzzFirebaseMessagingService { *; }
+# Keep Manifest-referenced Android components only
+-keep class com.example.MainActivity
+-keep class com.example.core.SkyzzFirebaseMessagingService
+
+# Keep Firebase Cloud Messaging & Google Play Integrity runtime hooks
 -keep class com.google.firebase.messaging.** { *; }
 -dontwarn com.google.firebase.**
-
-# Keep Data Models, Security Modules & Play Integrity
--keep class com.example.core.** { *; }
--keep class com.example.security.** { *; }
 -keep class com.google.android.play.core.integrity.** { *; }
 -dontwarn com.google.android.play.core.**
 
@@ -28,4 +45,3 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
-
