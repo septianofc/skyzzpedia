@@ -64,13 +64,37 @@ class SkyzzPediaUnitTest {
     }
 
     @Test
-    fun securityAuditor_sanitizeFlagsExcludesDeveloperOptionsAndUnknowns() {
+    fun parseCustomPageLinks_preservesQueryParamsInsideApp() {
+        val kustom = com.example.core.SkyzzPageLinkParser.parse("https://app.septianfr.web.id/kustom/produk?category_id=3&q=pulsa")
+        assertTrue(kustom is com.example.core.ParsedCustomLink.CustomPage)
+        val kp = kustom as com.example.core.ParsedCustomLink.CustomPage
+        assertEquals("produk", kp.pageId)
+        assertEquals("3", kp.params["category_id"])
+        assertEquals("pulsa", kp.params["q"])
+
+        val apiLink = com.example.core.SkyzzPageLinkParser.parse("https://app.septianfr.web.id/api/v1/pages/promo?ref=banner")
+        assertTrue(apiLink is com.example.core.ParsedCustomLink.CustomPage)
+        val ap = apiLink as com.example.core.ParsedCustomLink.CustomPage
+        assertEquals("promo", ap.pageId)
+        assertEquals("banner", ap.params["ref"])
+
+        val relLink = com.example.core.SkyzzPageLinkParser.parse("/kustom/topup?nominal=50000")
+        assertTrue(relLink is com.example.core.ParsedCustomLink.CustomPage)
+        assertEquals("50000", (relLink as com.example.core.ParsedCustomLink.CustomPage).params["nominal"])
+
+        assertNull(com.example.core.SkyzzPageLinkParser.parse("https://untrusted.example.com/kustom/produk?id=1"))
+    }
+
+    @Test
+    fun securityAuditor_sanitizeFlagsAcceptsDevModeRootModAndRejectsUnknowns() {
         val result = SecurityAuditor.sanitizeFlags(
-            listOf("ROOTED", "developer_options", "usb_debugging", "emulator", "rooted", "random_flag")
+            listOf("ROOT", "dev_mode", "adb_enabled", "hooking_mod", "tamper", "emulator", "non_play_store", "play_integrity_fail", "root", "random_flag")
         )
-        assertEquals(listOf("rooted", "emulator"), result)
-        assertFalse(result.contains("developer_options"))
-        assertFalse(result.contains("usb_debugging"))
+        assertEquals(
+            listOf("root", "dev_mode", "adb_enabled", "hooking_mod", "tamper", "emulator", "non_play_store", "play_integrity_fail"),
+            result
+        )
+        assertFalse(result.contains("random_flag"))
     }
 
     @Test

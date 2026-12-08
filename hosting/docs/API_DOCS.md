@@ -30,6 +30,10 @@ Setiap permintaan dari aplikasi Android APK maupun JS Custom Page (`Skyzz.api(..
 | `X-App-Version-Code` | `1` | Version code integer |
 | `X-App-Cache-Id` | `skyzzpedia-v1` | Cache ID konfigurasi terakhir |
 | `X-Device-Uuid` | `AND-XXXXXXXX` | UUID unik perangkat untuk keamanan & FCM |
+| `X-Security-Flags` | `root,dev_mode,hooking_mod` | Sinyal keamanan perangkat (Root, Dev Mode/ADB, Modifikasi HP/Tamper, Play Integrity) |
+| `X-Installer-Package` | `com.android.vending` | Sumber paket instalasi aplikasi |
+| `X-Play-Integrity-Token` | `<integrity_token>` | Token Google Play Integrity API dari perangkat |
+| `X-App-Signature` | `<sha256_hex>` | Hash sertifikat penandatangan APK (anti-repackage) |
 | `Authorization` | `Bearer <access_token>` | Wajib untuk endpoint member/admin terproteksi |
 | `X-Idempotency-Key` | `TRX-UUID-001` | Wajib/disarankan untuk `POST /transactions`, `POST /wallet/topup`, `POST /daget/{code}/claim` |
 | `X-CSRF-Token` | `<csrf_token>` | Wajib untuk seluruh mutasi (`POST`/`DELETE`) pada `/admin/*` |
@@ -60,13 +64,13 @@ if (res.success) {
 
 ## OPEN API (Boleh Dipanggil APK & Custom Pages)
 
-Endpoint di bawah ini bersifat terbuka untuk aplikasi Android dan halaman kustom. Endpoint dengan tanda `(Auth)` wajib menyertakan `Authorization: Bearer <access_token>` dan tetap tunduk pada validasi kepemilikan data serta Zero-Client-Trust.
+Endpoint di bawah ini bersifat terbuka untuk aplikasi Android dan halaman kustom. Endpoint dengan tanda `(Auth)` wajib menyertakan `Authorization: Bearer <access_token>` dan tetap tunduk pada validasi kepemilikan data serta Zero-Client-Trust. Apabila perangkat melanggar kebijakan keamanan (Mode Pengembangan/ADB aktif, Root, Modifikasi sistem/hooking, atau gagal Google Play Integrity), endpoint auth/transaksi mengembalikan HTTP `403` (`SECURITY_POLICY_BLOCKED`) dan APK menampilkan layar penolakan akses.
 
 ### 1. Dynamic App, Custom Pages, Notifikasi & Device FCM
 - `GET /` atau `GET /index.php` — Ping status layanan & koneksi database API v1
 - `GET /app/health` — Pemeriksaan kesehatan server & database (online gate)
-- `GET /app/config` — Ambil konfigurasi aplikasi, tema dinamis, version control, feature flags, navigasi kustom, pengumuman, dan profil sesi
-- `GET /pages/{page_id}` — Render halaman kustom HTML/CSS/JS + Shortcode (`{{...}}`) sesuai status login
+- `GET /app/config` — Ambil konfigurasi aplikasi, tema dinamis, version control, feature flags, navigasi kustom, pengumuman, status `security_risk` (termasuk `play_integrity_project_number`), dan profil sesi
+- `GET /pages/{page_id}` — Render halaman kustom HTML/CSS/JS + Shortcode (`{{...}}`) atau JSON terstruktur; menerima query parameters dari tautan `/kustom/{page_id}?...` (`query_params`, `page_link`, `rendered_html`)
 - `GET /payment-methods?mode=checkout|topup` — Daftar metode pembayaran & QRIS aktif
 - `GET /notifications` — Daftar notifikasi pengguna / broadcast
 - `POST /notifications/{id}/read` — Tandai notifikasi telah dibaca `(Auth)`

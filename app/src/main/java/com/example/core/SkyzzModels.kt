@@ -15,7 +15,9 @@ data class ReceiptSettingsConfig(
 data class SecurityRiskInfo(
     val action: String = "allow",
     val flags: List<String> = emptyList(),
-    val message: String = ""
+    val triggers: List<String> = emptyList(),
+    val message: String = "",
+    val playIntegrityProjectNumber: Long = 0L
 )
 
 data class SuspendedAccountInfo(
@@ -144,9 +146,9 @@ data class DeeplinkResolution(
 )
 
 sealed class AppLinkRoute {
-    data class OpenAlias(val alias: String) : AppLinkRoute()
+    data class OpenAlias(val alias: String, val paramsJson: String = "{}") : AppLinkRoute()
     data class OpenDaget(val code: String) : AppLinkRoute()
-    data class OpenCustomPage(val pageId: String) : AppLinkRoute()
+    data class OpenCustomPage(val pageId: String, val paramsJson: String = "{}") : AppLinkRoute()
     data class OpenNative(val screen: String, val param: String = "") : AppLinkRoute()
 }
 
@@ -171,27 +173,12 @@ object SkyzzFormatters {
         val parsed = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return null
         if (!parsed.scheme.equals("https", ignoreCase = true)) return null
         if (!parsed.host.equals("app.septianfr.web.id", ignoreCase = true)) return null
-        val segments = parsed.path.orEmpty().split('/').filter { it.isNotBlank() }
-        if (segments.size < 2) return null
-        val head = segments[0].lowercase()
-        val value = segments[1].trim()
-        if (value.isBlank()) return null
-        return when (head) {
-            "open" -> {
-                if (segments.size >= 3 && value.lowercase() in setOf("daget", "page", "history", "topup", "receipt")) {
-                    val sub = segments[2].trim()
-                    when (value.lowercase()) {
-                        "daget" -> AppLinkRoute.OpenDaget(sub)
-                        "page" -> AppLinkRoute.OpenCustomPage(sub)
-                        else -> AppLinkRoute.OpenNative(value.lowercase(), sub)
-                    }
-                } else {
-                    AppLinkRoute.OpenAlias(value)
-                }
-            }
-            "daget" -> AppLinkRoute.OpenDaget(value)
-            "kustom" -> AppLinkRoute.OpenCustomPage(value)
-            else -> null
+        return when (val link = SkyzzPageLinkParser.parse(rawUrl, "https://app.septianfr.web.id")) {
+            is ParsedCustomLink.CustomPage -> AppLinkRoute.OpenCustomPage(link.pageId, link.paramsJson)
+            is ParsedCustomLink.Daget -> AppLinkRoute.OpenDaget(link.code)
+            is ParsedCustomLink.Alias -> AppLinkRoute.OpenAlias(link.alias, link.paramsJson)
+            is ParsedCustomLink.Native -> AppLinkRoute.OpenNative(link.screen, link.param)
+            null -> null
         }
     }
 

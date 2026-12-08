@@ -46,6 +46,10 @@
       });
     });
 
+    const baseUrl = (d.system_info?.base_url || 'https://app.septianfr.web.id').replace(/\/$/, '');
+    const pagePublicUrl = cur.page_id ? `${baseUrl}/kustom/${encodeURIComponent(cur.page_id)}` : '';
+    const pageJsonApiUrl = cur.page_id ? `${baseUrl}/api/v1/pages/${encodeURIComponent(cur.page_id)}` : '';
+
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
@@ -60,23 +64,37 @@
       el('div', { class: 'form-row-3' }, [
         fieldInput('ID Halaman (contoh: beranda, promo)', 'page_id', cur.page_id || '', 'text', { required: true }),
         fieldInput('Nama Halaman', 'name', cur.name || '', 'text', { required: true }),
-        fieldInput('Tipe Halaman', 'page_type', cur.page_type || 'unified_code'),
+        fieldSelect('Tipe Halaman', 'page_type', [['unified_code', 'HTML/CSS/JS Terpadu'], ['json', 'JSON Data Terstruktur (Dirender APK)']], cur.page_type || 'unified_code'),
       ]),
       el('div', { class: 'btn-group' }, [
         fieldCheck('Wajib Login Member', 'requires_login', Boolean(Number(cur.requires_login || 0))),
         fieldCheck('Aktifkan Cache', 'cache_enabled', cur.cache_enabled === undefined ? true : Boolean(Number(cur.cache_enabled))),
         fieldCheck('Halaman Aktif', 'enabled', cur.enabled === undefined ? true : Boolean(Number(cur.enabled))),
       ]),
+      cur.page_id ? el('div', { style: 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin:10px 0;font-size:12.5px' }, [
+        el('div', { text: 'Link Halaman (buka otomatis di dalam APK): ' + pagePublicUrl }),
+        el('div', { class: 'muted', text: 'Endpoint JSON REST API: ' + pageJsonApiUrl }),
+      ]) : null,
       el('div', { class: 'field' }, [
         el('label', { text: 'Klik Shortcode untuk menyisipkan ke editor:' }),
         chipBar,
       ]),
       el('div', { class: 'field' }, [
-        el('label', { text: 'Kode Halaman Terpadu (HTML + CSS + JavaScript + Shortcode dalam 1 Form)' }),
+        el('label', { text: 'Kode Halaman Terpadu (HTML + CSS + JavaScript + Shortcode atau JSON jika tipe JSON)' }),
         codeArea,
       ]),
       el('div', { class: 'btn-group' }, [
         el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan & Publikasikan ke APK' }),
+        el('button', {
+          type: 'button', class: 'btn btn-outline', text: 'Sisipkan Tombol Link',
+          onClick: () => {
+            const snippet = `\n<a href="${baseUrl}/kustom/produk?category_id=1" style="display:inline-block;padding:12px 16px;background:var(--p,#1B8EF2);color:#fff;border-radius:12px;text-decoration:none;font-weight:700">Buka Layanan</a>\n`;
+            const s = codeArea.selectionStart || 0;
+            const e = codeArea.selectionEnd || 0;
+            codeArea.value = codeArea.value.slice(0, s) + snippet + codeArea.value.slice(e);
+            codeArea.focus();
+          },
+        }),
         el('button', {
           type: 'button', class: 'btn btn-ok', text: 'Preview Langsung',
           onClick: () => {
@@ -84,7 +102,8 @@
             previewFrame.srcdoc = codeArea.value;
           },
         }),
-        el('button', { type: 'button', class: 'btn btn-outline', text: 'Buat Halaman Baru', onClick: () => { A.state.editPage = { page_id: '', name: '', unified_code: '<style>\nbody{font-family:system-ui;padding:16px}\n</style>\n<h2>Halaman Baru {{nama_aplikasi}}</h2>' }; A.selectMenu('custom_pages'); } }),
+        el('button', { type: 'button', class: 'btn btn-outline', text: 'Buat Halaman Baru', onClick: () => { A.state.editPage = { page_id: '', name: '', page_type: 'unified_code', unified_code: '<style>\nbody{font-family:system-ui;padding:16px}\n</style>\n<h2>Halaman Baru {{nama_aplikasi}}</h2>\n<p><a href="' + baseUrl + '/kustom/beranda">Kembali ke Beranda</a></p>' }; A.selectMenu('custom_pages'); } }),
+        cur.page_id ? el('button', { type: 'button', class: 'btn btn-outline', text: 'Salin Link Halaman', onClick: () => { navigator.clipboard?.writeText(pagePublicUrl); toast('Link /kustom/' + cur.page_id + ' disalin'); } }) : null,
         cur.page_id ? el('a', { class: 'btn btn-accent', href: '/kustom/' + encodeURIComponent(cur.page_id), target: '_blank', rel: 'noopener', text: 'Buka /kustom/' + cur.page_id }) : null,
       ]),
       versionBox,
@@ -96,16 +115,21 @@
       style: 'width:100%;max-width:410px;height:520px;border:2px solid var(--border);border-radius:20px;margin-top:14px;background:#fff;display:block',
     });
 
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Editor Custom Page (1-Form Unified Engine)' })]), form, previewFrame]));
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Editor Custom Page (Link -> JSON Engine)' })]), form, previewFrame]));
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Halaman Kustom (${pages.length})` })]),
-      makeTable(['Page ID', 'Nama', 'Versi', 'Login', 'Status', 'Aksi'], pages.map((pg) => [
-        pg.page_id, pg.name, 'v' + pg.version, pg.requires_login ? 'Ya' : 'Tidak', statusPill(pg.enabled ? 'active' : 'inactive'),
-        el('div', { class: 'btn-group' }, [
-          el('button', { class: 'btn btn-outline btn-sm', text: 'Edit', onClick: () => { A.state.editPage = pg; A.selectMenu('custom_pages'); } }),
-          el('button', { class: 'btn btn-danger btn-sm', text: 'Hapus', onClick: async () => { if (!confirm('Hapus halaman ' + pg.page_id + '?')) return; try { await api('/admin/pages/' + pg.id, { method: 'DELETE' }); A.state.editPage = null; toast('Halaman dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
-        ]),
-      ])),
+      makeTable(['Page ID', 'Nama', 'Tipe / Versi', 'Link APK', 'Login', 'Status', 'Aksi'], pages.map((pg) => {
+        const pgLink = `${baseUrl}/kustom/${pg.page_id}`;
+        return [
+          pg.page_id, pg.name, `${pg.page_type || 'unified_code'} • v${pg.version}`,
+          el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin Link', onClick: () => { navigator.clipboard?.writeText(pgLink); toast('Link disalin: ' + pgLink); } }),
+          pg.requires_login ? 'Ya' : 'Tidak', statusPill(pg.enabled ? 'active' : 'inactive'),
+          el('div', { class: 'btn-group' }, [
+            el('button', { class: 'btn btn-outline btn-sm', text: 'Edit', onClick: () => { A.state.editPage = pg; A.selectMenu('custom_pages'); } }),
+            el('button', { class: 'btn btn-danger btn-sm', text: 'Hapus', onClick: async () => { if (!confirm('Hapus halaman ' + pg.page_id + '?')) return; try { await api('/admin/pages/' + pg.id, { method: 'DELETE' }); A.state.editPage = null; toast('Halaman dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+          ]),
+        ];
+      })),
     ]));
     if (cur.page_id) loadVersions(cur.page_id);
   });
@@ -495,38 +519,46 @@
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Pengaturan Login, Registrasi & Google Sign-In' })]), form]));
   });
 
-  // 35. Keamanan & Risk Policy Engine
+  // 35. Keamanan, Google Play Integrity & Risk Policy Engine
   registerRenderer('keamanan', (ws, d) => {
     const st = d.app_config?.settings || {};
-    const policyOpts = [['allow', 'Allow (Izinkan)'], ['warn', 'Warn (Peringatan)'], ['limit_trx', 'Limit Trx (Batasi Transaksi)'], ['extra_verify', 'Extra Verify (Wajib PIN/Verifikasi)'], ['block_login', 'Block Login (Tolak Akses)']];
+    const policyOpts = [['allow', 'Allow (Izinkan)'], ['warn', 'Warn (Peringatan)'], ['limit_trx', 'Limit Trx (Batasi Transaksi)'], ['extra_verify', 'Extra Verify (Wajib Verifikasi)'], ['block_login', 'Block / Tolak Akses APK']];
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
-        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'security', settings: formToObj(form) } }); toast('Kebijakan keamanan & risk policy disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'security', settings: formToObj(form) } }); toast('Kebijakan keamanan & Google Play Integrity disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
       },
     }, [
       el('div', { class: 'btn-group' }, [
         fieldCheck('PIN Kunci Aplikasi', 'pin_app_enabled', (st.pin_app_enabled ?? '1') === '1'),
         fieldCheck('PIN Transaksi Saldo', 'pin_trx_enabled', (st.pin_trx_enabled ?? '1') === '1'),
         fieldCheck('Kunci Biometrik (Sidik Jari/Face)', 'biometric_enabled', (st.biometric_enabled ?? '1') === '1'),
+        fieldCheck('Wajib Instalasi Google Play Store (Tolak Sideload APK)', 'require_play_store_install', st.require_play_store_install === '1'),
       ]),
       el('div', { class: 'form-row-3' }, [
         fieldInput('Maksimal Perangkat / Akun', 'max_devices_per_user', st.max_devices_per_user || '3', 'number'),
         fieldInput('Maksimal Gagal Login (per 15m)', 'max_login_attempts', st.max_login_attempts || '5', 'number'),
-        fieldInput('APK Signing SHA-256 Resmi (opsional)', 'apk_expected_sha256', st.apk_expected_sha256 || ''),
+        fieldInput('Google Cloud Project Number (Play Integrity)', 'play_integrity_project_number', st.play_integrity_project_number || '', 'number'),
       ]),
       el('div', { class: 'form-row' }, [
-        fieldSelect('Kebijakan Perangkat Rooted', 'risk_policy_root', policyOpts, st.risk_policy_root || 'warn'),
-        fieldSelect('Kebijakan Debugger / Hooking', 'risk_policy_debugger', policyOpts, st.risk_policy_debugger || 'limit_trx'),
+        fieldInput('APK Signing SHA-256 Resmi (opsional)', 'apk_expected_sha256', st.apk_expected_sha256 || ''),
+        fieldSelect('Kebijakan Google Play Integrity Fail', 'risk_policy_play_integrity', policyOpts, st.risk_policy_play_integrity || 'warn'),
+      ]),
+      el('div', { class: 'form-row' }, [
+        fieldSelect('Kebijakan Mode Pengembangan / USB Debugging', 'risk_policy_dev_mode', policyOpts, st.risk_policy_dev_mode || 'block_login'),
+        fieldSelect('Kebijakan Perangkat Rooted / Magisk', 'risk_policy_root', policyOpts, st.risk_policy_root || 'block_login'),
+      ]),
+      el('div', { class: 'form-row' }, [
+        fieldSelect('Kebijakan Debugger', 'risk_policy_debugger', policyOpts, st.risk_policy_debugger || 'block_login'),
+        fieldSelect('Kebijakan Modifikasi HP / Hooking (Xposed/Frida) & Tamper APK', 'risk_policy_tamper', policyOpts, st.risk_policy_tamper || 'block_login'),
       ]),
       el('div', { class: 'form-row' }, [
         fieldSelect('Kebijakan Emulator', 'risk_policy_emulator', policyOpts, st.risk_policy_emulator || 'warn'),
-        fieldSelect('Kebijakan APK Signature Tamper', 'risk_policy_tamper', policyOpts, st.risk_policy_tamper || 'block_login'),
       ]),
-      el('p', { class: 'muted', text: 'Catatan: Opsi Pengembang (Developer Options) semata tidak pernah diblokir. Kebijakan risiko hanya bertindak pada indikator ancaman nyata (root, debugger, emulator, repackage).' }),
-      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Kebijakan Keamanan' }),
+      el('p', { class: 'muted', text: 'Proteksi Ketat: Perangkat dengan Mode Pengembangan / USB Debugging aktif, Root / Magisk / KernelSU, Modifikasi HP / Hooking (Xposed/LSPosed/Frida), atau gagal verifikasi Play Integrity akan otomatis ditolak oleh APK (layar "Akses Aplikasi Ditolak") dan dicatat ke Log Keamanan.' }),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Kebijakan Keamanan & Play Integrity' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Keamanan Aplikasi & Risk Policy Engine' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Keamanan Aplikasi, Google Play Integrity & Risk Policy Engine' })]), form]));
   });
 
   // 36. Privacy Policy & Terms

@@ -215,6 +215,25 @@ class AppController
         }
 
         $extra = [];
+        $safeQueryParams = [];
+        foreach ($_GET as $qk => $qv) {
+            if ($qk === 'route') continue;
+            if (is_string($qk) && preg_match('/^[a-zA-Z0-9_-]{1,40}$/', $qk) && !is_array($qv)) {
+                $valStr = mb_substr(trim((string)$qv), 0, 200);
+                $safeQueryParams[$qk] = $valStr;
+                $extra['param.' . $qk] = $valStr;
+                $extra['query.' . $qk] = $valStr;
+            }
+        }
+        if (!empty($_GET['category_id'])) {
+            $cStmt = $pdo->prepare('SELECT id, name, slug FROM categories WHERE id = :cid LIMIT 1');
+            $cStmt->execute([':cid' => (int)$_GET['category_id']]);
+            if ($cat = $cStmt->fetch()) {
+                $extra['nama_kategori'] = $cat['name'];
+                $extra['category.name'] = $cat['name'];
+                $extra['category.slug'] = $cat['slug'];
+            }
+        }
         if (!empty($_GET['product_id'])) {
             $pStmt = $pdo->prepare('SELECT p.code, p.name, p.selling_price, c.name AS cat_name FROM products p INNER JOIN categories c ON c.id = p.category_id WHERE p.id = :id LIMIT 1');
             $pStmt->execute([':id' => (int)$_GET['product_id']]);
@@ -239,12 +258,15 @@ class AppController
             }
         }
 
+        $baseUrl = rtrim((string)($app['website_url'] ?: Database::config()['base_url']), '/');
         $renderedHtml = ShortcodeEngine::render((string)$page['unified_code'], $app, $user, $extra);
 
         Response::ok([
             'page_id' => $page['page_id'],
             'name' => $page['name'],
             'page_type' => $page['page_type'],
+            'page_link' => $baseUrl . '/kustom/' . $page['page_id'],
+            'query_params' => $safeQueryParams,
             'version' => (int)$page['version'],
             'cache_id' => $page['cache_id'],
             'requires_login' => (bool)$page['requires_login'],

@@ -33,8 +33,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CardGiftcard
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,32 +61,37 @@ import com.example.core.AppBootstrapConfig
 import com.example.core.AppLinkRoute
 import com.example.core.ConnectionError
 import com.example.core.EngineResult
+import com.example.core.ParsedCustomLink
 import com.example.core.ReceiptPayload
 import com.example.core.RenderedPage
+import com.example.core.SecurityAuditor
+import com.example.core.SecurityViolation
 import com.example.core.SkyzzEngine
 import com.example.core.SkyzzFirebaseMessagingService
 import com.example.core.SkyzzFormatters
+import com.example.core.SkyzzPageLinkParser
 import com.example.core.SuspendedAccountInfo
 import com.example.ui.AutoAccountDeletionDialog
 import com.example.ui.BootSkeletonScreen
 import com.example.ui.ConnectionErrorScreen
-import com.example.ui.DynamicBottomBar
 import com.example.ui.ForceUpdateScreen
-import com.example.ui.FullCustomWebView
 import com.example.ui.MaintenanceScreen
 import com.example.ui.MemberTopupHistoryScreen
 import com.example.ui.MemberTransactionHistoryScreen
 import com.example.ui.PermissionsAndPrinterScreen
-import com.example.ui.PinLockScreen
-import com.example.ui.PinSetupDialog
 import com.example.ui.ReceiptPreviewScreen
 import com.example.ui.SkyzzDagetScreen
-import com.example.ui.SkyzzJsBridgeActions
 import com.example.ui.SuspendedAccountScreen
 import com.example.ui.TopupDetailScreen
 import com.example.ui.TransactionDetailScreen
-import com.example.ui.TrxPinDialog
+import com.example.ui.dialogs.PinLockScreen
+import com.example.ui.dialogs.PinSetupDialog
+import com.example.ui.dialogs.TrxPinDialog
+import com.example.ui.navigation.DynamicBottomBar
+import com.example.ui.security.SecurityRejectedScreen
 import com.example.ui.theme.SkyzzPediaTheme
+import com.example.ui.webview.FullCustomWebView
+import com.example.ui.webview.SkyzzJsBridgeActions
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -151,8 +154,9 @@ private fun SkyzzPediaApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var bootState by remember { mutableStateOf<BootState>(BootState.Loading("Memeriksa koneksi internet...")) }
+    var bootState by remember { mutableStateOf<BootState>(BootState.Loading("Memeriksa keamanan perangkat & koneksi...")) }
     var isRetrying by remember { mutableStateOf(false) }
+    var securityAudit by remember { mutableStateOf(SecurityAuditor.collect(context)) }
     var appUnlocked by remember { mutableStateOf(!engine.hasLocalAppPin()) }
     var pinLockError by remember { mutableStateOf<String?>(null) }
 
@@ -391,7 +395,7 @@ private fun SkyzzPediaApp(
             route is AppLinkRoute.OpenAlias -> handleNativeTarget("deeplink", route.alias, isLoggedIn)
             route is AppLinkRoute.OpenCustomPage -> {
                 nativeStack.clear()
-                val e = PageEntry(route.pageId, "{}")
+                val e = PageEntry(route.pageId, route.paramsJson)
                 pageStack.add(e)
                 loadPageEntry(e)
             }
@@ -420,6 +424,51 @@ private fun SkyzzPediaApp(
         accentHex = readyCfg?.theme?.accent,
         darkTheme = useDark
     ) {
+        // Hard Security Enforcement: Developer Mode/ADB, Root, Device/APK Mod, or Server/Play Integrity Block -> Reject App
+        val serverRejectedError = ((bootState as? BootState.Error)?.error as? ConnectionError.SecurityRejected)
+            ?: (pageError as? ConnectionError.SecurityRejected)
+        val serverRiskAction = readyCfg?.securityRisk?.action.orEmpty()
+        val serverPolicyRejected = serverRiskAction == "block_login" || serverRiskAction == "reject_app"
+        if (securityAudit.hasFatalViolation || serverRejectedError != null || serverPolicyRejected) {
+            val combinedViolations = buildList {
+                addAll(securityAudit.violations)
+                val serverTriggers = serverRejectedError?.triggers
+                    ?: readyCfg?.securityRisk?.triggers.orEmpty()
+                serverTriggers.forEach { trig ->
+                    if (none { it.code.equals(trig, ignoreCase = true) }) {
+                        add(
+                            SecurityViolation(
+                                code = trig.uppercase(),
+                                title = "Kebijakan Keamanan Server: ${trig.uppercase()}",
+                                detail = serverRejectedError?.detail
+                                    ?: readyCfg?.securityRisk?.message.orEmpty()
+                            )
+                        )
+                    }
+                }
+            }
+            SecurityRejectedScreen(
+                violations = combinedViolations,
+                serverReason = serverRejectedError?.detail ?: readyCfg?.securityRisk?.message.orEmpty(),
+                onRecheck = {
+                    val fresh = SecurityAuditor.collect(context)
+                    securityAudit = fresh
+                    if (fresh.hasFatalViolation) {
+                        Toast.makeText(
+                            context,
+                            "Nonaktifkan Mode Pengembangan / Root / Modifikasi terlebih dahulu.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        pageError = null
+                        runOnlineBootstrap(reloadCurrentPage = true)
+                    }
+                },
+                onExitApp = { activity.finishAffinity() }
+            )
+            return@SkyzzPediaTheme
+        }
+
         val currentSuspended = suspendedInfo
         if (currentSuspended != null) {
             SuspendedAccountScreen(
@@ -672,20 +721,6 @@ private fun SkyzzPediaApp(
                                 )
                                 if (activeOverlay == null) {
                                     IconButton(
-                                        onClick = { nativeStack.add(NativeOverlay.Daget()) },
-                                        modifier = Modifier.testTag("topbar_daget_button")
-                                    ) {
-                                        Icon(Icons.Rounded.CardGiftcard, contentDescription = "Skyzz Daget")
-                                    }
-                                    if (isLoggedIn) {
-                                        IconButton(
-                                            onClick = { nativeStack.add(NativeOverlay.TransactionHistory) },
-                                            modifier = Modifier.testTag("topbar_history_button")
-                                        ) {
-                                            Icon(Icons.Rounded.ReceiptLong, contentDescription = "Riwayat Transaksi & Struk")
-                                        }
-                                    }
-                                    IconButton(
                                         onClick = { nativeStack.add(NativeOverlay.PermissionsAndPrinter) },
                                         modifier = Modifier.testTag("topbar_printer_permissions_button")
                                     ) {
@@ -714,14 +749,26 @@ private fun SkyzzPediaApp(
                                         openLoginPage()
                                         return@DynamicBottomBar
                                     }
-                                    if (nav.pageType == "url") {
-                                        openExternalSafe(nav.target)
-                                    } else {
-                                        activeNavKey = nav.navKey
-                                        pageStack.clear()
-                                        val entry = PageEntry(nav.target, "{}")
-                                        pageStack.add(entry)
-                                        loadPageEntry(entry)
+                                    val parsedLink = SkyzzPageLinkParser.parse(nav.target, cfg.websiteUrl)
+                                    when {
+                                        parsedLink is ParsedCustomLink.CustomPage -> {
+                                            activeNavKey = nav.navKey
+                                            pageStack.clear()
+                                            val entry = PageEntry(parsedLink.pageId, parsedLink.paramsJson)
+                                            pageStack.add(entry)
+                                            loadPageEntry(entry)
+                                        }
+                                        parsedLink is ParsedCustomLink.Daget -> nativeStack.add(NativeOverlay.Daget(parsedLink.code))
+                                        parsedLink is ParsedCustomLink.Alias -> handleNativeTarget("deeplink", parsedLink.alias, isLoggedIn)
+                                        parsedLink is ParsedCustomLink.Native -> handleNativeTarget(parsedLink.screen, parsedLink.param, isLoggedIn)
+                                        nav.pageType == "url" -> openExternalSafe(nav.target)
+                                        else -> {
+                                            activeNavKey = nav.navKey
+                                            pageStack.clear()
+                                            val entry = PageEntry(nav.target, "{}")
+                                            pageStack.add(entry)
+                                            loadPageEntry(entry)
+                                        }
                                     }
                                 }
                             )
@@ -795,6 +842,7 @@ private fun SkyzzPediaApp(
                                         html = activePage!!.html,
                                         baseUrl = cfg.websiteUrl,
                                         pageParamsJson = pageStack.lastOrNull()?.paramsJson ?: "{}",
+                                        pageEnvelopeJson = activePage!!.rawEnvelopeJson,
                                         bridgeActions = bridgeActions,
                                         onWebViewReady = { wv -> activeWebView = wv }
                                     )

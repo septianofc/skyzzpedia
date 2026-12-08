@@ -15,8 +15,11 @@
 -keep class com.google.firebase.messaging.** { *; }
 -dontwarn com.google.firebase.**
 
-# Keep Data Models & Security Auditor
+# Keep Data Models, Security Modules & Play Integrity
 -keep class com.example.core.** { *; }
+-keep class com.example.security.** { *; }
+-keep class com.google.android.play.core.integrity.** { *; }
+-dontwarn com.google.android.play.core.**
 
 # OkHttp / Okio / Conscrypt optional warnings
 -dontwarn okhttp3.**

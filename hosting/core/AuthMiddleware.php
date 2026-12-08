@@ -54,6 +54,7 @@ class AuthMiddleware
             'os_version' => self::getHeader('X-Os-Version') ?: '',
             'app_signature' => self::getHeader('X-App-Signature'),
             'security_flags' => self::getHeader('X-Security-Flags'),
+            'installer_package' => self::getHeader('X-Installer-Package'),
             'integrity_token' => self::getHeader('X-Play-Integrity-Token'),
         ];
     }

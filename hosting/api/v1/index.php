@@ -12,6 +12,7 @@ ini_set('display_errors', '0');
 require_once __DIR__ . '/../../core/Database.php';
 require_once __DIR__ . '/../../core/Response.php';
 require_once __DIR__ . '/../../core/Security.php';
+require_once __DIR__ . '/../../core/PlayIntegrityVerifier.php';
 require_once __DIR__ . '/../../core/AuthMiddleware.php';
 require_once __DIR__ . '/../../core/ShortcodeEngine.php';
 require_once __DIR__ . '/../../core/WalletService.php';

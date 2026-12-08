@@ -157,10 +157,15 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('registration_enabled', '1', 'auth'),
 ('max_devices_per_user', '5', 'auth'),
 ('max_login_attempts', '10', 'auth'),
-('risk_policy_root', 'warn', 'security'),
-('risk_policy_debugger', 'limit_trx', 'security'),
+('risk_policy_root', 'block_login', 'security'),
+('risk_policy_dev_mode', 'block_login', 'security'),
+('risk_policy_debugger', 'block_login', 'security'),
 ('risk_policy_tamper', 'block_login', 'security'),
+('risk_policy_emulator', 'warn', 'security'),
+('risk_policy_play_integrity', 'warn', 'security'),
 ('risk_policy_integrity_fail', 'warn', 'security'),
+('require_play_store_install', '0', 'security'),
+('play_integrity_project_number', '', 'security'),
 ('apk_expected_sha256', '', 'security'),
 ('assetlinks_sha256_fingerprints', '', 'deeplink'),
 ('receipt_header', 'SKYZZ PEDIA — STRUK RESMI', 'receipt'),
@@ -171,3 +176,4 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('payment_gateway_webhook_secret', '', 'api');
 
 UPDATE app_settings SET setting_value = '0' WHERE setting_key IN ('guest_mode_enabled', 'guest_checkout_enabled');
+UPDATE app_settings SET setting_value = 'block_login' WHERE setting_key IN ('risk_policy_root', 'risk_policy_debugger', 'risk_policy_dev_mode', 'risk_policy_tamper');

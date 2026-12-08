@@ -106,38 +106,58 @@ class Security
     }
 
     /**
-     * Server-side Risk Assessment Engine (Section E).
-     * Never blocks solely because Developer Options is enabled.
-     * Evaluates root/debugger/tamper/signature/integrity signals against admin-configured policies:
+     * Server-side Risk Assessment & Play Integrity Enforcement Engine.
+     * Evaluates Developer Mode / ADB, Root, Hooking/Device Mods, Tamper/Signature, Emulator,
+     * and Google Play Integrity against admin-configured policies:
      * allow | warn | limit_trx | extra_verify | block_login
      */
     public static function evaluateDeviceRisk(PDO $pdo, array $app, array $headers, ?int $userId, string $context = 'general'): array
     {
         $settings = $app['settings'] ?? [];
         $flagsRaw = strtolower((string)($headers['security_flags'] ?? ''));
-        $flags = array_filter(array_map('trim', explode(',', $flagsRaw)));
+        $flags = array_values(array_filter(array_map('trim', explode(',', $flagsRaw))));
         $apkSig = strtoupper(trim((string)($headers['app_signature'] ?? '')));
         $expectedSig = strtoupper(trim((string)($settings['apk_expected_sha256'] ?? '')));
+        $projectNum = (int)($settings['play_integrity_project_number'] ?? 0);
 
         $triggers = [];
-        if (in_array('root', $flags, true)) {
-            $triggers['root'] = (string)($settings['risk_policy_root'] ?? 'warn');
+        if (in_array('root', $flags, true) || in_array('rooted', $flags, true)) {
+            $triggers['root'] = (string)($settings['risk_policy_root'] ?? 'block_login');
+        }
+        if (in_array('dev_mode', $flags, true) || in_array('adb_enabled', $flags, true)) {
+            $triggers['dev_mode'] = (string)($settings['risk_policy_dev_mode'] ?? 'block_login');
         }
         if (in_array('debugger', $flags, true)) {
-            $triggers['debugger'] = (string)($settings['risk_policy_debugger'] ?? 'limit_trx');
+            $triggers['debugger'] = (string)($settings['risk_policy_debugger'] ?? 'block_login');
         }
-        if (in_array('tamper', $flags, true) || in_array('hook', $flags, true)) {
+        if (in_array('hooking_mod', $flags, true) || in_array('tamper', $flags, true) || in_array('hook', $flags, true)) {
             $triggers['tamper'] = (string)($settings['risk_policy_tamper'] ?? 'block_login');
         }
-        if (in_array('integrity_fail', $flags, true)) {
-            $triggers['integrity_fail'] = (string)($settings['risk_policy_integrity_fail'] ?? 'warn');
+        if (in_array('emulator', $flags, true)) {
+            $triggers['emulator'] = (string)($settings['risk_policy_emulator'] ?? 'warn');
         }
         if ($expectedSig !== '' && $apkSig !== '' && !hash_equals($expectedSig, $apkSig)) {
             $triggers['signature_mismatch'] = (string)($settings['risk_policy_tamper'] ?? 'block_login');
         }
 
+        if (class_exists('PlayIntegrityVerifier')) {
+            $pi = PlayIntegrityVerifier::assess($headers, $settings, $flags);
+            foreach ($pi['triggers'] as $k => $v) {
+                $triggers[$k] = $v;
+            }
+        } elseif (in_array('play_integrity_fail', $flags, true) || in_array('integrity_fail', $flags, true)) {
+            $triggers['play_integrity_fail'] = (string)($settings['risk_policy_play_integrity'] ?? 'warn');
+        }
+
         if (empty($triggers)) {
-            return ['action' => 'allow', 'triggers' => [], 'warning' => null];
+            return [
+                'action' => 'allow',
+                'flags' => $flags,
+                'triggers' => [],
+                'warning' => null,
+                'message' => '',
+                'play_integrity_project_number' => $projectNum,
+            ];
         }
 
         $severityOrder = ['allow' => 0, 'warn' => 1, 'extra_verify' => 2, 'limit_trx' => 3, 'block_login' => 4];
@@ -151,12 +171,14 @@ class Security
         self::logSecurityEvent($pdo, $userId, $headers['device_uuid'] ?? '', implode(',', array_keys($triggers)), $highest, [
             'context' => $context,
             'flags' => $flags,
+            'installer' => $headers['installer_package'] ?? '',
+            'has_play_integrity' => !empty($headers['integrity_token']),
             'app_version' => $headers['app_version'] ?? '',
         ]);
 
         if ($highest === 'block_login' && in_array($context, ['login', 'register', 'transaction', 'topup', 'daget'], true)) {
             Response::error(
-                'Perangkat Anda tidak memenuhi kebijakan keamanan Skyzz Pedia (' . implode(', ', array_keys($triggers)) . '). Hubungi support jika ini kekeliruan.',
+                'Akses aplikasi ditolak oleh kebijakan keamanan Skyzz Pedia (' . implode(', ', array_keys($triggers)) . '). Nonaktifkan Mode Pengembangan, Root, atau modifikasi HP.',
                 'SECURITY_POLICY_BLOCKED',
                 403,
                 ['policy_action' => $highest, 'triggers' => array_keys($triggers)]
@@ -171,10 +193,20 @@ class Security
             );
         }
 
-        $warning = $highest !== 'allow'
-            ? 'Peringatan keamanan perangkat terdeteksi (' . implode(', ', array_keys($triggers)) . ').'
-            : null;
-        return ['action' => $highest, 'triggers' => array_keys($triggers), 'warning' => $warning];
+        $msg = $highest === 'block_login'
+            ? 'Akses aplikasi ditolak: terdeteksi pelanggaran keamanan (' . implode(', ', array_keys($triggers)) . '). Nonaktifkan Mode Pengembangan, Root, atau modifikasi sistem.'
+            : ($highest !== 'allow'
+                ? 'Peringatan keamanan perangkat terdeteksi (' . implode(', ', array_keys($triggers)) . ').'
+                : '');
+
+        return [
+            'action' => $highest,
+            'flags' => $flags,
+            'triggers' => array_keys($triggers),
+            'warning' => $msg ?: null,
+            'message' => $msg,
+            'play_integrity_project_number' => $projectNum,
+        ];
     }
 
     public static function logSecurityEvent(PDO $pdo, ?int $userId, string $deviceUuid, string $eventType, string $actionTaken, array $meta = []): void

@@ -1,108 +1,168 @@
 package com.example.core
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Debug
-import java.io.File
-import java.security.MessageDigest
+import com.example.BuildConfig
+import com.example.security.DeveloperModeDetector
+import com.example.security.PlayIntegrityModule
+import com.example.security.RootDetector
+import com.example.security.TamperAndModDetector
+
+data class SecurityViolation(
+    val code: String,
+    val title: String,
+    val detail: String,
+    val fatal: Boolean = true
+)
 
 data class SecurityAuditReport(
     val flags: List<String>,
+    val violations: List<SecurityViolation>,
     val signatureSha256: String,
+    val installerPackage: String,
+    val playIntegrityToken: String,
     val deviceModel: String,
     val osVersion: String
 ) {
     val flagsHeader: String get() = flags.joinToString(",")
+    val hasFatalViolation: Boolean get() = violations.any { it.fatal }
 }
 
 /**
- * Multi-Layer Client Security Auditor for Skyzz Pedia.
- * Evaluates genuine threat signals (root artifacts, attached debugger, emulator indicators, APK SHA-256).
- * Explicitly NEVER flags Developer Options / USB Debugging alone as malicious.
+ * Orchestrates RootDetector, DeveloperModeDetector, TamperAndModDetector, and PlayIntegrityModule
+ * to protect Skyzz Pedia against Developer Options, USB Debugging, Root, Hooking/Device Mods, and APK Tampering.
  */
 object SecurityAuditor {
 
+    private val allowedFlags = setOf(
+        "root",
+        "rooted",
+        "dev_mode",
+        "adb_enabled",
+        "debugger",
+        "debug_build",
+        "hooking_mod",
+        "tamper",
+        "emulator",
+        "non_play_store",
+        "play_integrity_fail"
+    )
+
     fun collect(context: Context): SecurityAuditReport {
         val flags = mutableListOf<String>()
-        if (hasRootIndicators()) flags.add("rooted")
-        if (Debug.isDebuggerConnected() || Debug.waitingForDebugger()) flags.add("debugger")
-        if ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) flags.add("debug_build")
-        if (isLikelyEmulator()) flags.add("emulator")
+        val violations = mutableListOf<SecurityViolation>()
 
-        val sha256 = getApkSigningSha256(context)
+        val rootRes = RootDetector.inspect(context)
+        if (rootRes.isRooted) {
+            flags.add("root")
+            violations.add(
+                SecurityViolation(
+                    code = "ROOT_DETECTED",
+                    title = "Perangkat Root / Magisk Terdeteksi",
+                    detail = rootRes.reasons.joinToString("; "),
+                    fatal = true
+                )
+            )
+        }
+
+        val devRes = DeveloperModeDetector.inspect(context)
+        if (devRes.developerOptionsEnabled) {
+            flags.add("dev_mode")
+        }
+        if (devRes.adbEnabled || devRes.wirelessAdbEnabled) {
+            flags.add("adb_enabled")
+        }
+        if (devRes.isViolation) {
+            violations.add(
+                SecurityViolation(
+                    code = "DEVELOPER_MODE_ACTIVE",
+                    title = "Mode Pengembangan / USB Debugging Aktif",
+                    detail = devRes.reasons.joinToString("; ") + ". Nonaktifkan Opsi Pengembang di Pengaturan HP Anda.",
+                    fatal = true
+                )
+            )
+        }
+
+        val modRes = TamperAndModDetector.inspect(context)
+        if (modRes.isHookedOrModded) {
+            flags.add("hooking_mod")
+            flags.add("tamper")
+            violations.add(
+                SecurityViolation(
+                    code = "DEVICE_OR_APK_MODIFIED",
+                    title = "Modifikasi Sistem / Hooking Terdeteksi",
+                    detail = modRes.reasons.firstOrNull { it.contains("modifikasi", true) || it.contains("injeksi", true) }
+                        ?: "Modul modifikasi (Xposed / LSPosed / Frida) tidak diizinkan.",
+                    fatal = true
+                )
+            )
+        }
+
+        if (modRes.isDebuggerAttached) {
+            flags.add("debugger")
+            violations.add(
+                SecurityViolation(
+                    code = "DEBUGGER_ATTACHED",
+                    title = "Debugger Aktif Terdeteksi",
+                    detail = "Proses debugging terhubung ke aplikasi.",
+                    fatal = true
+                )
+            )
+        }
+
+        if (modRes.isDebuggableBuild && !BuildConfig.DEBUG) {
+            flags.add("tamper")
+            violations.add(
+                SecurityViolation(
+                    code = "TAMPERED_DEBUG_APK",
+                    title = "APK Dimodifikasi (Debuggable)",
+                    detail = "Build produksi tidak valid atau telah dimodifikasi.",
+                    fatal = true
+                )
+            )
+        }
+
+        if (modRes.signatureSha256.isBlank()) {
+            flags.add("tamper")
+            violations.add(
+                SecurityViolation(
+                    code = "INVALID_SIGNATURE",
+                    title = "Sertifikat APK Tidak Valid",
+                    detail = "Tanda tangan aplikasi rusak atau tidak terbaca.",
+                    fatal = true
+                )
+            )
+        }
+
+        if (modRes.isEmulator) {
+            flags.add("emulator")
+        }
+
+        val playStatic = PlayIntegrityModule.inspectStatic(context)
+        if (!playStatic.installedFromPlayStore && playStatic.installerPackage.isNotBlank()) {
+            flags.add("non_play_store")
+        }
+        if (!playStatic.playServicesInstalled || !playStatic.playStoreInstalled) {
+            flags.add("play_integrity_fail")
+        }
+
         val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(90)
         val osVer = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 
         return SecurityAuditReport(
             flags = sanitizeFlags(flags),
-            signatureSha256 = sha256,
+            violations = violations,
+            signatureSha256 = modRes.signatureSha256,
+            installerPackage = playStatic.installerPackage,
+            playIntegrityToken = playStatic.integrityToken,
             deviceModel = model,
             osVersion = osVer
         )
     }
 
     fun sanitizeFlags(raw: List<String>): List<String> {
-        val allowed = setOf("rooted", "debugger", "debug_build", "emulator", "tamper")
-        return raw.map { it.trim().lowercase() }.filter { it in allowed }.distinct()
+        return raw.map { it.trim().lowercase() }.filter { it in allowedFlags }.distinct()
     }
 
-    private fun hasRootIndicators(): Boolean {
-        val tags = Build.TAGS
-        if (tags != null && tags.contains("test-keys")) return true
-        val suPaths = listOf(
-            "/system/app/Superuser.apk",
-            "/sbin/su",
-            "/system/bin/su",
-            "/system/xbin/su",
-            "/data/local/xbin/su",
-            "/data/local/bin/su",
-            "/system/sd/xbin/su",
-            "/su/bin/su",
-            "/magisk/.core"
-        )
-        return suPaths.any { path -> runCatching { File(path).exists() }.getOrDefault(false) }
-    }
-
-    private fun isLikelyEmulator(): Boolean {
-        val fp = Build.FINGERPRINT.lowercase()
-        val model = Build.MODEL.lowercase()
-        val prod = Build.PRODUCT.lowercase()
-        val hw = Build.HARDWARE.lowercase()
-        return fp.startsWith("generic") ||
-            fp.contains("unknown") ||
-            model.contains("google_sdk") ||
-            model.contains("emulator") ||
-            model.contains("android sdk built for x86") ||
-            hw.contains("goldfish") ||
-            hw.contains("ranchu") ||
-            prod.contains("sdk_gphone") ||
-            prod.contains("vbox86p")
-    }
-
-    @Suppress("DEPRECATION")
-    fun getApkSigningSha256(context: Context): String {
-        return runCatching {
-            val pm = context.packageManager
-            val sigBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val pi = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-                val info = pi.signingInfo
-                val sigs = if (info?.hasMultipleSigners() == true) {
-                    info.apkContentsSigners
-                } else {
-                    info?.signingCertificateHistory
-                }
-                sigs?.firstOrNull()?.toByteArray()
-            } else {
-                val pi = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
-                pi.signatures?.firstOrNull()?.toByteArray()
-            }
-            if (sigBytes == null) "" else {
-                MessageDigest.getInstance("SHA-256")
-                    .digest(sigBytes)
-                    .joinToString(":") { "%02X".format(it) }
-            }
-        }.getOrDefault("")
-    }
+    fun getApkSigningSha256(context: Context): String = TamperAndModDetector.getApkSigningSha256(context)
 }

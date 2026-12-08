@@ -35,6 +35,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 /**
  * Typed Online Connection Errors matching strict online-only specification.
  */
+import com.example.security.PlayIntegrityModule
+
 sealed class ConnectionError(
     val title: String,
     val detail: String,
@@ -55,6 +57,11 @@ sealed class ConnectionError(
     class InvalidConfig(
         detail: String = "Respons konfigurasi dari server tidak valid atau tidak lengkap."
     ) : ConnectionError("Gagal memuat konfigurasi aplikasi", detail, "INVALID_CONFIG")
+
+    class SecurityRejected(
+        detail: String = "Perangkat tidak memenuhi kebijakan keamanan Skyzz Pedia.",
+        val triggers: List<String> = emptyList()
+    ) : ConnectionError("Akses Aplikasi Ditolak", detail, "SECURITY_POLICY_BLOCKED")
 }
 
 sealed class EngineResult<out T> {
@@ -152,9 +159,11 @@ data class AppBootstrapConfig(
 data class RenderedPage(
     val pageId: String,
     val name: String,
+    val pageType: String = "unified_code",
     val version: Int,
     val cacheId: String,
     val html: String,
+    val rawEnvelopeJson: String = "{}",
     val requiresLogin: Boolean
 )
 
@@ -299,6 +308,8 @@ class SkyzzEngine(private val context: Context) {
             .header("X-Os-Version", audit.osVersion)
             .header("X-App-Signature", audit.signatureSha256)
             .header("X-Security-Flags", audit.flagsHeader)
+            .header("X-Installer-Package", audit.installerPackage)
+            .header("X-Play-Integrity-Token", PlayIntegrityModule.getLastToken())
             .header("X-Request-Timestamp", ts)
             .header("X-Request-Nonce", nonce)
 
@@ -331,6 +342,10 @@ class SkyzzEngine(private val context: Context) {
             return@withContext EngineResult.Failure(ConnectionError.NoInternet())
         }
 
+        onProgress("Memverifikasi modul Google Play Integrity...")
+        val savedProjectNum = prefs.getLong("play_integrity_project_number", 0L)
+        runCatching { PlayIntegrityModule.requestIntegrityToken(context, savedProjectNum) }
+
         onProgress("Memeriksa status server Skyzz Pedia...")
         val health = executeWithRetry("/app/health", onProgress = onProgress)
         if (health is EngineResult.Failure) {
@@ -352,7 +367,10 @@ class SkyzzEngine(private val context: Context) {
 
         try {
             val parsed = parseBootstrapConfig(data)
-            prefs.edit().putString("cache_id", parsed.cacheId).apply()
+            prefs.edit()
+                .putString("cache_id", parsed.cacheId)
+                .putLong("play_integrity_project_number", parsed.securityRisk.playIntegrityProjectNumber)
+                .apply()
             // Always register Device UUID + real FCM token (if available) immediately on boot
             runCatching { syncDeviceAndFcmToken() }
             EngineResult.Success(parsed)
@@ -425,24 +443,47 @@ class SkyzzEngine(private val context: Context) {
         val data = root.optJSONObject("data")
             ?: return@withContext EngineResult.Failure(ConnectionError.InvalidConfig("Data halaman kosong."))
 
-        val html = data.optString("rendered_html", "")
+        val rawHtml = data.optString("rendered_html", "")
+        val pageType = data.optString("page_type", "unified_code")
         val version = data.optInt("version", 1)
         val cacheId = data.optString("cache_id", "")
         val cacheEnabled = data.optBoolean("cache_enabled", true)
-        if (cacheEnabled && html.isNotBlank()) {
-            pageCachePrefs.edit().putString("page_$safeId", html).putString("cid_$safeId", cacheId).apply()
+        val trimmed = rawHtml.trim()
+        val displayHtml = if (pageType.equals("json", true) && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+            buildJsonPageHtml(data.optString("name", safeId), rawHtml)
+        } else {
+            rawHtml
+        }
+        if (cacheEnabled && displayHtml.isNotBlank()) {
+            pageCachePrefs.edit().putString("page_$safeId", displayHtml).putString("cid_$safeId", cacheId).apply()
         }
 
         EngineResult.Success(
             RenderedPage(
                 pageId = data.optString("page_id", safeId),
                 name = data.optString("name", safeId),
+                pageType = pageType,
                 version = version,
                 cacheId = cacheId,
-                html = html,
+                html = displayHtml,
+                rawEnvelopeJson = data.toString(),
                 requiresLogin = data.optBoolean("requires_login", false)
             )
         )
+    }
+
+    private fun buildJsonPageHtml(title: String, rawJson: String): String {
+        val escTitle = android.text.Html.escapeHtml(title)
+        val escJson = android.text.Html.escapeHtml(rawJson)
+        return """
+            <style>
+              body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:#F4F8FC;color:#0F1F33}
+              @media(prefers-color-scheme:dark){body{background:#091422;color:#F1F6FC}.card{background:#102236!important;border-color:#1E3650!important}}
+              .card{background:#fff;border:1px solid #E2EBF4;border-radius:16px;padding:14px}
+              pre{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,monospace;font-size:12.5px;margin:0}
+            </style>
+            <div class="card"><h3 style="margin:0 0 10px">$escTitle</h3><pre>$escJson</pre></div>
+        """.trimIndent()
     }
 
     /** Generic JSON API proxy for Custom Pages JS Bridge (auto-refreshes token on 401) */
@@ -599,7 +640,19 @@ class SkyzzEngine(private val context: Context) {
                         return@use
                     }
                     if (code !in 200..299) {
-                        val msg = runCatching { JSONObject(raw).optString("message", "") }.getOrDefault("")
+                        val errJson = runCatching { JSONObject(raw) }.getOrNull()
+                        val errCode = errJson?.optString("error_code", "").orEmpty()
+                        val msg = errJson?.optString("message", "").orEmpty()
+                        if (code == 403 && errCode == "SECURITY_POLICY_BLOCKED") {
+                            val trigArr = errJson?.optJSONObject("data")?.optJSONArray("triggers") ?: JSONArray()
+                            val trigs = (0 until trigArr.length()).map { trigArr.optString(it) }.filter { it.isNotBlank() }
+                            return EngineResult.Failure(
+                                ConnectionError.SecurityRejected(
+                                    detail = if (msg.isNotBlank()) msg else "Perangkat ditolak oleh kebijakan keamanan Skyzz Pedia.",
+                                    triggers = trigs
+                                )
+                            )
+                        }
                         return EngineResult.Failure(
                             ConnectionError.InvalidConfig(
                                 if (msg.isNotBlank()) msg else "Permintaan ditolak server (HTTP $code)."
@@ -753,10 +806,14 @@ class SkyzzEngine(private val context: Context) {
             securityRisk = data.optJSONObject("security_risk")?.let { sr ->
                 val fArr = sr.optJSONArray("flags") ?: JSONArray()
                 val fList = (0 until fArr.length()).map { fArr.optString(it) }.filter { it.isNotBlank() }
+                val tArr = sr.optJSONArray("triggers") ?: JSONArray()
+                val tList = (0 until tArr.length()).map { tArr.optString(it) }.filter { it.isNotBlank() }
                 SecurityRiskInfo(
                     action = sr.optString("action", "allow"),
                     flags = fList,
-                    message = sr.optString("message", "")
+                    triggers = tList,
+                    message = sr.optString("warning", sr.optString("message", "")),
+                    playIntegrityProjectNumber = sr.optLong("play_integrity_project_number", 0L)
                 )
             } ?: SecurityRiskInfo(),
             navigation = navList,
