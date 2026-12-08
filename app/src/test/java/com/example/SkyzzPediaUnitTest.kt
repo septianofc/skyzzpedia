@@ -86,12 +86,18 @@ class SkyzzPediaUnitTest {
     }
 
     @Test
-    fun securityAuditor_sanitizeFlagsAcceptsDevModeRootModAndRejectsUnknowns() {
+    fun securityAuditor_sanitizeFlagsAcceptsDevModeRootModVpnMitmAndRejectsUnknowns() {
         val result = SecurityAuditor.sanitizeFlags(
-            listOf("ROOT", "dev_mode", "adb_enabled", "hooking_mod", "tamper", "emulator", "non_play_store", "play_integrity_fail", "root", "random_flag")
+            listOf(
+                "ROOT", "dev_mode", "adb_enabled", "hooking_mod", "tamper", "emulator",
+                "vpn", "PROXY", "mitm_cert", "sniffer", "non_play_store", "play_integrity_fail", "root", "random_flag"
+            )
         )
         assertEquals(
-            listOf("root", "dev_mode", "adb_enabled", "hooking_mod", "tamper", "emulator", "non_play_store", "play_integrity_fail"),
+            listOf(
+                "root", "dev_mode", "adb_enabled", "hooking_mod", "tamper", "emulator",
+                "vpn", "proxy", "mitm_cert", "sniffer", "non_play_store", "play_integrity_fail"
+            ),
             result
         )
         assertFalse(result.contains("random_flag"))
@@ -103,21 +109,23 @@ class SkyzzPediaUnitTest {
             receiptId = "TRX-1001",
             type = "transaction",
             title = "Struk Transaksi PPOB",
-            storeName = "Skyzz Pedia",
-            header = "SKYZZ PEDIA — STRUK RESMI",
-            footer = "Terima kasih.",
-            supportText = "https://app.septianfr.web.id",
+            storeName = "Konter Reseller Jaya",
+            header = "KONTER RESELLER JAYA",
+            footer = "Terima kasih telah berbelanja.",
+            supportText = "WA 08123456789",
             paperSize = "58mm",
             showQr = true,
             qrPayload = "https://app.septianfr.web.id/open/receipt/TRX-1001",
             status = "SUKSES",
-            amountFormatted = "Rp 25.000",
+            amountFormatted = "Rp 28.000",
             createdAt = "2026-12-07 10:00:00",
             rows = listOf(
                 "ID Transaksi" to "TRX-1001",
                 "Produk" to "Pulsa Telkomsel 25K",
                 "Tujuan" to "081234567890"
-            )
+            ),
+            logoPath = "",
+            baseAmount = 25000L
         )
         val bytes58 = BluetoothPrinterManager.buildEscPosBytes(payload, 58)
         val bytes80 = BluetoothPrinterManager.buildEscPosBytes(payload, 80)
@@ -129,6 +137,7 @@ class SkyzzPediaUnitTest {
         assertEquals(0x1B.toByte(), bytes80[0])
         assertEquals(0x40.toByte(), bytes80[1])
         assertTrue(bytes80.size > bytes58.size)
+        assertEquals(25000L, payload.baseAmount)
     }
 
     @Test

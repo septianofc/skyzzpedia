@@ -59,6 +59,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.AppBootstrapConfig
 import com.example.core.AppLinkRoute
@@ -81,6 +84,7 @@ import com.example.ui.ForceUpdateScreen
 import com.example.ui.MaintenanceScreen
 import com.example.ui.MemberTopupHistoryScreen
 import com.example.ui.MemberTransactionHistoryScreen
+import com.example.ui.MemberWalletLedgerScreen
 import com.example.ui.OfflineAlertBanner
 import com.example.ui.PermissionsAndPrinterScreen
 import com.example.ui.ReceiptPreviewScreen
@@ -109,6 +113,7 @@ private data class PageEntry(
 private sealed class NativeOverlay(val title: String) {
     data object TransactionHistory : NativeOverlay("Riwayat Transaksi")
     data class TransactionDetail(val refId: String) : NativeOverlay("Detail Transaksi")
+    data object WalletHistory : NativeOverlay("Mutasi Saldo")
     data object TopupHistory : NativeOverlay("Riwayat Top Up")
     data class TopupDetail(val topupCode: String) : NativeOverlay("Detail Top Up")
     data class Daget(val initialCode: String = "") : NativeOverlay("Skyzz Daget")
@@ -122,7 +127,7 @@ private sealed class BootState {
     data class Ready(val config: AppBootstrapConfig) : BootState()
 }
 
-private enum class PickerMode { PROOF, PROFILE_PHOTO }
+private enum class PickerMode { PROOF, PROFILE_PHOTO, RESELLER_LOGO }
 
 class MainActivity : ComponentActivity() {
     private val pendingIntentState = mutableStateOf<Intent?>(null)
@@ -178,9 +183,21 @@ private fun SkyzzPediaApp(
         )
     }
     var isRetrying by remember { mutableStateOf(false) }
-    var securityAudit by remember { mutableStateOf(SecurityAuditor.collect(context)) }
+    var securityAudit by remember { mutableStateOf(engine.refreshSecurityState()) }
+    val liveSecurityThreat by engine.securityThreat.collectAsStateWithLifecycle()
     var appUnlocked by remember { mutableStateOf(!engine.hasLocalAppPin()) }
     var pinLockError by remember { mutableStateOf<String?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                securityAudit = engine.refreshSecurityState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val offlineStatus by engine.offlineStatus.collectAsStateWithLifecycle()
     var offlineAlertDismissed by remember { mutableStateOf(false) }
@@ -211,6 +228,7 @@ private fun SkyzzPediaApp(
     var pickerMode by remember { mutableStateOf(PickerMode.PROOF) }
     var pendingUploadTarget by remember { mutableStateOf("") }
     var pendingUploadCallback by remember { mutableStateOf("") }
+    var resellerLogoVersion by remember { mutableStateOf(0) }
 
     // Android 13+ POST_NOTIFICATIONS runtime permission request
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -258,6 +276,16 @@ private fun SkyzzPediaApp(
 
     val photoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        if (pickerMode == PickerMode.RESELLER_LOGO) {
+            val savedPath = engine.saveResellerLogoFromUri(uri)
+            resellerLogoVersion++
+            Toast.makeText(
+                context,
+                if (savedPath != null) "Logo struk toko berhasil disimpan" else "Gagal membaca gambar logo",
+                Toast.LENGTH_SHORT
+            ).show()
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             Toast.makeText(context, "Mengunggah gambar...", Toast.LENGTH_SHORT).show()
             val (code, body) = when (pickerMode) {
@@ -276,6 +304,7 @@ private fun SkyzzPediaApp(
                 PickerMode.PROFILE_PHOTO -> {
                     engine.uploadImageUri(endpointPath = "/auth/profile/photo", fieldName = "photo", uri = uri)
                 }
+                PickerMode.RESELLER_LOGO -> 200 to "{}"
             }
             deliverJsCallback(pendingUploadCallback, body)
             val msg = runCatching { JSONObject(body).optString("message") }
@@ -333,6 +362,10 @@ private fun SkyzzPediaApp(
             "trx_detail", "transaction_detail" -> {
                 if (!isLoggedIn) { openLoginPage(); return }
                 if (param.isNotBlank()) nativeStack.add(NativeOverlay.TransactionDetail(param))
+            }
+            "wallet_history", "mutasi", "mutasi_saldo", "wallet_ledger", "ledger" -> {
+                if (!isLoggedIn) { openLoginPage(); return }
+                nativeStack.add(NativeOverlay.WalletHistory)
             }
             "topup_history", "topups" -> {
                 if (!isLoggedIn) { openLoginPage(); return }
@@ -500,14 +533,15 @@ private fun SkyzzPediaApp(
         accentHex = readyCfg?.theme?.accent,
         darkTheme = useDark
     ) {
-        // Hard Security Enforcement: Developer Mode/ADB, Root, Device/APK Mod, or Server/Play Integrity Block -> Reject App
+        // Hard Security Enforcement: Pre-Request VPN/Proxy/MITM-Cert/Sniffer/DevMode/Root/Tamper or Server Block -> Reject App
+        val effectiveAudit = liveSecurityThreat ?: securityAudit
         val serverRejectedError = ((bootState as? BootState.Error)?.error as? ConnectionError.SecurityRejected)
             ?: (pageError as? ConnectionError.SecurityRejected)
         val serverRiskAction = readyCfg?.securityRisk?.action.orEmpty()
         val serverPolicyRejected = serverRiskAction == "block_login" || serverRiskAction == "reject_app"
-        if (securityAudit.hasFatalViolation || serverRejectedError != null || serverPolicyRejected) {
+        if (effectiveAudit.hasFatalViolation || serverRejectedError != null || serverPolicyRejected) {
             val combinedViolations = buildList {
-                addAll(securityAudit.violations)
+                addAll(effectiveAudit.violations)
                 val serverTriggers = serverRejectedError?.triggers
                     ?: readyCfg?.securityRisk?.triggers.orEmpty()
                 serverTriggers.forEach { trig ->
@@ -527,12 +561,12 @@ private fun SkyzzPediaApp(
                 violations = combinedViolations,
                 serverReason = serverRejectedError?.detail ?: readyCfg?.securityRisk?.message.orEmpty(),
                 onRecheck = {
-                    val fresh = SecurityAuditor.collect(context)
+                    val fresh = engine.refreshSecurityState()
                     securityAudit = fresh
                     if (fresh.hasFatalViolation) {
                         Toast.makeText(
                             context,
-                            "Nonaktifkan Mode Pengembangan / Root / Modifikasi terlebih dahulu.",
+                            "Nonaktifkan VPN, Proxy, Sertifikat MITM, Mode Pengembangan, atau Root terlebih dahulu.",
                             Toast.LENGTH_SHORT
                         ).show()
                     } else {
@@ -661,6 +695,10 @@ private fun SkyzzPediaApp(
                                 }
                                 if (lower == "riwayat_native" || lower == "history_native") {
                                     handleNativeTarget("history", "", isLoggedIn)
+                                    return@runOnUiThread
+                                }
+                                if (lower == "mutasi_native" || lower == "wallet_history") {
+                                    handleNativeTarget("wallet_history", "", isLoggedIn)
                                     return@runOnUiThread
                                 }
                                 val entry = PageEntry(pageId, paramsJson.ifBlank { "{}" })
@@ -863,16 +901,22 @@ private fun SkyzzPediaApp(
                             when (activeOverlay) {
                             is NativeOverlay.TransactionHistory -> MemberTransactionHistoryScreen(
                                 engine = engine,
-                                onSelectTransaction = { ref -> nativeStack.add(NativeOverlay.TransactionDetail(ref)) }
+                                onSelectTransaction = { ref -> nativeStack.add(NativeOverlay.TransactionDetail(ref)) },
+                                onOpenWalletLedger = { nativeStack.add(NativeOverlay.WalletHistory) }
                             )
                             is NativeOverlay.TransactionDetail -> TransactionDetailScreen(
                                 engine = engine,
                                 refId = activeOverlay.refId,
+                                resellerLogoVersion = resellerLogoVersion,
                                 onCopy = { copyText(it) },
                                 onUploadProof = { ref ->
                                     pickerMode = PickerMode.PROOF
                                     pendingUploadTarget = ref
                                     pendingUploadCallback = ""
+                                    photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                onPickResellerLogo = {
+                                    pickerMode = PickerMode.RESELLER_LOGO
                                     photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 },
                                 onOpenReceipt = { rcp -> nativeStack.add(NativeOverlay.ReceiptPreview(rcp)) },
@@ -883,6 +927,10 @@ private fun SkyzzPediaApp(
                                     pageStack.add(e)
                                     loadPageEntry(e)
                                 }
+                            )
+                            is NativeOverlay.WalletHistory -> MemberWalletLedgerScreen(
+                                engine = engine,
+                                onOpenTransactionDetail = { ref -> nativeStack.add(NativeOverlay.TransactionDetail(ref)) }
                             )
                             is NativeOverlay.TopupHistory -> MemberTopupHistoryScreen(
                                 engine = engine,
@@ -912,6 +960,11 @@ private fun SkyzzPediaApp(
                             is NativeOverlay.ReceiptPreview -> ReceiptPreviewScreen(
                                 engine = engine,
                                 receipt = activeOverlay.payload,
+                                resellerLogoVersion = resellerLogoVersion,
+                                onPickResellerLogo = {
+                                    pickerMode = PickerMode.RESELLER_LOGO
+                                    photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
                                 onOpenPrinterSettings = { nativeStack.add(NativeOverlay.PermissionsAndPrinter) }
                             )
                             is NativeOverlay.PermissionsAndPrinter -> PermissionsAndPrinterScreen(engine = engine)

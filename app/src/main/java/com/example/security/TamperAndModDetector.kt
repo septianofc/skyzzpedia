@@ -3,9 +3,13 @@ package com.example.security
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Debug
 import java.io.File
+import java.net.NetworkInterface
+import java.security.KeyStore
 import java.security.MessageDigest
 
 data class TamperCheckResult(
@@ -13,13 +17,18 @@ data class TamperCheckResult(
     val isDebuggerAttached: Boolean,
     val isDebuggableBuild: Boolean,
     val isEmulator: Boolean,
+    val isVpnActive: Boolean,
+    val isProxyActive: Boolean,
+    val hasUserCaCert: Boolean,
+    val snifferPackage: String?,
     val signatureSha256: String,
     val reasons: List<String>
 )
 
 /**
  * Detects system/device modification, hooking frameworks (Xposed, LSPosed, Frida, Substrate),
- * app modding / repackaging tools, attached debuggers, and emulators.
+ * app modding / repackaging tools, VPN tunnels, HTTP/SOCKS proxies, packet sniffers (HttpCanary, Reqable, PCAP),
+ * user-installed MITM CA certificates, attached debuggers, and emulators.
  */
 object TamperAndModDetector {
 
@@ -36,6 +45,24 @@ object TamperAndModDetector {
         "top.niunaijun.blackboxa64",
         "io.va.exposed",
         "com.lbe.parallel.intl"
+    )
+
+    private val snifferAndMitmPackages = listOf(
+        "com.guoshi.httpcanary",
+        "com.guoshi.httpcanary.premium",
+        "io.github.ha0peng.httpcanary",
+        "app.greyshirts.sslcapture",
+        "com.reqable.android",
+        "com.egorovandreyrm.pcapremote",
+        "com.emanuelef.remote_capture",
+        "jp.co.taosoftware.android.packetcapture",
+        "com.minhui.networkcapture",
+        "com.minhui.networkcapture.pro",
+        "org.proxydroid",
+        "com.evbadroid.proxymon",
+        "com.charlesproxy.charles",
+        "org.sandrop.proxy",
+        "com.fiddler.everywhere"
     )
 
     private val hookLibraryKeywords = listOf(
@@ -64,6 +91,26 @@ object TamperAndModDetector {
             reasons.add("Modul injeksi memori / Xposed / Frida terdeteksi aktif")
         }
 
+        val snifferPkg = snifferAndMitmPackages.firstOrNull { isPackageInstalled(pm, it) }
+        if (snifferPkg != null) {
+            reasons.add("Aplikasi penyadap paket jaringan terpasang ($snifferPkg)")
+        }
+
+        val vpnActive = isVpnTunnelActive(context)
+        if (vpnActive) {
+            reasons.add("Koneksi VPN atau tunnel virtual (tun/wg/ppp) terdeteksi aktif")
+        }
+
+        val proxyActive = isHttpOrSocksProxyActive(context)
+        if (proxyActive) {
+            reasons.add("Proxy HTTP/HTTPS atau SOCKS terkonfigurasi pada jaringan perangkat")
+        }
+
+        val userCa = hasUserInstalledCaCertificate()
+        if (userCa) {
+            reasons.add("Sertifikat CA pengguna (MITM / HttpCanary / mitmproxy) terpasang di perangkat")
+        }
+
         val debuggerAttached = Debug.isDebuggerConnected() || Debug.waitingForDebugger()
         if (debuggerAttached) {
             reasons.add("Debugger aktif terhubung ke proses aplikasi")
@@ -85,9 +132,69 @@ object TamperAndModDetector {
             isDebuggerAttached = debuggerAttached,
             isDebuggableBuild = debuggableFlag,
             isEmulator = emulator,
+            isVpnActive = vpnActive,
+            isProxyActive = proxyActive,
+            hasUserCaCert = userCa,
+            snifferPackage = snifferPkg,
             signatureSha256 = sha256,
             reasons = reasons.distinct()
         )
+    }
+
+    fun isVpnTunnelActive(context: Context): Boolean {
+        val cmHit = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching false
+            val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            if (activeCaps != null && (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || !activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))) {
+                return@runCatching true
+            }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+            }
+        }.getOrDefault(false)
+        if (cmHit) return true
+
+        return runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching false
+            while (ifaces.hasMoreElements()) {
+                val ni = ifaces.nextElement()
+                if (!ni.isUp || ni.interfaceAddresses.isEmpty()) continue
+                val n = ni.name.lowercase()
+                if (n.startsWith("tun") || n.startsWith("tap") || n.startsWith("ppp") || n.startsWith("pptp") || n.startsWith("wg") || n.startsWith("ipsec") || n.startsWith("utun")) {
+                    return@runCatching true
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    fun isHttpOrSocksProxyActive(context: Context): Boolean {
+        val sysProxy = listOf("http.proxyHost", "https.proxyHost", "socksProxyHost")
+            .any { !System.getProperty(it).isNullOrBlank() }
+        if (sysProxy) return true
+
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching false
+            val proxyInfo = cm.defaultProxy
+            proxyInfo != null && !proxyInfo.host.isNullOrBlank() && proxyInfo.port > 0
+        }.getOrDefault(false)
+    }
+
+    fun hasUserInstalledCaCertificate(): Boolean {
+        return runCatching {
+            val ks = KeyStore.getInstance("AndroidCAStore")
+            ks.load(null, null)
+            val aliases = ks.aliases()
+            while (aliases.hasMoreElements()) {
+                val alias = aliases.nextElement()
+                if (alias.startsWith("user:", ignoreCase = true)) {
+                    return@runCatching true
+                }
+            }
+            false
+        }.getOrDefault(false)
     }
 
     private fun hasHookingLibraryInMemory(): Boolean {

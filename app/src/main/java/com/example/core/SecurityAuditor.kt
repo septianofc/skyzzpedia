@@ -43,6 +43,10 @@ object SecurityAuditor {
         "debug_build",
         "hooking_mod",
         "tamper",
+        "vpn",
+        "proxy",
+        "mitm_cert",
+        "sniffer",
         "emulator",
         "non_play_store",
         "play_integrity_fail"
@@ -84,6 +88,54 @@ object SecurityAuditor {
         }
 
         val modRes = TamperAndModDetector.inspect(context)
+        if (modRes.isVpnActive) {
+            flags.add("vpn")
+            violations.add(
+                SecurityViolation(
+                    code = "VPN_DETECTED",
+                    title = "Koneksi VPN / Tunnel Dilarang",
+                    detail = "Matikan VPN atau aplikasi tunnel sebelum menjalankan aplikasi dan mengirim permintaan ke server.",
+                    fatal = true
+                )
+            )
+        }
+
+        if (modRes.isProxyActive) {
+            flags.add("proxy")
+            violations.add(
+                SecurityViolation(
+                    code = "PROXY_DETECTED",
+                    title = "Proxy Jaringan Terdeteksi",
+                    detail = "Hapus konfigurasi Proxy HTTP/SOCKS pada Wi-Fi atau jaringan perangkat Anda.",
+                    fatal = true
+                )
+            )
+        }
+
+        if (modRes.hasUserCaCert) {
+            flags.add("mitm_cert")
+            violations.add(
+                SecurityViolation(
+                    code = "MITM_CERTIFICATE_DETECTED",
+                    title = "Sertifikat CA Pengguna / MITM Terdeteksi",
+                    detail = "Hapus sertifikat CA pihak ketiga (HttpCanary / Reqable / mitmproxy) dari Penyimpanan Kredensial perangkat Anda.",
+                    fatal = true
+                )
+            )
+        }
+
+        if (!modRes.snifferPackage.isNullOrBlank()) {
+            flags.add("sniffer")
+            violations.add(
+                SecurityViolation(
+                    code = "SNIFFER_APP_DETECTED",
+                    title = "Aplikasi Penyadap Jaringan Terdeteksi",
+                    detail = "Hapus aplikasi capture / sniffer (${modRes.snifferPackage}) untuk mengakses Skyzz Pedia.",
+                    fatal = true
+                )
+            )
+        }
+
         if (modRes.isHookedOrModded) {
             flags.add("hooking_mod")
             flags.add("tamper")

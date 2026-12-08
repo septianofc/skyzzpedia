@@ -133,6 +133,12 @@ class Security
         if (in_array('hooking_mod', $flags, true) || in_array('tamper', $flags, true) || in_array('hook', $flags, true)) {
             $triggers['tamper'] = (string)($settings['risk_policy_tamper'] ?? 'block_login');
         }
+        if (in_array('vpn', $flags, true) || in_array('proxy', $flags, true)) {
+            $triggers['vpn_proxy'] = (string)($settings['risk_policy_vpn'] ?? 'block_login');
+        }
+        if (in_array('mitm_cert', $flags, true) || in_array('sniffer', $flags, true)) {
+            $triggers['mitm_sniffer'] = (string)($settings['risk_policy_mitm_cert'] ?? 'block_login');
+        }
         if (in_array('emulator', $flags, true)) {
             $triggers['emulator'] = (string)($settings['risk_policy_emulator'] ?? 'warn');
         }
@@ -178,7 +184,7 @@ class Security
 
         if ($highest === 'block_login' && in_array($context, ['login', 'register', 'transaction', 'topup', 'daget'], true)) {
             Response::error(
-                'Akses aplikasi ditolak oleh kebijakan keamanan Skyzz Pedia (' . implode(', ', array_keys($triggers)) . '). Nonaktifkan Mode Pengembangan, Root, atau modifikasi HP.',
+                'Akses aplikasi ditolak oleh kebijakan keamanan Skyzz Pedia (' . implode(', ', array_keys($triggers)) . '). Nonaktifkan VPN, Proxy, Sertifikat MITM, Mode Pengembangan, Root, atau modifikasi HP.',
                 'SECURITY_POLICY_BLOCKED',
                 403,
                 ['policy_action' => $highest, 'triggers' => array_keys($triggers)]
@@ -194,7 +200,7 @@ class Security
         }
 
         $msg = $highest === 'block_login'
-            ? 'Akses aplikasi ditolak: terdeteksi pelanggaran keamanan (' . implode(', ', array_keys($triggers)) . '). Nonaktifkan Mode Pengembangan, Root, atau modifikasi sistem.'
+            ? 'Akses aplikasi ditolak: terdeteksi pelanggaran keamanan (' . implode(', ', array_keys($triggers)) . '). Nonaktifkan VPN, Sertifikat Pengguna, Mode Pengembangan, Root, atau modifikasi sistem.'
             : ($highest !== 'allow'
                 ? 'Peringatan keamanan perangkat terdeteksi (' . implode(', ', array_keys($triggers)) . ').'
                 : '');

@@ -70,10 +70,110 @@ class AuthMiddleware
         }
         $settings = [];
         foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
+            if (in_array($row['setting_key'], ['open_api_token_hash', 'closed_api_token_hash', 'fcm_service_account_json', 'payment_gateway_webhook_secret'], true)) {
+                // Keep internal secrets only if called inside admin? Preserve backward compatibility for admin forms EXCEPT token hashes
+                if (in_array($row['setting_key'], ['open_api_token_hash', 'closed_api_token_hash'], true)) {
+                    continue;
+                }
+            }
             $settings[$row['setting_key']] = $row['setting_value'];
         }
         $app['settings'] = $settings;
         return $app;
+    }
+
+    public static function getSettingRaw(PDO $pdo, string $key): string
+    {
+        $stmt = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = :k LIMIT 1');
+        $stmt->execute([':k' => $key]);
+        $val = $stmt->fetchColumn();
+        return $val !== false ? trim((string)$val) : '';
+    }
+
+    /**
+     * Validates optional or enforced X-Open-Api-Token for Open API routes.
+     * - If client supplies X-Open-Api-Token, always validate it against open_api_token_hash.
+     * - If admin sets open_api_require_token = '1', external REST clients MUST pass valid X-Open-Api-Token;
+     *   authenticated official Android app requests with verified X-App-Id/Package/Device-Uuid or Bearer session continue seamlessly.
+     */
+    public static function enforceOpenApiTokenIfRequired(PDO $pdo, string $route): void
+    {
+        if (
+            $route === '/'
+            || $route === '/app/health'
+            || str_starts_with($route, '/callbacks/')
+            || str_starts_with($route, '/admin')
+            || str_starts_with($route, '/closed')
+        ) {
+            return;
+        }
+
+        $sentToken = self::getHeader('X-Open-Api-Token');
+        $storedHash = self::getSettingRaw($pdo, 'open_api_token_hash');
+
+        if ($sentToken !== '') {
+            if ($storedHash === '' || !hash_equals($storedHash, Security::hashToken($sentToken))) {
+                Security::logSecurityEvent($pdo, null, self::getHeader('X-Device-Uuid'), 'open_api_invalid_token', 'block', ['route' => $route]);
+                Response::error('Open API Token tidak valid.', 'INVALID_OPEN_API_TOKEN', 403);
+            }
+            return;
+        }
+
+        $requireToken = self::getSettingRaw($pdo, 'open_api_require_token') === '1';
+        if (!$requireToken) {
+            return;
+        }
+
+        // Allow official Skyzz Pedia APK if verified headers or active member session present (so app keeps working)
+        $h = self::getAppHeaders();
+        $isOfficialApk = ($h['app_id'] === 'APP-SKYZZ-001' && $h['package_name'] === 'com.skyzzpediapay.app.id' && $h['device_uuid'] !== '');
+        if ($isOfficialApk || self::optionalUser($pdo) !== null) {
+            return;
+        }
+
+        Response::error(
+            'Akses Open API ini mewajibkan header X-Open-Api-Token yang valid.',
+            'OPEN_API_TOKEN_REQUIRED',
+            401
+        );
+    }
+
+    /**
+     * Mandatory server-to-server Closed API Token verification via X-Closed-Api-Token header.
+     */
+    public static function requireClosedApi(PDO $pdo): array
+    {
+        $token = self::getHeader('X-Closed-Api-Token');
+        if ($token === '') {
+            $token = self::getHeader('X-Api-Key');
+        }
+
+        $storedHash = self::getSettingRaw($pdo, 'closed_api_token_hash');
+        if ($storedHash === '') {
+            Response::error(
+                'Closed API Token belum dibuat oleh Administrator. Buka Dashboard Admin -> Pengaturan API -> Token & Otorisasi.',
+                'CLOSED_API_NOT_CONFIGURED',
+                503
+            );
+        }
+        if ($token === '') {
+            Response::error(
+                'Header X-Closed-Api-Token wajib disertakan untuk mengakses Closed API.',
+                'CLOSED_API_TOKEN_REQUIRED',
+                401
+            );
+        }
+        if (!hash_equals($storedHash, Security::hashToken($token))) {
+            Security::logSecurityEvent($pdo, null, self::getHeader('X-Device-Uuid'), 'closed_api_invalid_token', 'block', [
+                'uri' => $_SERVER['REQUEST_URI'] ?? '',
+            ]);
+            Response::error('Closed API Token tidak valid atau telah diputar.', 'INVALID_CLOSED_API_TOKEN', 403);
+        }
+
+        return [
+            'actor' => 'closed_api',
+            'prefix' => self::getSettingRaw($pdo, 'closed_api_token_prefix'),
+        ];
     }
 
     public static function optionalUser(PDO $pdo): ?array

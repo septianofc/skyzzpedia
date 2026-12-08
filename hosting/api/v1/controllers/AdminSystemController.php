@@ -661,6 +661,46 @@ class AdminSystemController
         Response::ok(['cleared' => $target], 'Log berhasil dibersihkan');
     }
 
+    /** POST /api/v1/admin/tokens/rotate */
+    public static function rotateApiTokens(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['super_admin', 'admin'], true);
+        $b = Response::jsonBody();
+        $target = strtolower(trim((string)($b['target'] ?? 'both')));
+        if (!in_array($target, ['open', 'closed', 'both'], true)) {
+            Response::error('Target token harus open, closed, atau both', 'INVALID_TOKEN_TARGET', 422);
+        }
+
+        $upsert = $pdo->prepare(
+            'INSERT INTO app_settings (setting_key, setting_value, setting_group) VALUES (:k, :v, "api_tokens")
+             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
+        );
+
+        $issued = [];
+        if ($target === 'open' || $target === 'both') {
+            $rawOpen = 'skz_open_' . bin2hex(random_bytes(20));
+            $prefixOpen = substr($rawOpen, 0, 14) . '...' . substr($rawOpen, -4);
+            $upsert->execute([':k' => 'open_api_token_hash', ':v' => Security::hashToken($rawOpen)]);
+            $upsert->execute([':k' => 'open_api_token_prefix', ':v' => $prefixOpen]);
+            $issued['open_api_token'] = $rawOpen;
+            $issued['open_api_token_prefix'] = $prefixOpen;
+        }
+        if ($target === 'closed' || $target === 'both') {
+            $rawClosed = 'skz_closed_' . bin2hex(random_bytes(24));
+            $prefixClosed = substr($rawClosed, 0, 16) . '...' . substr($rawClosed, -4);
+            $upsert->execute([':k' => 'closed_api_token_hash', ':v' => Security::hashToken($rawClosed)]);
+            $upsert->execute([':k' => 'closed_api_token_prefix', ':v' => $prefixClosed]);
+            $issued['closed_api_token'] = $rawClosed;
+            $issued['closed_api_token_prefix'] = $prefixClosed;
+        }
+        if (array_key_exists('open_api_require_token', $b)) {
+            $upsert->execute([':k' => 'open_api_require_token', ':v' => !empty($b['open_api_require_token']) ? '1' : '0']);
+        }
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'api_token_rotate', 'Generate/Putar API Token (' . $target . ')');
+        Response::ok($issued, 'Token API baru diterbitkan. Salin sekarang — token mentah hanya ditampilkan sekali.');
+    }
+
     public static function bumpAppCacheId(PDO $pdo): string
     {
         $newCache = 'skyzz-' . date('YmdHis') . '-' . substr(bin2hex(random_bytes(2)), 0, 4);

@@ -699,6 +699,8 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('risk_policy_dev_mode', 'block_login', 'security'),
 ('risk_policy_debugger', 'block_login', 'security'),
 ('risk_policy_tamper', 'block_login', 'security'),
+('risk_policy_vpn', 'block_login', 'security'),
+('risk_policy_mitm_cert', 'block_login', 'security'),
 ('risk_policy_emulator', 'warn', 'security'),
 ('risk_policy_play_integrity', 'warn', 'security'),
 ('risk_policy_integrity_fail', 'warn', 'security'),
@@ -707,6 +709,7 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('apk_expected_sha256', '', 'security'),
 ('assetlinks_sha256_fingerprints', '', 'deeplink'),
 ('cache_enabled', '1', 'api'),
+('open_api_require_token', '0', 'api_tokens'),
 ('theme_mode', 'system', 'theme'),
 ('home_page_id', 'beranda', 'api'),
 ('point_name', 'Skyzz Coin', 'api'),
@@ -798,7 +801,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     <div class="row"><div><span class="pill">{{nama_aplikasi}}</span><div class="sal">Rp {{saldo_user}}</div><div style="font-size:12.5px;opacity:.9">Halo, {{nama_user}} • {{nama_poin}}: {{poin_member}}</div></div><span class="pill o">{{nama_membership}}</span></div>
     <div class="qa">
       <button onclick="Skyzz.openPage(\'topup\',\'{}\')">＋<br>Top Up</button>
-      <button onclick="Skyzz.switchTab(\'qris\')">⊞<br>QRIS</button>
+      <button onclick="Skyzz.openPage(\'mutasi\',\'{}\')">⇅<br>Mutasi</button>
       <button onclick="Skyzz.switchTab(\'riwayat\')">≡<br>Riwayat</button>
       <button onclick="Skyzz.openPage(\'produk\',\'{}\')">⚡<br>PPOB</button>
     </div>
@@ -825,14 +828,14 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     .chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}.ch{padding:6px 12px;border-radius:99px;border:1px solid var(--bd);background:var(--card);color:var(--ink);font-size:12px;font-weight:700}
   </style>
   <h3 style="margin:0 0 10px">Riwayat Transaksi</h3>
-  <div class="chips"><button class="ch" onclick="loadTrx(\'all\')">Semua</button><button class="ch" onclick="loadTrx(\'success\')">Sukses</button><button class="ch" onclick="loadTrx(\'pending\')">Proses</button><button class="ch" onclick="loadTrx(\'failed\')">Gagal</button></div>
+  <div class="chips"><button class="ch" onclick="loadTrx(\'all\')">Semua</button><button class="ch" onclick="loadTrx(\'success\')">Sukses</button><button class="ch" onclick="loadTrx(\'pending\')">Proses</button><button class="ch" onclick="loadTrx(\'failed\')">Gagal</button><button class="ch" onclick="Skyzz.openPage(\'mutasi\',\'{}\')">Mutasi Saldo</button></div>
   <div id="tlist"><div class="card mut">Memuat riwayat transaksi...</div></div>
   <script>
     function loadTrx(st){Skyzz.api("GET","/transactions?status="+st,"","onTrx");}
-    window.onTrx=function(raw){var r=JSON.parse(raw),l=(r.success&&r.data)?r.data:[];tlist.innerHTML=l.length?l.map(function(t){return "<div class=card><div class=row><b>"+t.product_name+"</b><span style=font-size:11px;font-weight:700;color:var(--p)>"+t.status.toUpperCase()+"</span></div><div class=row style=margin-top:6px><span class=mut>"+t.ref_id+" • "+t.destination+"</span><b>Rp "+Number(t.total_amount).toLocaleString("id-ID")+"</b></div>"+(t.serial_number?"<div style=margin-top:5px;font-family:monospace;font-size:12px;color:#10B981>SN: "+t.serial_number+"</div>":"")+"</div>"}).join(""):"<div class=card style=text-align:center;padding:24px><b>Belum ada transaksi</b><p class=mut>Transaksi Anda akan tampil otomatis di sini.</p></div>";};
+    window.onTrx=function(raw){var r=JSON.parse(raw),l=(r.success&&r.data)?r.data:[];tlist.innerHTML=l.length?l.map(function(t){return "<div class=card style=cursor:pointer onclick=Skyzz.openNative(\'trx_detail\',\'"+t.ref_id+"\')><div class=row><b>"+t.product_name+"</b><span style=font-size:11px;font-weight:700;color:var(--p)>"+t.status.toUpperCase()+"</span></div><div class=row style=margin-top:6px><span class=mut>"+t.ref_id+" • "+t.destination+"</span><b>Rp "+Number(t.total_amount).toLocaleString("id-ID")+"</b></div>"+(t.serial_number?"<div style=margin-top:5px;font-family:monospace;font-size:12px;color:#10B981>SN: "+t.serial_number+"</div>":"")+"<div class=row style=margin-top:8px;padding-top:6px;border-top:1px dashed var(--bd)><span class=mut>"+(t.created_at||"")+"</span><span style=font-size:11.5px;font-weight:700;color:var(--p)>Detail &amp; Cetak Struk ›</span></div></div>"}).join(""):"<div class=card style=text-align:center;padding:24px><b>Belum ada transaksi</b><p class=mut>Transaksi Anda akan tampil otomatis di sini.</p></div>";};
     loadTrx("all");
   </script>',
-  1, 'page-riwayat-v1', 0, '["transactions.read"]'
+  1, 'page-riwayat-v2', 0, '["transactions.read"]'
 ),
 (
   'qris', 'QRIS Skyzz Pedia', 'unified_code',
@@ -882,7 +885,8 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
   </style>
   <div class="hero"><div style="font-size:12px;opacity:.85">{{nama_membership}} • {{status_login}}</div><h2 style="margin:4px 0">{{nama_user}}</h2><div style="font-size:13px">Saldo: Rp {{saldo_user}} • {{nama_poin}}: {{poin_member}} • Ref: {{kode_referral}}</div></div>
   <div class="row" onclick="Skyzz.openPage(\'login\',\'{}\')"><span>Masuk / Daftar Member</span><span>›</span></div>
-  <div class="row" onclick="Skyzz.openPage(\'topup\',\'{}\')"><span>Top Up Saldo &amp; Mutasi</span><span>›</span></div>
+  <div class="row" onclick="Skyzz.openPage(\'topup\',\'{}\')"><span>Top Up Saldo</span><span>›</span></div>
+  <div class="row" onclick="Skyzz.openPage(\'mutasi\',\'{}\')"><span>Mutasi Saldo (Ledger Dompet)</span><span>›</span></div>
   <div class="row" onclick="Skyzz.openPinSetup()"><span>PIN Aplikasi, PIN Transaksi &amp; Biometrik</span><span>›</span></div>
   <div class="row" onclick="Skyzz.openPage(\'notifikasi\',\'{}\')"><span>Notifikasi &amp; Pengumuman</span><span>›</span></div>
   <div class="row" onclick="Skyzz.openPage(\'privacy-policy\',\'{}\')"><span>Kebijakan Privasi</span><span>›</span></div>
@@ -1052,6 +1056,27 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
   <h1>Kebijakan Layanan {{nama_aplikasi}}</h1>
   <p>Pastikan nomor tujuan dan nominal produk benar sebelum konfirmasi. Transaksi gagal dari provider H2H dikembalikan otomatis ke saldo member sesuai aturan rekonsiliasi server.</p>',
   1, 'page-terms-v1', 0, '[]'
+),
+(
+  'mutasi', 'Mutasi Saldo', 'unified_code',
+  '<style>
+    :root{--p:{{warna_utama}};--pd:{{warna_gelap}};--bg:#F4F8FC;--card:#fff;--ink:#0F1F33;--mut:#5D7086;--bd:#E2EBF4}
+    @media(prefers-color-scheme:dark){:root{--bg:#091422;--card:#102236;--ink:#F1F6FC;--mut:#9CB0C5;--bd:#1E3650}}
+    body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+    .hero{background:linear-gradient(135deg,var(--p),var(--pd));color:#fff;border-radius:18px;padding:16px;margin-bottom:12px}
+    .card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:13px;margin-bottom:9px}
+    .row{display:flex;justify-content:space-between;align-items:center;gap:8px}.mut{color:var(--mut);font-size:12px}
+    .chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}.ch{padding:6px 12px;border-radius:99px;border:1px solid var(--bd);background:var(--card);color:var(--ink);font-size:12px;font-weight:700;white-space:nowrap}
+  </style>
+  <div class="hero"><div style="font-size:12px;opacity:.85">Saldo Aktif Dompet</div><h2 id="bal" style="margin:4px 0">Rp {{saldo_user}}</h2><div id="pts" style="font-size:12px;opacity:.9">{{nama_poin}}: {{poin_member}}</div></div>
+  <div class="chips"><button class="ch" onclick="loadMut(\'all\')">Semua</button><button class="ch" onclick="loadMut(\'credit\')">Masuk (+)</button><button class="ch" onclick="loadMut(\'debit\')">Keluar (-)</button><button class="ch" onclick="loadMut(\'topup\')">Top Up</button><button class="ch" onclick="loadMut(\'debit_trx\')">Transaksi</button><button class="ch" onclick="loadMut(\'refund\')">Refund</button></div>
+  <div id="mlist"><div class="card mut">Memuat mutasi saldo...</div></div>
+  <script>
+    function loadMut(tp){Skyzz.api("GET","/wallet/history?type="+encodeURIComponent(tp),"","onMut");}
+    window.onMut=function(raw){var r=JSON.parse(raw);if(!r.success||!r.data){mlist.innerHTML="<div class=card mut>"+(r.message||"Silakan login untuk melihat mutasi saldo.")+"</div>";return;}bal.textContent="Rp "+Number(r.data.balance||0).toLocaleString("id-ID");pts.textContent="{{nama_poin}}: "+Number(r.data.points||0).toLocaleString("id-ID");var l=r.data.ledgers||[];mlist.innerHTML=l.length?l.map(function(x){var plus=Number(x.amount)>=0;var clk=(x.reference_id&&x.reference_id.indexOf("TRX")===0)?" onclick=Skyzz.openNative(\'trx_detail\',\'"+x.reference_id+"\') style=cursor:pointer":"";return "<div class=card"+clk+"><div class=row><b>"+(x.description||x.type)+"</b><b style=color:"+(plus?"#10B981":"#EF4444")+">"+(plus?"+":"-")+"Rp "+Math.abs(Number(x.amount)).toLocaleString("id-ID")+"</b></div><div class=row style=margin-top:5px><span class=mut>"+(x.reference_id||x.type)+" • "+x.created_at+"</span><span class=mut>Rp "+Number(x.balance_before).toLocaleString("id-ID")+" → Rp "+Number(x.balance_after).toLocaleString("id-ID")+"</span></div></div>"}).join(""):"<div class=card style=text-align:center;padding:24px><b>Belum ada mutasi saldo</b><p class=mut>Mutasi saldo masuk &amp; keluar akan tampil otomatis di sini.</p></div>";};
+    loadMut("all");
+  </script>',
+  1, 'page-mutasi-v1', 1, '["wallet.topup"]'
 );
 
 SET FOREIGN_KEY_CHECKS = 1;

@@ -371,6 +371,42 @@ class AdminController
         }
     }
 
+    /** POST /api/v1/admin/points/adjust */
+    public static function adjustPoints(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'admin'], true);
+        $b = Response::jsonBody();
+        $userId = (int)($b['user_id'] ?? 0);
+        $direction = ($b['direction'] ?? 'credit') === 'debit' ? -1 : 1;
+        $points = abs((int)($b['points'] ?? $b['amount'] ?? 0));
+        $reason = trim((string)($b['reason'] ?? $b['note'] ?? 'Penyesuaian poin oleh admin'));
+
+        if ($userId <= 0 || $points <= 0) {
+            Response::error('User ID dan jumlah poin wajib lebih dari 0', 'INVALID_POINTS_INPUT', 422);
+        }
+        $uStmt = $pdo->prepare('SELECT id, full_name FROM users WHERE id = :id LIMIT 1');
+        $uStmt->execute([':id' => $userId]);
+        $u = $uStmt->fetch();
+        if (!$u) {
+            Response::error('Pengguna tidak ditemukan', 'USER_NOT_FOUND', 404);
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $ref = 'ADM-PTS-' . Security::generateRefId('PT');
+            $after = WalletService::addPoints($pdo, $userId, $direction * $points, $reason, $ref);
+            $pdo->commit();
+            AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'points_adjust', "User #{$userId} " . ($direction > 0 ? '+' : '-') . "{$points} poin ({$reason})");
+            Response::ok(['user_id' => $userId, 'points_after' => $after, 'delta' => $direction * $points], 'Poin member berhasil diperbarui');
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Security::logError($pdo, 'admin_points_adjust', $e->getMessage(), ['user_id' => $userId]);
+            Response::error('Gagal memperbarui poin member', 'POINTS_ADJUST_FAILED', 500);
+        }
+    }
+
     /** POST /api/v1/admin/memberships/save */
     public static function saveMembership(PDO $pdo): never
     {

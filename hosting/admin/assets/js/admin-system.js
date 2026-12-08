@@ -325,59 +325,130 @@
     ]);
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Pengaturan REST API, Webhook & Cache' })]), form]));
 
-    const sampleCurl = `curl -s "${apiBase}/products?category_id=1" \\\n  -H "X-App-Id: APP-SKYZZ-001" \\\n  -H "X-App-Package: com.skyzzpediapay.app.id" \\\n  -H "X-App-Version: v1.0.0.0" \\\n  -H "X-App-Version-Code: 1" \\\n  -H "X-Device-Uuid: AND-DEVICE-UUID"`;
-    const sampleJs = `// Di dalam Custom Page (HTML/JS WebView APK):\nwindow.onProdukReady = function(raw) {\n  var res = JSON.parse(raw);\n  if (res.success) console.log(res.data);\n};\nSkyzz.api("GET", "/products?category_id=1", "", "onProdukReady");`;
+    // Token Manager Card (Open API Token + Closed API Token)
+    const tokenOutOpen = el('input', { type: 'text', readonly: 'readonly', placeholder: 'Klik Generate untuk melihat Open API Token baru sekali...' });
+    const tokenOutClosed = el('input', { type: 'text', readonly: 'readonly', placeholder: 'Klik Generate untuk melihat Closed API Token baru sekali...' });
+    const requireOpenChk = el('input', { type: 'checkbox', checked: st.open_api_require_token === '1' });
 
-    const curlArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:110px' });
+    const rotateToken = async (target) => {
+      try {
+        const r = await api('/admin/tokens/rotate', {
+          method: 'POST',
+          json: { target, open_api_require_token: requireOpenChk.checked },
+        });
+        if (r.data?.open_api_token) tokenOutOpen.value = r.data.open_api_token;
+        if (r.data?.closed_api_token) tokenOutClosed.value = r.data.closed_api_token;
+        toast(r.message || 'Token API diterbitkan');
+        await refreshData();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Manajemen Token Open API & Closed API (Otorisasi Server)' }),
+        pill(st.closed_api_token_prefix ? 'Closed Token Aktif' : 'Belum Ada Closed Token', st.closed_api_token_prefix ? 'ok' : 'warn'),
+      ]),
+      el('p', { class: 'muted', text: 'Admin wajib menerbitkan Closed API Token (header X-Closed-Api-Token) untuk mengizinkan server eksternal/bot mengakses rute /api/v1/closed/*. Open API Token (header X-Open-Api-Token) mengamankan akses klien eksternal ke Open API tanpa mengganggu APK resmi.' }),
+      el('div', { class: 'form-row', style: 'margin-bottom:10px' }, [
+        el('div', { class: 'field' }, [
+          el('label', { text: `Open API Token (${st.open_api_token_prefix || 'Belum dibuat'})` }),
+          el('div', { class: 'btn-group' }, [
+            tokenOutOpen,
+            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { if (!tokenOutOpen.value) return toast('Generate Open Token dulu', 'err'); navigator.clipboard?.writeText(tokenOutOpen.value); toast('Open API Token disalin'); } }),
+            el('button', { type: 'button', class: 'btn btn-primary btn-sm', text: 'Generate / Putar Open Token', onClick: () => rotateToken('open') }),
+          ]),
+        ]),
+        el('div', { class: 'field' }, [
+          el('label', { text: `Closed API Token (${st.closed_api_token_prefix || 'Belum dibuat — WAJIB untuk /closed/*'})` }),
+          el('div', { class: 'btn-group' }, [
+            tokenOutClosed,
+            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { if (!tokenOutClosed.value) return toast('Generate Closed Token dulu', 'err'); navigator.clipboard?.writeText(tokenOutClosed.value); toast('Closed API Token disalin'); } }),
+            el('button', { type: 'button', class: 'btn btn-accent btn-sm', text: 'Generate / Putar Closed Token', onClick: () => rotateToken('closed') }),
+          ]),
+        ]),
+      ]),
+      el('div', { class: 'btn-group' }, [
+        el('label', { class: 'check-wrap' }, [requireOpenChk, el('span', { text: 'Wajibkan X-Open-Api-Token untuk klien eksternal di luar APK resmi' })]),
+        el('button', {
+          type: 'button', class: 'btn btn-outline btn-sm', text: 'Simpan Mode Open Token',
+          onClick: async () => {
+            try {
+              await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'api_tokens', settings: { open_api_require_token: requireOpenChk.checked ? '1' : '0' } } });
+              toast('Kebijakan Open API Token disimpan');
+              await refreshData();
+            } catch (e) { toast(e.message, 'err'); }
+          },
+        }),
+        el('button', { type: 'button', class: 'btn btn-danger btn-sm', text: 'Putar Keduanya Sekaligus', onClick: () => rotateToken('both') }),
+      ]),
+    ]));
+
+    const sampleCurl = `curl -s "${apiBase}/products?category_id=1" \\\n  -H "X-App-Id: APP-SKYZZ-001" \\\n  -H "X-App-Package: com.skyzzpediapay.app.id" \\\n  -H "X-Open-Api-Token: skz_open_TOKEN_ANDA" \\\n  -H "X-Device-Uuid: AND-DEVICE-UUID"`;
+    const sampleClosedCurl = `curl -X POST "${apiBase}/closed/wallets/adjust" \\\n  -H "Content-Type: application/json" \\\n  -H "X-Closed-Api-Token: skz_closed_TOKEN_RAHASIA" \\\n  -d '{"user_id":1,"direction":"credit","amount":50000,"note":"Topup via Bot WA"}'`;
+    const sampleJs = `// Di dalam Custom Page (HTML/CSS/JS di WebView APK):\nwindow.onTrxReady = function(raw) {\n  var res = JSON.parse(raw);\n  if (res.success) console.log(res.data);\n};\nSkyzz.api("GET", "/transactions?status=all", "", "onTrxReady");\n\n// Buka Detail & Cetak Struk Reseller:\n// Skyzz.openNative("trx_detail", "TRX261208ABCDEF");\n// Buka Halaman Mutasi Saldo:\n// Skyzz.openPage("mutasi", "{}");`;
+
+    const curlArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:115px' });
     curlArea.value = sampleCurl;
-    const jsArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:110px' });
+    const closedCurlArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:115px' });
+    closedCurlArea.value = sampleClosedCurl;
+    const jsArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:115px' });
     jsArea.value = sampleJs;
 
-    const testPathInput = el('input', { type: 'text', value: '/categories', placeholder: '/categories' });
-    const testOut = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:120px' });
+    const testPathInput = el('input', { type: 'text', value: '/categories', placeholder: '/categories atau /closed/ping' });
+    const testClosedTokInput = el('input', { type: 'password', placeholder: 'X-Closed-Api-Token (jika uji /closed/*)' });
+    const testOut = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:130px' });
     testOut.value = 'Klik "Uji GET Endpoint" untuk melihat respons JSON langsung dari server.';
 
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: 'Cara Hit REST API & Header Wajib APK' }),
+        el('h3', { text: 'Cara Hit REST API, Header Wajib & Tester Interaktif' }),
         pill('Base URL: ' + apiBase, 'info'),
       ]),
-      el('p', { class: 'muted', text: 'Setiap request dari APK atau klien REST wajib mengirimkan JSON dengan Content-Type: application/json serta header identitas aplikasi agar policy keamanan & cache bekerja akurat.' }),
+      el('p', { class: 'muted', text: 'Setiap request wajib mengirimkan Content-Type: application/json serta header sesuai jenis API (Open API vs Closed API).' }),
       makeTable(['Header HTTP', 'Nilai Contoh', 'Wajib Pada'], [
-        ['X-App-Id', 'APP-SKYZZ-001', 'Semua request APK'],
-        ['X-App-Package', 'com.skyzzpediapay.app.id', 'Semua request APK'],
-        ['X-App-Version / Code', 'v1.0.0.0 / 1', 'Cek versi & force update'],
-        ['X-Device-Uuid', 'AND-XXXXXXXX', 'Device/FCM registration & risk policy'],
-        ['Authorization', 'Bearer <access_token>', 'Semua endpoint member & admin'],
-        ['X-Idempotency-Key', '<uuid-unik-request>', 'POST /transactions, /daget/*/claim (cegah double debit)'],
-        ['X-CSRF-Token', '<csrf_token_admin>', 'Semua mutasi POST/DELETE pada /admin/* (Khusus Admin)'],
+        ['X-Open-Api-Token', 'skz_open_xxxx...', 'Open API klien eksternal (opsional jika toggle nonaktif; APK resmi terverifikasi otomatis)'],
+        ['X-Closed-Api-Token', 'skz_closed_xxxx...', 'WAJIB untuk semua endpoint server-to-server /api/v1/closed/*'],
+        ['X-App-Id / X-App-Package', 'APP-SKYZZ-001 / com.skyzzpediapay.app.id', 'Semua request APK & Custom Page'],
+        ['X-Device-Uuid', 'AND-XXXXXXXX', 'Device/FCM registration & pengecekan keamanan perangkat'],
+        ['Authorization', 'Bearer <access_token>', 'Endpoint member (/transactions, /wallet/history, /auth/me) & admin web (/admin/*)'],
+        ['X-Idempotency-Key', '<uuid-unik-request>', 'POST /transactions, /daget/*/claim, /closed/wallets/adjust (cegah double debit)'],
+        ['X-CSRF-Token', '<csrf_token_admin>', 'Semua mutasi POST/DELETE pada Dashboard Admin (/admin/*)'],
       ]),
-      el('div', { class: 'form-row', style: 'margin-top:12px' }, [
+      el('div', { class: 'form-row-3', style: 'margin-top:12px' }, [
         el('div', { class: 'field' }, [
-          el('label', { text: 'Contoh cURL REST API' }),
+          el('label', { text: 'Contoh cURL Open API' }),
           curlArea,
-          el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin cURL', onClick: () => { navigator.clipboard?.writeText(sampleCurl); toast('cURL disalin'); } }),
+          el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin Open cURL', onClick: () => { navigator.clipboard?.writeText(sampleCurl); toast('Open cURL disalin'); } }),
         ]),
         el('div', { class: 'field' }, [
-          el('label', { text: 'Contoh Pemanggilan dari Custom Page (Skyzz Bridge)' }),
+          el('label', { text: 'Contoh cURL Closed API' }),
+          closedCurlArea,
+          el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin Closed cURL', onClick: () => { navigator.clipboard?.writeText(sampleClosedCurl); toast('Closed cURL disalin'); } }),
+        ]),
+        el('div', { class: 'field' }, [
+          el('label', { text: 'Contoh Custom Page (Skyzz JS Bridge)' }),
           jsArea,
-          el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin Kode JS Bridge', onClick: () => { navigator.clipboard?.writeText(sampleJs); toast('Snippet Skyzz.api() disalin'); } }),
+          el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin JS Bridge', onClick: () => { navigator.clipboard?.writeText(sampleJs); toast('Snippet JS Bridge disalin'); } }),
         ]),
       ]),
-      el('div', { class: 'form-row', style: 'margin-top:12px;align-items:end' }, [
-        el('div', { class: 'field' }, [el('label', { text: 'Uji Endpoint GET Terbuka (/api/v1 + path)' }), testPathInput]),
+      el('div', { class: 'form-row-3', style: 'margin-top:12px;align-items:end' }, [
+        el('div', { class: 'field' }, [el('label', { text: 'Path GET (/categories atau /closed/ping)' }), testPathInput]),
+        el('div', { class: 'field' }, [el('label', { text: 'Token (jika menguji /closed/*)' }), testClosedTokInput]),
         el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
           el('button', {
             type: 'button', class: 'btn btn-primary btn-sm', text: 'Uji GET Endpoint',
             onClick: async () => {
               const p = testPathInput.value.trim();
               if (!p.startsWith('/')) return toast('Path harus diawali /', 'err');
-              if (p.startsWith('/admin')) return toast('Uji ini khusus Open GET endpoint; gunakan modul menu admin untuk /admin/*', 'err');
+              if (p.startsWith('/admin')) return toast('Gunakan menu dashboard untuk rute /admin/*', 'err');
               testOut.value = 'Memanggil ' + apiBase + p + '...';
               try {
-                const resp = await fetch('/api/v1' + p, { headers: { 'X-App-Id': 'APP-SKYZZ-001' } });
+                const headers = { 'X-App-Id': 'APP-SKYZZ-001' };
+                if (testClosedTokInput.value.trim()) headers['X-Closed-Api-Token'] = testClosedTokInput.value.trim();
+                if (tokenOutOpen.value.trim()) headers['X-Open-Api-Token'] = tokenOutOpen.value.trim();
+                const resp = await fetch('/api/v1' + p, { headers });
                 const txt = await resp.text();
-                testOut.value = `HTTP ${resp.status}\n` + txt.slice(0, 1500);
+                testOut.value = `HTTP ${resp.status}\n` + txt.slice(0, 2000);
               } catch (e) {
                 testOut.value = 'Error: ' + e.message;
               }
@@ -388,39 +459,112 @@
       testOut,
     ]));
 
-    ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [
-        el('h3', { text: 'OPEN API — Endpoint Terbuka untuk APK & Custom Pages' }),
-        pill('AMAN UNTUK CLIENT APK', 'ok'),
-      ]),
-      el('p', { class: 'muted', text: 'Endpoint di bawah ini boleh dipanggil oleh APK Kotlin maupun Custom Page HTML/JS via Skyzz.api() sesuai hak akses autentikasi member.' }),
-      makeTable(['Method & Endpoint', 'Akses', 'Permission Scope', 'Kegunaan'], [
-        ['GET /app/health & GET /app/config', pill('Publik', 'ok'), 'public', 'Cek kesehatan server, tema, navigasi, version control & profil'],
-        ['GET /pages/{page_id}', pill('Publik / Member', 'info'), 'pages.read', 'Render Custom Page HTML/CSS/JS + Shortcode'],
-        ['GET /categories & GET /products', pill('Publik', 'ok'), 'categories.read, products.read', 'Katalog kategori & daftar produk PPOB'],
-        ['GET /payment-methods & GET /notifications', pill('Publik / Member', 'info'), 'payment_methods.read, notifications.read', 'Metode bayar/QRIS & daftar notifikasi'],
-        ['POST /device/fcm-token', pill('Publik / Member', 'ok'), 'device.register', 'Registrasi Device UUID & Token FCM'],
-        ['POST /auth/register, /login, /google, /refresh', pill('Auth', 'info'), 'auth.*', 'Autentikasi akun member, token JWT/session & banding'],
-        ['GET /auth/me, /membership, /referral', pill('Bearer Member', 'warn'), 'member.read', 'Profil, saldo, poin, tier membership & komisi referral'],
-        ['POST /transactions & GET /transactions', pill('Bearer Member', 'warn'), 'transactions.create, transactions.read', 'Checkout PPOB (harga dihitung server!), riwayat, struk & rekap'],
-        ['POST /wallet/topup & GET /wallet/history', pill('Bearer Member', 'warn'), 'wallet.topup', 'Buat top up saldo, upload bukti & mutasi dompet'],
-        ['GET /daget/{code} & POST /daget/{code}/claim', pill('Bearer Member', 'warn'), 'daget.read, daget.claim', 'Cek & klaim tautan saldo Skyzz Daget atomik'],
-      ]),
-    ]));
+    // Complete Open API Documentation Table with Request/Response specs
+    const openApiSpecs = [
+      ['GET /app/health & GET /app/config', 'Publik / App', '-', 'Cek status server, tema, navigasi bawah, version control, risk policy, pengumuman & profil user.'],
+      ['GET /pages/{page_id}', 'Publik / Member', 'Query params bebas (?category_id=1)', 'Ambil rendered_html Custom Page + query_params + shortcodes dari server.'],
+      ['POST /device/fcm-token', 'Publik / Member', '{"device_uuid","fcm_token","device_name","os_version"}', 'Simpan ID Device (wajib tersimpan meski FCM kosong) & Token FCM ke tabel firebase_devices.'],
+      ['GET /notifications & /notifications/pending?since_id=0', 'Publik / Member', 'Header X-Device-Uuid', 'Ambil daftar notifikasi built-in berdasarkan user_id / membership / device_uuid / all.'],
+      ['POST /auth/login, /auth/register, /auth/google, /auth/refresh', 'Auth', '{"identifier","password"} / {"id_token"}', 'Login member mengembalikan access_token, refresh_token, user, wallet.'],
+      ['GET /auth/me & POST /auth/profile', 'Bearer Member', '{"full_name","phone"}', 'Ambil profil + saldo + poin terbaru atau ubah nama/HP member.'],
+      ['POST /auth/pin & POST /auth/verify-pin', 'Bearer Member', '{"pin_type":"app|trx","pin":"123456"}', 'Atur atau verifikasi PIN 6-digit aplikasi / PIN transaksi.'],
+      ['GET /categories & GET /products?category_id=&q=&popular=1', 'Publik', 'Query filter opsional', 'Katalog kategori & daftar produk PPOB beserta harga jual resmi server.'],
+      ['POST /transactions', 'Bearer Member', '{"product_id":1,"destination":"0812...","payment_method_code":"SALDO"}', 'Buat transaksi PPOB baru (harga/diskon dihitung server, butuh X-Idempotency-Key).'],
+      ['GET /transactions?status=all|success|pending|failed', 'Bearer Member', 'Query status', 'Riwayat transaksi member lengkap dengan ref_id, sn, total_amount, destination, status.'],
+      ['GET /transactions/{refId} & /transactions/{refId}/receipt', 'Bearer Member', 'Path param refId / ID', 'Detail transaksi lengkap + log status + payload struk cetak Reseller.'],
+      ['GET /transactions/recap?period=today|month|all', 'Bearer Member', 'Query period', 'Rekap jumlah sukses/proses/gagal, total belanja, total penghematan.'],
+      ['POST /transactions/{refId}/proof & /cancel', 'Bearer Member', 'Multipart image / JSON', 'Upload bukti transfer transaksi manual atau batalkan transaksi waiting_payment.'],
+      ['GET /wallet/history?type=all|credit|debit|topup|debit_trx|refund&q=', 'Bearer Member', 'Query type, q, limit', 'Mutasi saldo dompet lengkap (balance_before -> balance_after) & riwayat top up terbaru.'],
+      ['POST /wallet/topup & GET /wallet/topups & /{id}/receipt', 'Bearer Member', '{"amount":50000,"payment_method_code":"QRIS"}', 'Buat invoice top up, lihat detail/daftar topup, atau upload bukti bayar (/wallet/topup/{id}/proof).'],
+      ['POST /points/convert', 'Bearer Member', '{"points":100}', 'Tukar Poin Loyalitas member menjadi saldo dompet utama.'],
+      ['GET /daget/{code} & POST /daget/{code}/claim & /daget/create', 'Bearer Member', '{"pin":""} / {"title","total_amount","max_recipients"}', 'Cek, klaim, atau bagikan tautan saldo Skyzz Daget.'],
+    ];
 
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: 'CLOSED / TERLARANG API — Blokir dari Client APK & JS' }),
-        pill('KHUSUS SERVER ADMIN & WEBHOOK', 'err'),
+        el('h3', { text: 'DOKUMENTASI LENGKAP OPEN API (APK & Custom Page)' }),
+        pill('Prefix: ' + apiBase, 'ok'),
       ]),
-      el('p', { class: 'muted', text: 'Endpoint berikut DILARANG dipanggil dari aplikasi Android member, Custom Page JS, atau browser pihak ketiga tanpa otorisasi server. Semua dilindungi RBAC admin, CSRF Token, atau HMAC signature.' }),
-      makeTable(['Method & Endpoint Terlarang', 'Mekanisme Proteksi', 'Alasan Keamanan'], [
-        ['POST/DELETE /admin/* (semua rute admin)', 'Admin Bearer + Role RBAC + X-CSRF-Token', 'Kontrol penuh database, produk, member, halaman & konfigurasi'],
-        ['POST /admin/wallets/adjust', 'Role Finance/Admin + X-CSRF-Token', 'Cegah manipulasi/topup saldo ilegal dari sisi client'],
-        ['POST /admin/topups/{id}/process', 'Role Finance/Admin + Row Lock FOR UPDATE', 'Hanya admin atau webhook gateway terverifikasi yang boleh konfirmasi top up'],
-        ['POST /admin/transactions/{id}/status & check-h2h', 'Role Operator/Finance/Admin + X-CSRF-Token', 'Cegah pemalsuan status sukses & klaim refund ganda'],
-        ['POST /callbacks/digiflazz, /okeconnect, /payment-gateway', 'HMAC SHA-256 Signature / Secret Header', 'Khusus callback server-to-server provider H2H & Payment Gateway'],
-        ['POST /auth/profile/balance (TIDAK ADA)', 'Ditolak total oleh arsitektur Zero-Client-Trust', 'Nominal harga, diskon, dan saldo hanya mutasi lewat WalletService server'],
+      el('p', { class: 'muted', text: 'Gunakan endpoint berikut di Kotlin maupun Custom Page via Skyzz.api(method, path, bodyJson, callbackName). Seluruh respons berbentuk {"success":bool,"message":string,"data":...}.' }),
+      makeTable(['Method & Path', 'Akses', 'Parameter / Request JSON', 'Kegunaan & Respons'], openApiSpecs),
+    ]));
+
+    // Complete Closed API Documentation Table
+    const closedApiSpecs = [
+      ['GET /closed/ping', 'X-Closed-Api-Token', '-', 'Verifikasi konektivitas dan keabsahan token Closed API.'],
+      ['GET /closed/users?status=&q=&limit=', 'X-Closed-Api-Token', 'Query filter opsional', 'Daftar seluruh member beserta tier, saldo, poin, dan status akun.'],
+      ['GET /closed/users/{id}', 'X-Closed-Api-Token', 'Path {id} = user_id', 'Ambil detail 1 member beserta saldo dan poin dompetnya.'],
+      ['POST /closed/users/{id}/status', 'X-Closed-Api-Token', '{"status":"suspended|active|deleted","suspension_reason":"Pelanggaran","suspension_type":"temporary|permanent"}', 'Nonaktifkan/suspend/aktifkan kembali user dan otomatis cabut sesi login.'],
+      ['DELETE /closed/users/{id}', 'X-Closed-Api-Token', '{"reason":"Permintaan admin"}', 'Hapus user (anonimasi PII aman menjaga integritas ledger) & cabut semua sesi/FCM.'],
+      ['POST /closed/wallets/adjust', 'X-Closed-Api-Token', '{"user_id":1,"direction":"credit|debit","amount":50000,"note":"Topup Bot","idempotency_key":"BOT-123"}', 'Tambah (+) atau kurangi (-) saldo member secara atomik ke wallet_ledgers.'],
+      ['POST /closed/points/adjust', 'X-Closed-Api-Token', '{"user_id":1,"direction":"credit|debit","points":100,"reason":"Bonus Event"}', 'Tambah (+) atau kurangi (-) poin member & catat riwayat di tabel points.'],
+      ['GET /closed/wallet/history?user_id=&type=&q=', 'X-Closed-Api-Token', 'Query filter', 'Audit mutasi saldo member maupun seluruh ledger transaksi sistem.'],
+      ['GET /closed/transactions?status=&user_id=&q=', 'X-Closed-Api-Token', 'Query filter', 'Tarik data transaksi PPOB member untuk sinkronisasi bot/ERP.'],
+      ['POST /closed/transactions/{id}/status', 'X-Closed-Api-Token', '{"status":"success|failed|refunded","serial_number":"SN123","note":"Selesai"}', 'Update status transaksi, isi SN, & refund otomatis jika failed/refunded.'],
+      ['POST /closed/topups/{id}/process', 'X-Closed-Api-Token', '{"action":"approve|reject","admin_note":"Dana diterima"}', 'ACC atau tolak pengajuan top up saldo member & kirim notifikasi otomatis.'],
+      ['POST /closed/notifications/send', 'X-Closed-Api-Token', '{"target_type":"all|user|membership|device","target_id":1,"target_device_uuid":"","title":"Info","body":"Pesan"}', 'Kirim notifikasi push via FCM + antrean Device-ID bawaan langsung dari server luar.'],
+    ];
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'DOKUMENTASI LENGKAP CLOSED API (Server-to-Server / Admin Bot)' }),
+        pill('WAJIB X-Closed-Api-Token', 'err'),
+      ]),
+      el('p', { class: 'muted', text: 'DILARANG memanggil endpoint Closed API dari APK member atau browser publik! Gunakan hanya dari server tepercaya Anda, bot WhatsApp/Telegram, atau panel eksternal menggunakan header X-Closed-Api-Token.' }),
+      makeTable(['Method & Path', 'Header Wajib', 'Contoh Body JSON / Query', 'Fungsi & Efek Server'], closedApiSpecs),
+    ]));
+
+    // Complete Custom Page Developer Guide & Bridge API
+    const bridgeDocs = [
+      ['Skyzz.api(method, path, bodyJson, callbackName)', 'Panggil Open API secara aman via OkHttp APK (JWT + proteksi VPN/MITM otomatis). Callback menerima string JSON mentah.'],
+      ['Skyzz.openPage(pageId, paramsJson)', 'Buka halaman Custom Page lain di dalam aplikasi, misal Skyzz.openPage("mutasi","{}") atau Skyzz.openPage("produk","{\\"category_id\\":1}").'],
+      ['Skyzz.openLink(url)', 'Buka link internal /kustom/{pageId}?param=val yang secara otomatis mem-parse query ke window.SKYZZ_PARAMS.'],
+      ['Skyzz.switchTab(tabKey)', 'Pindah tab navigasi bawah (misal "beranda", "riwayat", "qris", "rekap", "profil").'],
+      ['Skyzz.openNative(target, param)', 'Buka layar Native Compose APK: "trx_detail" (param ref_id), "trx_history", "wallet_history", "topup", "daget", "pin_setup", "notif".'],
+      ['Skyzz.openReceipt(refId)', 'Langsung buka layar Pratinjau & Cetak Struk Reseller (ubah harga jual, nama toko, logo, PDF, PNG, printer Bluetooth).'],
+      ['Skyzz.verifyTrxPinAndRun(callbackName)', 'Memunculkan dialog verifikasi PIN Transaksi / Biometrik native sebelum mengeksekusi window[callbackName]().'],
+      ['Skyzz.pickProof(id, callbackName)', 'Buka Android Photo Picker untuk mengunggah bukti bayar topup/transaksi ke server.'],
+      ['Skyzz.openPinSetup() / Skyzz.openAccountDeletion() / Skyzz.logout()', 'Buka pengaturan PIN/Biometrik, ajukan hapus akun, atau logout sesi.'],
+      ['Skyzz.showToast(msg) / Skyzz.copy(text) / Skyzz.share(title, text)', 'Tampilkan toast native, salin teks ke clipboard, atau buka Android Share Sheet.'],
+      ['window.SKYZZ_PARAMS & window.SKYZZ_PAGE_JSON', 'Variabel JS otomatis terisi parameter navigasi dan metadata JSON halaman kustom saat WebView dimuat.'],
+    ];
+
+    const templateCustomPage = `<style>
+  :root{--p:{{warna_utama}};--bg:#F4F8FC;--card:#fff;--ink:#0F1F33;--mut:#5D7086;--bd:#E2EBF4}
+  @media(prefers-color-scheme:dark){:root{--bg:#091422;--card:#102236;--ink:#F1F6FC;--mut:#9CB0C5;--bd:#1E3650}}
+  body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:10px}
+</style>
+<div class="card">
+  <b>Halo, {{nama_user}} ({{nama_membership}})</b><br>
+  <span style="color:var(--mut);font-size:12px">Saldo: Rp {{saldo_user}} • {{nama_poin}}: {{poin_member}}</span>
+</div>
+<div id="listBox"><div class="card">Memuat data...</div></div>
+<script>
+  window.onDataReady = function(raw) {
+    var r = JSON.parse(raw);
+    if (!r.success) { listBox.textContent = r.message || "Gagal memuat"; return; }
+    listBox.innerHTML = (r.data || []).map(function(t) {
+      return "<div class=card onclick=Skyzz.openNative('trx_detail','" + t.ref_id + "')><b>" +
+             t.product_name + "</b> — Rp " + Number(t.total_amount).toLocaleString("id-ID") + "</div>";
+    }).join("");
+  };
+  Skyzz.api("GET", "/transactions?status=all", "", "onDataReady");
+</script>`;
+    const tplArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:175px' });
+    tplArea.value = templateCustomPage;
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'PANDUAN CUSTOM PAGE BEBAS (HTML / CSS / JS Bridge + Shortcode)' }),
+        pill('100% Dinamis dari Admin', 'info'),
+      ]),
+      el('p', { class: 'muted', text: 'Anda bebas membuat halaman PPOB, mutasi, promo, form order, atau dashboard reseller apa pun di menu Halaman Kustom memakai HTML5 + CSS3 + ES6 JS + Shortcode ({{saldo_user}}, {{nama_user}}, {{warna_utama}}, dll).' }),
+      makeTable(['Method Bridge / Variabel Global', 'Fungsi & Cara Pakai di Halaman Kustom'], bridgeDocs),
+      el('div', { class: 'field', style: 'margin-top:12px' }, [
+        el('label', { text: 'Template Siap Pakai Custom Page (Klik Salin lalu Tempel di Editor Halaman Kustom)' }),
+        tplArea,
+        el('button', { type: 'button', class: 'btn btn-primary btn-sm', text: 'Salin Template Custom Page', onClick: () => { navigator.clipboard?.writeText(templateCustomPage); toast('Template Custom Page disalin'); } }),
       ]),
     ]));
   });
@@ -558,9 +702,13 @@
         fieldSelect('Kebijakan Modifikasi HP / Hooking (Xposed/Frida) & Tamper APK', 'risk_policy_tamper', policyOpts, st.risk_policy_tamper || 'block_login'),
       ]),
       el('div', { class: 'form-row' }, [
+        fieldSelect('Kebijakan VPN / Proxy Jaringan', 'risk_policy_vpn', policyOpts, st.risk_policy_vpn || 'block_login'),
+        fieldSelect('Kebijakan Sertifikat CA Pengguna / Sniffer (HttpCanary/MITM)', 'risk_policy_mitm_cert', policyOpts, st.risk_policy_mitm_cert || 'block_login'),
+      ]),
+      el('div', { class: 'form-row' }, [
         fieldSelect('Kebijakan Emulator', 'risk_policy_emulator', policyOpts, st.risk_policy_emulator || 'warn'),
       ]),
-      el('p', { class: 'muted', text: 'Proteksi Ketat: Perangkat dengan Mode Pengembangan / USB Debugging aktif, Root / Magisk / KernelSU, Modifikasi HP / Hooking (Xposed/LSPosed/Frida), atau gagal verifikasi Play Integrity akan otomatis ditolak oleh APK (layar "Akses Aplikasi Ditolak") dan dicatat ke Log Keamanan.' }),
+      el('p', { class: 'muted', text: 'Proteksi Ketat: Sebelum mengirim request apa pun ke server, APK mengecek VPN, Proxy, Sertifikat CA Pengguna (HttpCanary/Reqable/mitmproxy), Mode Pengembangan, Root/Magisk, dan Modifikasi HP. Jika terdeteksi, APK memblokir akses & menampilkan layar penolakan.' }),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Kebijakan Keamanan & Play Integrity' }),
     ]);
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Keamanan Aplikasi, Google Play Integrity & Risk Policy Engine' })]), form]));

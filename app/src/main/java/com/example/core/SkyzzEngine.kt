@@ -29,14 +29,21 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resume
 
 sealed class ConnectionError(
@@ -197,15 +204,70 @@ class SkyzzEngine(private val context: Context) {
     private val _offlineStatus = MutableStateFlow(OfflineStatus())
     val offlineStatus: StateFlow<OfflineStatus> = _offlineStatus.asStateFlow()
 
+    private val _securityThreat = MutableStateFlow<SecurityAuditReport?>(null)
+    val securityThreat: StateFlow<SecurityAuditReport?> = _securityThreat.asStateFlow()
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(18, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val httpClient: OkHttpClient = buildHardenedHttpClient()
+
+    private fun buildHardenedHttpClient(): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+
+        // Pin TLS verification strictly to Android System CAs (rejecting user-installed HttpCanary/mitmproxy/Reqable CAs)
+        runCatching {
+            val androidStore = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
+            val systemOnlyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
+            val aliases = androidStore.aliases()
+            var count = 0
+            while (aliases.hasMoreElements()) {
+                val alias = aliases.nextElement()
+                if (alias.startsWith("system:", ignoreCase = true)) {
+                    androidStore.getCertificate(alias)?.let { cert ->
+                        systemOnlyStore.setCertificateEntry(alias, cert)
+                        count++
+                    }
+                }
+            }
+            if (count > 0) {
+                val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+                tmf.init(systemOnlyStore)
+                val tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+                if (tm != null) {
+                    val sslCtx = SSLContext.getInstance("TLS")
+                    sslCtx.init(null, arrayOf(tm), SecureRandom())
+                    builder.sslSocketFactory(sslCtx.socketFactory, tm)
+                }
+            }
+        }
+        return builder.build()
+    }
+
+    fun checkSecurityPreFlight(): ConnectionError.SecurityRejected? {
+        val audit = SecurityAuditor.collect(context)
+        return if (audit.hasFatalViolation) {
+            _securityThreat.value = audit
+            ConnectionError.SecurityRejected(
+                detail = audit.violations.joinToString("; ") { it.title },
+                triggers = audit.violations.map { it.code }
+            )
+        } else {
+            if (_securityThreat.value != null) _securityThreat.value = null
+            null
+        }
+    }
+
+    fun refreshSecurityState(): SecurityAuditReport {
+        val audit = SecurityAuditor.collect(context)
+        _securityThreat.value = if (audit.hasFatalViolation) audit else null
+        return audit
+    }
 
     fun getDeviceUuid(): String {
         val existing = prefs.getString("device_uuid", null)
@@ -244,6 +306,91 @@ class SkyzzEngine(private val context: Context) {
             .putString("bt_printer_name", name)
             .putInt("bt_paper_mm", if (paperMm == 80) 80 else 58)
             .apply()
+    }
+
+    // ==================== RESELLER RECEIPT CUSTOMIZATION ====================
+
+    fun getResellerReceiptPrefs(): ResellerReceiptPrefs {
+        return ResellerReceiptPrefs(
+            storeName = prefs.getString("reseller_store_name", "") ?: "",
+            footer = prefs.getString("reseller_footer", "") ?: "",
+            supportText = prefs.getString("reseller_support", "") ?: "",
+            logoPath = prefs.getString("reseller_logo_path", "") ?: ""
+        )
+    }
+
+    fun saveResellerReceiptPrefs(storeName: String, footer: String, supportText: String) {
+        prefs.edit()
+            .putString("reseller_store_name", storeName.trim())
+            .putString("reseller_footer", footer.trim())
+            .putString("reseller_support", supportText.trim())
+            .apply()
+    }
+
+    fun saveResellerLogoFromUri(uri: Uri): String? {
+        return runCatching {
+            val outFile = File(context.filesDir, "reseller_logo.png")
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val maxDim = 320f
+            val scale = minOf(maxDim / bmp.width.toFloat(), maxDim / bmp.height.toFloat(), 1f)
+            val scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+            } else bmp
+            FileOutputStream(outFile).use { fos -> scaled.compress(Bitmap.CompressFormat.PNG, 95, fos) }
+            prefs.edit().putString("reseller_logo_path", outFile.absolutePath).apply()
+            outFile.absolutePath
+        }.getOrNull()
+    }
+
+    fun clearResellerLogo() {
+        runCatching {
+            val p = prefs.getString("reseller_logo_path", "")
+            if (!p.isNullOrBlank()) File(p).delete()
+        }
+        prefs.edit().remove("reseller_logo_path").apply()
+    }
+
+    fun saveResellerPriceForReceipt(refId: String, customSellPrice: Long) {
+        val clean = refId.replace(Regex("[^A-Za-z0-9_-]"), "")
+        if (clean.isBlank()) return
+        if (customSellPrice <= 0L) {
+            prefs.edit().remove("reseller_price_$clean").apply()
+        } else {
+            prefs.edit().putLong("reseller_price_$clean", customSellPrice).apply()
+        }
+    }
+
+    fun getResellerPriceForReceipt(refId: String): Long {
+        val clean = refId.replace(Regex("[^A-Za-z0-9_-]"), "")
+        if (clean.isBlank()) return 0L
+        return prefs.getLong("reseller_price_$clean", 0L)
+    }
+
+    fun applyResellerOverrides(receipt: ReceiptPayload, customSellPrice: Long? = null): ReceiptPayload {
+        val rPrefs = getResellerReceiptPrefs()
+        val effectivePrice = customSellPrice ?: getResellerPriceForReceipt(receipt.receiptId)
+        val newStore = rPrefs.storeName.ifBlank { receipt.storeName }
+        val newHeader = if (rPrefs.storeName.isNotBlank()) rPrefs.storeName.uppercase() else receipt.header
+        val newFooter = rPrefs.footer.ifBlank { receipt.footer }
+        val newSupport = rPrefs.supportText.ifBlank { receipt.supportText }
+        val newLogo = rPrefs.logoPath.ifBlank { receipt.logoPath }
+
+        val updatedRows = if (effectivePrice > 0L) {
+            val filtered = receipt.rows.filterNot { it.first.equals("Total Bayar", true) || it.first.equals("Harga Jual", true) }
+            filtered + ("Total Bayar" to SkyzzFormatters.formatIdr(effectivePrice))
+        } else receipt.rows
+
+        val newAmountFmt = if (effectivePrice > 0L) SkyzzFormatters.formatIdr(effectivePrice) else receipt.amountFormatted
+        return receipt.copy(
+            storeName = newStore,
+            header = newHeader,
+            footer = newFooter,
+            supportText = newSupport,
+            logoPath = newLogo,
+            amountFormatted = newAmountFmt,
+            rows = updatedRows
+        )
     }
 
     fun saveSession(accessToken: String, refreshToken: String) {
@@ -464,6 +611,7 @@ class SkyzzEngine(private val context: Context) {
     suspend fun bootstrapOnline(
         onProgress: (String) -> Unit = {}
     ): EngineResult<AppBootstrapConfig> = withContext(Dispatchers.IO) {
+        checkSecurityPreFlight()?.let { return@withContext EngineResult.Failure(it) }
         if (!isInternetAvailable()) {
             markOffline("Koneksi internet terputus. Menampilkan data cache (Mode Offline).")
             return@withContext EngineResult.Failure(ConnectionError.NoInternet())
@@ -512,6 +660,7 @@ class SkyzzEngine(private val context: Context) {
      * so the backend records every device for Built-In Device-ID Notifications.
      */
     suspend fun syncDeviceAndFcmToken(explicitToken: String? = null): Boolean = withContext(Dispatchers.IO) {
+        if (checkSecurityPreFlight() != null) return@withContext false
         if (!isInternetAvailable()) return@withContext false
         var token = explicitToken?.trim().orEmpty()
         if (token.isBlank()) {
@@ -609,6 +758,7 @@ class SkyzzEngine(private val context: Context) {
         pageId: String,
         queryParams: Map<String, String> = emptyMap()
     ): EngineResult<RenderedPage> = withContext(Dispatchers.IO) {
+        checkSecurityPreFlight()?.let { return@withContext EngineResult.Failure(it) }
         val safeId = pageId.replace(Regex("[^a-zA-Z0-9_-]"), "")
         if (safeId.isBlank()) {
             return@withContext EngineResult.Failure(ConnectionError.InvalidConfig("ID halaman tidak valid."))
@@ -691,6 +841,15 @@ class SkyzzEngine(private val context: Context) {
         idempotencyKey: String? = null,
         allowOfflineCache: Boolean = true
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
+        checkSecurityPreFlight()?.let { secErr ->
+            return@withContext 403 to JSONObject(
+                mapOf(
+                    "success" to false,
+                    "error_code" to "SECURITY_POLICY_BLOCKED",
+                    "message" to secErr.detail
+                )
+            ).toString()
+        }
         val cleanPath = if (path.startsWith("/")) path else "/$path"
         val isGet = method.equals("GET", ignoreCase = true)
 
@@ -782,6 +941,9 @@ class SkyzzEngine(private val context: Context) {
         uri: Uri,
         extraFields: Map<String, String> = emptyMap()
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
+        checkSecurityPreFlight()?.let { secErr ->
+            return@withContext 403 to JSONObject(mapOf("success" to false, "message" to secErr.detail)).toString()
+        }
         if (!isInternetAvailable()) {
             markOffline()
             return@withContext 0 to JSONObject(mapOf("success" to false, "message" to "Tidak ada koneksi internet")).toString()
@@ -862,6 +1024,7 @@ class SkyzzEngine(private val context: Context) {
     ): EngineResult<JSONObject> {
         var lastError: ConnectionError = ConnectionError.ServerUnreachable()
         for (attempt in 1..maxAttempts) {
+            checkSecurityPreFlight()?.let { return EngineResult.Failure(it) }
             if (!isInternetAvailable()) {
                 return EngineResult.Failure(ConnectionError.NoInternet())
             }
@@ -1152,6 +1315,44 @@ class SkyzzEngine(private val context: Context) {
     suspend fun fetchTransactionReceipt(refId: String): Pair<ReceiptPayload?, String?> {
         val (code, raw) = callApiRaw("/transactions/${Uri.encode(refId)}/receipt")
         return parseReceiptResponse(code, raw, "transaction")
+    }
+
+    suspend fun fetchWalletHistory(type: String = "", query: String = ""): Pair<WalletHistoryData?, String?> {
+        val qs = buildList {
+            if (type.isNotBlank()) add("type=${Uri.encode(type)}")
+            if (query.isNotBlank()) add("q=${Uri.encode(query)}")
+        }.joinToString("&")
+        val path = if (qs.isBlank()) "/wallet/history" else "/wallet/history?$qs"
+        val (code, raw) = callApiRaw(path)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Gagal memuat mutasi saldo")
+            }
+            val d = root.getJSONObject("data")
+            val ledArr = d.optJSONArray("ledgers") ?: JSONArray()
+            val ledgers = (0 until ledArr.length()).map { i ->
+                val l = ledArr.getJSONObject(i)
+                WalletLedgerItem(
+                    id = l.optLong("id", 0L),
+                    type = l.optString("type", ""),
+                    amount = l.optLong("amount", 0L),
+                    balanceBefore = l.optLong("balance_before", 0L),
+                    balanceAfter = l.optLong("balance_after", 0L),
+                    referenceId = l.optString("reference_id", ""),
+                    description = l.optString("description", ""),
+                    createdAt = l.optString("created_at", "")
+                )
+            }
+            val topArr = d.optJSONArray("topups") ?: JSONArray()
+            val topups = (0 until topArr.length()).map { parseTopupObj(topArr.getJSONObject(it)) }
+            WalletHistoryData(
+                balance = d.optLong("balance", 0L),
+                points = d.optInt("points", 0),
+                ledgers = ledgers,
+                topups = topups
+            ) to null
+        }.getOrElse { null to "Gagal membaca data mutasi saldo" }
     }
 
     suspend fun fetchTopups(status: String = "", query: String = ""): Pair<List<TopupItem>, String?> {
@@ -1462,23 +1663,25 @@ class SkyzzEngine(private val context: Context) {
                 r.optString("created_at", "").takeIf { it.isNotBlank() }?.let { rows.add("Waktu" to it) }
             }
             val refId = r.optString("receipt_id", r.optString("ref_id", r.optString("topup_code", "TRX")))
-            val amountVal = r.optLong("total_amount", r.optLong("amount", 0L))
-            ReceiptPayload(
+            val amountVal = r.optLong("total", r.optLong("total_amount", r.optLong("amount", 0L)))
+            val basePayload = ReceiptPayload(
                 receiptId = refId,
                 type = type,
                 title = if (type == "topup") "Struk Top Up Saldo" else "Struk Transaksi PPOB",
-                storeName = r.optString("store_name", "Skyzz Pedia"),
+                storeName = r.optString("store_name", r.optString("app_name", "Skyzz Pedia")),
                 header = cfg.optString("header", r.optString("header", "SKYZZ PEDIA — STRUK RESMI")),
                 footer = cfg.optString("footer", r.optString("footer", "Terima kasih telah bertransaksi di Skyzz Pedia.")),
                 supportText = cfg.optString("support_text", r.optString("support_text", "Bantuan: $webBaseUrl")),
-                paperSize = cfg.optString("paper_size", "58mm"),
-                showQr = cfg.optBoolean("show_qr", true),
-                qrPayload = r.optString("qr_payload", "$webBaseUrl/open/receipt/$refId"),
+                paperSize = cfg.optString("paper_size", r.optString("paper_size", "58mm")),
+                showQr = cfg.optBoolean("show_qr", r.optBoolean("show_qr", true)),
+                qrPayload = r.optString("qr_payload", r.optString("verify_qr_data", "$webBaseUrl/open/receipt/$refId")),
                 status = r.optString("status", "BERHASIL"),
                 amountFormatted = SkyzzFormatters.formatIdr(amountVal),
                 createdAt = r.optString("created_at", ""),
-                rows = rows
-            ) to null
+                rows = rows,
+                baseAmount = amountVal
+            )
+            applyResellerOverrides(basePayload) to null
         }.getOrElse { null to "Gagal memuat data struk" }
     }
 }

@@ -507,12 +507,41 @@ class TransactionController
         ]);
     }
 
-    /** GET /api/v1/wallet/history */
+    /** GET /api/v1/wallet/history?type=all&q=&limit=100 */
     public static function walletHistory(PDO $pdo): never
     {
         $user = AuthMiddleware::requireUser($pdo);
-        $stmt = $pdo->prepare('SELECT id, type, amount, balance_before, balance_after, reference_id, description, created_at FROM wallet_ledgers WHERE user_id = :uid ORDER BY id DESC LIMIT 100');
-        $stmt->execute([':uid' => $user['id']]);
+        $type = strtolower(trim((string)($_GET['type'] ?? 'all')));
+        $q = trim((string)($_GET['q'] ?? ''));
+        $limit = max(1, min(300, (int)($_GET['limit'] ?? 100)));
+
+        $where = ['user_id = :uid'];
+        $params = [':uid' => $user['id']];
+
+        if ($type === 'credit') {
+            $where[] = 'amount > 0';
+        } elseif ($type === 'debit') {
+            $where[] = 'amount < 0';
+        } elseif ($type !== '' && $type !== 'all') {
+            $where[] = 'type = :tp';
+            $params[':tp'] = $type;
+        }
+
+        if ($q !== '') {
+            $where[] = '(COALESCE(reference_id, "") LIKE :q OR COALESCE(description, "") LIKE :q2 OR type LIKE :q3)';
+            $like = '%' . $q . '%';
+            $params[':q'] = $like;
+            $params[':q2'] = $like;
+            $params[':q3'] = $like;
+        }
+
+        $sql = 'SELECT id, type, amount, balance_before, balance_after, reference_id, description, created_at
+                FROM wallet_ledgers
+                WHERE ' . implode(' AND ', $where) . '
+                ORDER BY id DESC LIMIT ' . $limit;
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+
         $topups = $pdo->prepare('SELECT id, topup_code, payment_method_code, amount, admin_fee, unique_code, total_pay, status, proof_image_url, created_at FROM topups WHERE user_id = :uid ORDER BY id DESC LIMIT 30');
         $topups->execute([':uid' => $user['id']]);
 

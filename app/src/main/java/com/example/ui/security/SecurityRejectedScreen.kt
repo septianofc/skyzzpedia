@@ -104,7 +104,7 @@ fun SecurityRejectedScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = serverReason.ifBlank {
-                        "Demi keamanan transaksi dan kepatuhan Google Play Integrity, Skyzz Pedia tidak dapat dijalankan pada perangkat dengan Mode Pengembangan aktif, akses Root, atau modifikasi sistem/APK."
+                        "Demi keamanan transaksi perbankan & kepatuhan Play Integrity, Skyzz Pedia melarang penggunaan VPN, Proxy, Sertifikat CA pengguna (HttpCanary/MITM), Mode Pengembangan, Root, atau modifikasi sistem."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

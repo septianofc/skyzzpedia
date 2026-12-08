@@ -817,6 +817,30 @@
 
   // 17. Poin
   registerRenderer('poin', (ws, d) => {
+    const userOpts = (d.users || []).map((u) => [u.id, `${u.full_name} (${u.email}) — ${u.points || 0} pts`]);
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try {
+          const obj = formToObj(form);
+          obj.user_id = Number(obj.user_id);
+          obj.points = Number(obj.points);
+          const r = await api('/admin/points/adjust', { method: 'POST', json: obj });
+          toast(`${r.message} (Sisa poin: ${r.data?.points_after ?? '-'})`);
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Member', 'user_id', userOpts.length ? userOpts : [['0', 'Belum ada member']], userOpts[0]?.[0] || '0'),
+        fieldSelect('Tipe Mutasi Poin', 'direction', [['credit', 'Tambah Poin (+)'], ['debit', 'Kurangi Poin (-)']], 'credit'),
+        fieldInput('Jumlah Poin', 'points', '100', 'number', { min: '1', required: true }),
+      ]),
+      fieldInput('Alasan / Keterangan Poin', 'reason', 'Bonus poin loyalitas oleh Admin', 'text', { required: true }),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Proses Mutasi Poin Member' }),
+    ]);
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Tambah / Kurangi Poin Member' })]), form]));
+
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: `Riwayat Poin Loyalitas (${(d.points_logs || []).length})` })]),
       makeTable(['User', 'Perubahan', 'Sebelum', 'Sesudah', 'Alasan', 'Ref', 'Waktu'], (d.points_logs || []).map((p) => [

@@ -26,6 +26,7 @@ require_once __DIR__ . '/controllers/DagetController.php';
 require_once __DIR__ . '/controllers/DeeplinkController.php';
 require_once __DIR__ . '/controllers/AdminController.php';
 require_once __DIR__ . '/controllers/AdminSystemController.php';
+require_once __DIR__ . '/controllers/ClosedApiController.php';
 
 $cfg = Database::config();
 Response::sendCorsHeaders($cfg['security']['cors_origins'] ?? []);
@@ -84,6 +85,9 @@ try {
         } catch (Throwable) {
         }
     });
+
+    // Optional or Enforced X-Open-Api-Token guard for external Open API calls
+    AuthMiddleware::enforceOpenApiTokenIfRequired($pdo, $route);
 
     // 1. Dynamic App Health, Config, Custom Pages, Payment Methods, Notifications & Device/FCM Registration
     if ($method === 'GET'  && $route === '/app/health') AppController::health($pdo);
@@ -156,6 +160,7 @@ try {
     if ($method === 'POST'   && preg_match('#^/admin/appeals/(\d+)/process$#', $route, $m)) AdminSystemController::processAppeal($pdo, (int)$m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/devices/(\d+)/toggle$#', $route, $m)) AdminSystemController::toggleDeviceBlock($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/wallets/adjust') AdminController::adjustWallet($pdo);
+    if ($method === 'POST'   && $route === '/admin/points/adjust') AdminController::adjustPoints($pdo);
     if ($method === 'POST'   && $route === '/admin/memberships/save') AdminController::saveMembership($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/memberships/(\d+)$#', $route, $m)) AdminController::deleteMembership($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/categories/save') AdminController::saveCategory($pdo);
@@ -177,7 +182,7 @@ try {
     if ($method === 'POST'   && $route === '/admin/deeplinks/save') AdminSystemController::saveDeeplink($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/deeplinks/(\d+)$#', $route, $m)) AdminSystemController::deleteDeeplink($pdo, (int)$m[1]);
 
-    // 7. Admin System, Custom Pages, Navigation, Theme, Firebase, Notifications & RBAC
+    // 7. Admin System, Custom Pages, Navigation, Theme, Firebase, Notifications, API Tokens & RBAC
     if ($method === 'POST'   && $route === '/admin/pages/save') AdminSystemController::saveCustomPage($pdo);
     if ($method === 'GET'    && preg_match('#^/admin/pages/([a-zA-Z0-9_-]+)/versions$#', $route, $m)) AdminSystemController::getPageVersions($pdo, $m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/pages/([a-zA-Z0-9_-]+)/rollback$#', $route, $m)) AdminSystemController::rollbackCustomPage($pdo, $m[1]);
@@ -185,6 +190,7 @@ try {
     if ($method === 'POST'   && $route === '/admin/navigation/save') AdminSystemController::saveNavigation($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/navigation/(\d+)$#', $route, $m)) AdminSystemController::deleteNavigation($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/settings/save') AdminSystemController::saveAppSettings($pdo);
+    if ($method === 'POST'   && $route === '/admin/tokens/rotate') AdminSystemController::rotateApiTokens($pdo);
     if ($method === 'POST'   && $route === '/admin/versions/save') AdminSystemController::saveAppVersion($pdo);
     if ($method === 'POST'   && $route === '/admin/announcements/save') AdminSystemController::saveAnnouncement($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/announcements/(\d+)$#', $route, $m)) AdminSystemController::deleteAnnouncement($pdo, (int)$m[1]);
@@ -192,6 +198,20 @@ try {
     if ($method === 'POST'   && preg_match('#^/admin/account-deletions/(\d+)/process$#', $route, $m)) AdminSystemController::processAccountDeletion($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/admins/save') AdminSystemController::saveAdmin($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/admins/(\d+)$#', $route, $m)) AdminSystemController::deleteAdmin($pdo, (int)$m[1]);
+
+    // 8. Closed API (Server-to-Server, mandatory X-Closed-Api-Token header)
+    if ($method === 'GET'    && $route === '/closed/ping') ClosedApiController::ping($pdo);
+    if ($method === 'GET'    && $route === '/closed/users') ClosedApiController::listUsers($pdo);
+    if ($method === 'GET'    && preg_match('#^/closed/users/(\d+)$#', $route, $m)) ClosedApiController::getUser($pdo, (int)$m[1]);
+    if ($method === 'POST'   && preg_match('#^/closed/users/(\d+)/status$#', $route, $m)) ClosedApiController::setUserStatus($pdo, (int)$m[1]);
+    if ($method === 'DELETE' && preg_match('#^/closed/users/(\d+)$#', $route, $m)) ClosedApiController::deleteUser($pdo, (int)$m[1]);
+    if ($method === 'POST'   && $route === '/closed/wallets/adjust') ClosedApiController::adjustWallet($pdo);
+    if ($method === 'POST'   && $route === '/closed/points/adjust') ClosedApiController::adjustPoints($pdo);
+    if ($method === 'GET'    && $route === '/closed/wallet/history') ClosedApiController::walletHistory($pdo);
+    if ($method === 'GET'    && $route === '/closed/transactions') ClosedApiController::listTransactions($pdo);
+    if ($method === 'POST'   && preg_match('#^/closed/transactions/(\d+)/status$#', $route, $m)) ClosedApiController::updateTransactionStatus($pdo, (int)$m[1]);
+    if ($method === 'POST'   && preg_match('#^/closed/topups/(\d+)/process$#', $route, $m)) ClosedApiController::processTopup($pdo, (int)$m[1]);
+    if ($method === 'POST'   && $route === '/closed/notifications/send') ClosedApiController::sendNotification($pdo);
 
     Response::error('Endpoint API tidak ditemukan: ' . $method . ' ' . $route, 'ROUTE_NOT_FOUND', 404);
 } catch (RuntimeException $e) {

@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,12 +24,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Print
@@ -36,7 +41,9 @@ import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,6 +58,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +75,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.BluetoothPrinterManager
@@ -86,6 +95,7 @@ import com.example.ui.theme.StatusSuccessBg
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.StatusWarningBg
 import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 fun StatusPill(status: String) {
@@ -109,7 +119,8 @@ fun StatusPill(status: String) {
 @Composable
 fun MemberTransactionHistoryScreen(
     engine: SkyzzEngine,
-    onSelectTransaction: (String) -> Unit
+    onSelectTransaction: (String) -> Unit,
+    onOpenWalletLedger: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -133,20 +144,31 @@ fun MemberTransactionHistoryScreen(
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Cari Ref ID, produk, atau nomor tujuan...") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                IconButton(onClick = { load() }, modifier = Modifier.testTag("history_search_btn")) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Muat Ulang")
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth().testTag("history_search_input")
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Cari Ref ID, produk, tujuan...") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    IconButton(onClick = { load() }, modifier = Modifier.testTag("history_search_btn")) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Muat Ulang")
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f).testTag("history_search_input")
+            )
+            OutlinedButton(
+                onClick = onOpenWalletLedger,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 52.dp).testTag("open_mutasi_btn")
+            ) {
+                Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = "Mutasi Saldo", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Mutasi", fontWeight = FontWeight.Bold)
+            }
+        }
         Spacer(Modifier.height(8.dp))
 
         val statuses = listOf(
@@ -201,9 +223,9 @@ fun MemberTransactionHistoryScreen(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        onClick = { onSelectTransaction(trx.refId) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectTransaction(trx.refId) }
                             .testTag("trx_card_${trx.refId}")
                     ) {
                         Column(Modifier.padding(14.dp)) {
@@ -233,11 +255,17 @@ fun MemberTransactionHistoryScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    "${trx.processingMode.uppercase()} • ${trx.createdAt}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    "Detail & Cetak ›",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
+                            Text(
+                                "${trx.processingMode.uppercase()} • ${trx.createdAt}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -250,8 +278,10 @@ fun MemberTransactionHistoryScreen(
 fun TransactionDetailScreen(
     engine: SkyzzEngine,
     refId: String,
+    resellerLogoVersion: Int = 0,
     onCopy: (String) -> Unit,
     onUploadProof: (String) -> Unit,
+    onPickResellerLogo: () -> Unit = {},
     onOpenReceipt: (ReceiptPayload) -> Unit,
     onBuyAgain: (String) -> Unit
 ) {
@@ -260,6 +290,8 @@ fun TransactionDetailScreen(
     var detail by remember { mutableStateOf<TransactionDetailData?>(null) }
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    var showResellerEditor by remember { mutableStateOf(false) }
+    var customSellPrice by remember(refId) { mutableStateOf(engine.getResellerPriceForReceipt(refId)) }
 
     fun load() {
         scope.launch {
@@ -284,6 +316,7 @@ fun TransactionDetailScreen(
         return
     }
     val t = d.item
+    val rPrefs = remember(showResellerEditor, resellerLogoVersion) { engine.getResellerReceiptPrefs() }
 
     Column(
         modifier = Modifier
@@ -323,11 +356,36 @@ fun TransactionDetailScreen(
                 DetailRow("Tujuan", t.destination)
                 DetailRow("Pembayaran", t.paymentMethodCode.uppercase())
                 DetailRow("Mode Proses", t.processingMode.uppercase())
-                DetailRow("Harga", SkyzzFormatters.formatIdr(t.sellingPrice))
+                DetailRow("Harga Server", SkyzzFormatters.formatIdr(t.sellingPrice))
                 if (t.discountAmount > 0) DetailRow("Diskon", "-${SkyzzFormatters.formatIdr(t.discountAmount)}")
                 if (t.adminFee > 0) DetailRow("Biaya Admin", SkyzzFormatters.formatIdr(t.adminFee))
                 DetailRow("Waktu", t.createdAt)
                 if (t.customerMessage.isNotBlank()) DetailRow("Keterangan", t.customerMessage)
+            }
+        }
+
+        // Reseller Struk Customization Card (editable price, store name, logo, footer)
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Pengaturan Struk Reseller", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showResellerEditor = true }, modifier = Modifier.testTag("trx_reseller_edit_btn")) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Ubah")
+                    }
+                }
+                DetailRow("Nama Toko Struk", rPrefs.storeName.ifBlank { "Default Server" })
+                DetailRow("Harga Jual Cetak", if (customSellPrice > 0L) SkyzzFormatters.formatIdr(customSellPrice) else "Default (${SkyzzFormatters.formatIdr(t.totalAmount)})")
+                if (customSellPrice > t.totalAmount) {
+                    DetailRow("Estimasi Laba", SkyzzFormatters.formatIdr(customSellPrice - t.totalAmount))
+                }
+                DetailRow("Logo Struk", if (rPrefs.logoPath.isNotBlank() && File(rPrefs.logoPath).exists()) "Logo Toko Kustom" else "Logo Default")
             }
         }
 
@@ -341,8 +399,11 @@ fun TransactionDetailScreen(
                             busy = true
                             val (rcp, err) = engine.fetchTransactionReceipt(t.refId)
                             busy = false
-                            if (rcp != null) onOpenReceipt(rcp)
-                            else Toast.makeText(context, err ?: "Struk belum tersedia", Toast.LENGTH_SHORT).show()
+                            if (rcp != null) {
+                                onOpenReceipt(engine.applyResellerOverrides(rcp, if (customSellPrice > 0L) customSellPrice else null))
+                            } else {
+                                Toast.makeText(context, err ?: "Struk belum tersedia", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -400,6 +461,22 @@ fun TransactionDetailScreen(
             TimelineCard(title = "Riwayat Status Transaksi", logs = d.logs)
         }
     }
+
+    if (showResellerEditor) {
+        ResellerReceiptEditorDialog(
+            engine = engine,
+            receiptId = t.refId,
+            baseAmount = t.totalAmount,
+            resellerLogoVersion = resellerLogoVersion,
+            onPickLogo = onPickResellerLogo,
+            onDismiss = { showResellerEditor = false },
+            onSaved = { newPrice ->
+                customSellPrice = newPrice
+                showResellerEditor = false
+                Toast.makeText(context, "Kustomisasi struk reseller disimpan", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
 }
 
 @Composable
@@ -446,7 +523,8 @@ fun MemberTopupHistoryScreen(
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth().clickable { onSelectTopup(tp.topupCode) }
+                        onClick = { onSelectTopup(tp.topupCode) },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(Modifier.padding(14.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -562,11 +640,20 @@ fun TopupDetailScreen(
 fun ReceiptPreviewScreen(
     engine: SkyzzEngine,
     receipt: ReceiptPayload,
+    resellerLogoVersion: Int = 0,
+    onPickResellerLogo: () -> Unit = {},
     onOpenPrinterSettings: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val previewBitmap: Bitmap = remember(receipt) { ReceiptManager.renderReceiptBitmap(context, receipt) }
+    var activeReceipt by remember(receipt) { mutableStateOf(engine.applyResellerOverrides(receipt)) }
+    var showEditor by remember { mutableStateOf(false) }
+
+    LaunchedEffect(resellerLogoVersion) {
+        activeReceipt = engine.applyResellerOverrides(receipt)
+    }
+
+    val previewBitmap: Bitmap = remember(activeReceipt) { ReceiptManager.renderReceiptBitmap(context, activeReceipt) }
     val hasBluetooth = remember { BluetoothPrinterManager.isBluetoothHardwareSupported(context) }
     var busy by remember { mutableStateOf(false) }
 
@@ -577,6 +664,16 @@ fun ReceiptPreviewScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        OutlinedButton(
+            onClick = { showEditor = true },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("receipt_edit_reseller_btn")
+        ) {
+            Icon(Icons.Rounded.Edit, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Ubah Harga Cetak, Logo & Nama Toko (Reseller)", fontWeight = FontWeight.Bold)
+        }
+
         Surface(
             shape = RoundedCornerShape(20.dp),
             shadowElevation = 4.dp,
@@ -585,7 +682,7 @@ fun ReceiptPreviewScreen(
         ) {
             Image(
                 bitmap = previewBitmap.asImageBitmap(),
-                contentDescription = "Preview Struk ${receipt.receiptId}",
+                contentDescription = "Preview Struk ${activeReceipt.receiptId}",
                 contentScale = ContentScale.FillWidth,
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
             )
@@ -595,7 +692,7 @@ fun ReceiptPreviewScreen(
             Button(
                 enabled = !busy,
                 onClick = {
-                    val (_, msg) = ReceiptManager.printViaAndroidPrintManager(context, receipt)
+                    val (_, msg) = ReceiptManager.printViaAndroidPrintManager(context, activeReceipt)
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -610,7 +707,7 @@ fun ReceiptPreviewScreen(
                 onClick = {
                     scope.launch {
                         busy = true
-                        val (_, msg) = ReceiptManager.savePdfToDownloads(context, receipt)
+                        val (_, msg) = ReceiptManager.savePdfToDownloads(context, activeReceipt)
                         busy = false
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
@@ -630,7 +727,7 @@ fun ReceiptPreviewScreen(
                 onClick = {
                     scope.launch {
                         busy = true
-                        val (_, msg) = ReceiptManager.savePngToGallery(context, receipt)
+                        val (_, msg) = ReceiptManager.savePngToGallery(context, activeReceipt)
                         busy = false
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
@@ -647,7 +744,7 @@ fun ReceiptPreviewScreen(
                 onClick = {
                     scope.launch {
                         busy = true
-                        val (_, msg) = ReceiptManager.shareReceiptFile(context, receipt, asPdf = true)
+                        val (_, msg) = ReceiptManager.shareReceiptFile(context, activeReceipt, asPdf = true)
                         busy = false
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
@@ -666,7 +763,7 @@ fun ReceiptPreviewScreen(
             onClick = {
                 scope.launch {
                     busy = true
-                    val (_, msg) = ReceiptManager.shareReceiptFile(context, receipt, asPdf = false)
+                    val (_, msg) = ReceiptManager.shareReceiptFile(context, activeReceipt, asPdf = false)
                     busy = false
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
@@ -692,7 +789,7 @@ fun ReceiptPreviewScreen(
                     } else {
                         scope.launch {
                             busy = true
-                            val (_, msg) = BluetoothPrinterManager.printReceipt(context, savedAddr, receipt, paperMm)
+                            val (_, msg) = BluetoothPrinterManager.printReceipt(context, savedAddr, activeReceipt, paperMm)
                             busy = false
                             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                         }
@@ -711,6 +808,139 @@ fun ReceiptPreviewScreen(
             }
         }
     }
+
+    if (showEditor) {
+        ResellerReceiptEditorDialog(
+            engine = engine,
+            receiptId = receipt.receiptId,
+            baseAmount = receipt.baseAmount,
+            resellerLogoVersion = resellerLogoVersion,
+            onPickLogo = onPickResellerLogo,
+            onDismiss = { showEditor = false },
+            onSaved = { newPrice ->
+                activeReceipt = engine.applyResellerOverrides(receipt, if (newPrice > 0L) newPrice else null)
+                showEditor = false
+                Toast.makeText(context, "Preview struk diperbarui", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+}
+
+@Composable
+private fun ResellerReceiptEditorDialog(
+    engine: SkyzzEngine,
+    receiptId: String,
+    baseAmount: Long,
+    resellerLogoVersion: Int,
+    onPickLogo: () -> Unit,
+    onDismiss: () -> Unit,
+    onSaved: (Long) -> Unit
+) {
+    val context = LocalContext.current
+    val initialPrefs = remember { engine.getResellerReceiptPrefs() }
+    val initialPrice = remember(receiptId) { engine.getResellerPriceForReceipt(receiptId) }
+    var storeName by remember { mutableStateOf(initialPrefs.storeName) }
+    var footer by remember { mutableStateOf(initialPrefs.footer) }
+    var supportText by remember { mutableStateOf(initialPrefs.supportText) }
+    var sellPriceInput by remember { mutableStateOf(if (initialPrice > 0L) initialPrice.toString() else if (baseAmount > 0L) baseAmount.toString() else "") }
+    var logoPath by remember(resellerLogoVersion) { mutableStateOf(engine.getResellerReceiptPrefs().logoPath) }
+
+    val logoBmp = remember(logoPath, resellerLogoVersion) {
+        if (logoPath.isNotBlank() && File(logoPath).exists()) BitmapFactory.decodeFile(logoPath) else null
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Kustom Struk Reseller", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = sellPriceInput,
+                    onValueChange = { v -> sellPriceInput = v.filter(Char::isDigit) },
+                    label = { Text("Harga Jual Cetak (Rp)") },
+                    supportingText = {
+                        if (baseAmount > 0L) {
+                            val parsed = sellPriceInput.toLongOrNull() ?: 0L
+                            val profit = parsed - baseAmount
+                            Text("Modal: ${SkyzzFormatters.formatIdr(baseAmount)}" + if (profit > 0L) " • Laba: ${SkyzzFormatters.formatIdr(profit)}" else "")
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("reseller_sell_price_input")
+                )
+                OutlinedTextField(
+                    value = storeName,
+                    onValueChange = { storeName = it },
+                    label = { Text("Nama Toko / Nama Aplikasi Struk") },
+                    placeholder = { Text("Contoh: JAYA CELL PULSA") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("reseller_store_name_input")
+                )
+                OutlinedTextField(
+                    value = supportText,
+                    onValueChange = { supportText = it },
+                    label = { Text("Nomor CS / Kontak Toko") },
+                    placeholder = { Text("WA: 0812xxxx") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = footer,
+                    onValueChange = { footer = it },
+                    label = { Text("Catatan Footer Struk") },
+                    placeholder = { Text("Terima kasih telah berbelanja...") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Logo Toko (Struk)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (logoBmp != null) {
+                        Image(
+                            bitmap = logoBmp.asImageBitmap(),
+                            contentDescription = "Logo Toko",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color.White)
+                        )
+                    }
+                    OutlinedButton(onClick = onPickLogo, modifier = Modifier.weight(1f).testTag("reseller_pick_logo_btn")) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (logoBmp == null) "Pilih Logo" else "Ganti Logo")
+                    }
+                    if (logoBmp != null) {
+                        IconButton(onClick = {
+                            engine.clearResellerLogo()
+                            logoPath = ""
+                            Toast.makeText(context, "Logo dikembalikan ke default", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Hapus Logo", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val price = sellPriceInput.toLongOrNull() ?: 0L
+                    engine.saveResellerReceiptPrefs(storeName, footer, supportText)
+                    engine.saveResellerPriceForReceipt(receiptId, price)
+                    onSaved(price)
+                },
+                modifier = Modifier.testTag("reseller_save_btn")
+            ) {
+                Text("Simpan Struk")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        }
+    )
 }
 
 @Composable

@@ -11,25 +11,35 @@ data class RootCheckResult(
 )
 
 /**
- * Multi-signal Root, Magisk, KernelSU, and APatch detector.
+ * Multi-signal Root, Magisk, Zygisk, Shamiko, KernelSU, and APatch detector.
  */
 object RootDetector {
 
     private val suBinaryPaths = listOf(
         "/system/app/Superuser.apk",
         "/sbin/su",
+        "/sbin/magisk",
         "/system/bin/su",
+        "/system/bin/magisk",
+        "/system/bin/.ext/.su",
         "/system/xbin/su",
+        "/system/xbin/mu",
+        "/system/usr/we-need-root/su-backup",
         "/data/local/xbin/su",
         "/data/local/bin/su",
+        "/data/local/su",
         "/system/sd/xbin/su",
         "/system/bin/failsafe/su",
+        "/vendor/bin/su",
+        "/product/bin/su",
+        "/odm/bin/su",
         "/su/bin/su",
         "/su/bin",
         "/magisk/.core",
         "/data/adb/magisk",
         "/data/adb/ksu",
         "/data/adb/ap",
+        "/data/adb/modules",
         "/debug_ramdisk/su",
         "/sbin/.magisk"
     )
@@ -47,8 +57,17 @@ object RootDetector {
         "com.yellowes.su",
         "com.kingroot.kinguser",
         "com.kingo.root",
-        "com.smedialink.oneclickroot"
+        "com.smedialink.oneclickroot",
+        "com.tsng.hidemyapplist",
+        "org.lsposed.manager",
+        "com.devadvance.rootcloak",
+        "com.devadvance.rootcloak2",
+        "com.formyhm.hideroot",
+        "com.amphoras.hidemyroot",
+        "com.byxiaorun.detector"
     )
+
+    private val rootBinaryNames = listOf("su", "magisk", "magiskhide", "ksud", "apd")
 
     fun inspect(context: Context): RootCheckResult {
         val reasons = mutableListOf<String>()
@@ -58,7 +77,7 @@ object RootDetector {
             reasons.add("Build sistem menggunakan test-keys (ROM tidak resmi)")
         }
 
-        if (suBinaryPaths.any { path -> runCatching { File(path).exists() }.getOrDefault(false) }) {
+        if (suBinaryPaths.any { path -> runCatching { File(path).exists() }.getOrDefault(false) } || hasRootBinaryInPath()) {
             reasons.add("Biner root / Magisk / KernelSU terdeteksi di sistem")
         }
 
@@ -66,20 +85,53 @@ object RootDetector {
             reasons.add("Properti kernel perangkat dalam mode root tidak aman")
         }
 
-        if (hasRootMountIndicators()) {
-            reasons.add("Mount overlay Magisk / root terdeteksi")
+        if (hasRootMountIndicators() || hasZygiskOrRootInMaps()) {
+            reasons.add("Mount overlay Magisk / Zygisk / root terdeteksi")
+        }
+
+        if (isSelinuxPermissive()) {
+            reasons.add("Status SELinux perangkat dalam mode Permissive")
         }
 
         val pm = context.packageManager
         val installedRootApp = rootManagementPackages.firstOrNull { pkg -> isPackagePresent(pm, pkg) }
         if (installedRootApp != null) {
-            reasons.add("Aplikasi manajemen root terpasang ($installedRootApp)")
+            reasons.add("Aplikasi manajemen atau penyembunyi root terpasang ($installedRootApp)")
         }
 
         return RootCheckResult(
             isRooted = reasons.isNotEmpty(),
             reasons = reasons.distinct()
         )
+    }
+
+    private fun hasRootBinaryInPath(): Boolean {
+        val pathEnv = System.getenv("PATH") ?: return false
+        val dirs = pathEnv.split(':').filter { it.isNotBlank() }
+        for (dir in dirs) {
+            for (bin in rootBinaryNames) {
+                if (runCatching { File(dir, bin).exists() }.getOrDefault(false)) {
+                    return true
+                }
+            }
+        }
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("which", "su"))
+            val out = proc.inputStream.bufferedReader().use { it.readText().trim() }
+            proc.destroy()
+            out.isNotEmpty()
+        }.getOrDefault(false)
+    }
+
+    private fun isSelinuxPermissive(): Boolean {
+        return runCatching {
+            val file = File("/sys/fs/selinux/enforce")
+            if (file.canRead()) {
+                val valStr = file.readText().trim()
+                return@runCatching valStr == "0"
+            }
+            false
+        }.getOrDefault(false)
     }
 
     private fun isPackagePresent(pm: PackageManager, pkg: String): Boolean {
@@ -104,11 +156,34 @@ object RootDetector {
     }
 
     private fun hasRootMountIndicators(): Boolean {
+        val keywords = listOf("magisk", "/data/adb/", "kernelsu", "apatch", "zygisk", "shamiko", "riru", "core/mirror")
+        for (path in listOf("/proc/self/mounts", "/proc/self/mountinfo")) {
+            val hit = runCatching {
+                val f = File(path)
+                if (!f.canRead()) return@runCatching false
+                f.useLines { lines ->
+                    lines.any { line ->
+                        val low = line.lowercase()
+                        keywords.any { kw -> low.contains(kw) }
+                    }
+                }
+            }.getOrDefault(false)
+            if (hit) return true
+        }
+        return false
+    }
+
+    private fun hasZygiskOrRootInMaps(): Boolean {
+        val keywords = listOf("magisk", "zygisk", "shamiko", "riru", "lsposed", "libapatch")
         return runCatching {
-            val mounts = File("/proc/self/mounts")
-            if (!mounts.canRead()) return@runCatching false
-            val txt = mounts.readText().lowercase()
-            txt.contains("magisk") || txt.contains("/data/adb/") || txt.contains("kernelsu")
+            val maps = File("/proc/self/maps")
+            if (!maps.canRead()) return@runCatching false
+            maps.useLines { lines ->
+                lines.any { line ->
+                    val low = line.lowercase()
+                    keywords.any { kw -> low.contains(kw) }
+                }
+            }
         }.getOrDefault(false)
     }
 }

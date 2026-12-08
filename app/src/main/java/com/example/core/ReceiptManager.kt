@@ -54,14 +54,28 @@ object ReceiptManager {
 
         var y = 52f
 
-        // App Logo centered
+        // App / Reseller Store Logo centered with aspect ratio preserved
         runCatching {
-            val logo = BitmapFactory.decodeResource(context.resources, R.drawable.logo_skyzz_pedia)
-            if (logo != null) {
-                val logoSize = 84
-                val left = (width - logoSize) / 2
-                canvas.drawBitmap(logo, null, Rect(left, y.toInt(), left + logoSize, y.toInt() + logoSize), Paint(Paint.FILTER_BITMAP_FLAG))
-                y += logoSize + 20f
+            val customFile = receipt.logoPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+            val logo = if (customFile != null) {
+                BitmapFactory.decodeFile(customFile.absolutePath)
+            } else {
+                BitmapFactory.decodeResource(context.resources, R.drawable.logo_skyzz_pedia)
+            }
+            if (logo != null && logo.width > 0 && logo.height > 0) {
+                val maxH = 84f
+                val maxW = 180f
+                val scale = minOf(maxW / logo.width.toFloat(), maxH / logo.height.toFloat())
+                val drawW = (logo.width * scale).toInt().coerceAtLeast(32)
+                val drawH = (logo.height * scale).toInt().coerceAtLeast(32)
+                val left = (width - drawW) / 2
+                canvas.drawBitmap(
+                    logo,
+                    null,
+                    Rect(left, y.toInt(), left + drawW, y.toInt() + drawH),
+                    Paint(Paint.FILTER_BITMAP_FLAG)
+                )
+                y += drawH + 20f
             }
         }
 

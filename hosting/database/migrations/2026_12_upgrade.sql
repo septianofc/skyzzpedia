@@ -161,6 +161,8 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('risk_policy_dev_mode', 'block_login', 'security'),
 ('risk_policy_debugger', 'block_login', 'security'),
 ('risk_policy_tamper', 'block_login', 'security'),
+('risk_policy_vpn', 'block_login', 'security'),
+('risk_policy_mitm_cert', 'block_login', 'security'),
 ('risk_policy_emulator', 'warn', 'security'),
 ('risk_policy_play_integrity', 'warn', 'security'),
 ('risk_policy_integrity_fail', 'warn', 'security'),
@@ -168,6 +170,7 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('play_integrity_project_number', '', 'security'),
 ('apk_expected_sha256', '', 'security'),
 ('assetlinks_sha256_fingerprints', '', 'deeplink'),
+('open_api_require_token', '0', 'api_tokens'),
 ('receipt_header', 'SKYZZ PEDIA — STRUK RESMI', 'receipt'),
 ('receipt_footer', 'Terima kasih telah bertransaksi di Skyzz Pedia. Simpan struk ini sebagai bukti sah.', 'receipt'),
 ('receipt_paper_size', '58mm', 'receipt'),
@@ -176,8 +179,21 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('payment_gateway_webhook_secret', '', 'api');
 
 UPDATE app_settings SET setting_value = '0' WHERE setting_key IN ('guest_mode_enabled', 'guest_checkout_enabled');
-UPDATE app_settings SET setting_value = 'block_login' WHERE setting_key IN ('risk_policy_root', 'risk_policy_debugger', 'risk_policy_dev_mode', 'risk_policy_tamper');
+UPDATE app_settings SET setting_value = 'block_login' WHERE setting_key IN ('risk_policy_root', 'risk_policy_debugger', 'risk_policy_dev_mode', 'risk_policy_tamper', 'risk_policy_vpn', 'risk_policy_mitm_cert');
 
 ALTER TABLE notifications
     MODIFY COLUMN target_type ENUM('all','user','membership','device') NOT NULL DEFAULT 'all',
     ADD COLUMN IF NOT EXISTS target_device_uuid VARCHAR(100) DEFAULT NULL AFTER target_id;
+
+UPDATE custom_pages
+SET unified_code = '<style>:root{--p:{{warna_utama}};--bg:#F4F8FC;--card:#fff;--ink:#0F1F33;--mut:#5D7086;--bd:#E2EBF4}@media(prefers-color-scheme:dark){:root{--bg:#091422;--card:#102236;--ink:#F1F6FC;--mut:#9CB0C5;--bd:#1E3650}}body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}.card{background:var(--card);border:1px solid var(--bd);border-radius:15px;padding:14px;margin-bottom:10px}.row{display:flex;justify-content:space-between;align-items:center}.mut{color:var(--mut);font-size:12px}.chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}.ch{padding:6px 12px;border-radius:99px;border:1px solid var(--bd);background:var(--card);color:var(--ink);font-size:12px;font-weight:700}</style><h3 style="margin:0 0 10px">Riwayat Transaksi</h3><div class="chips"><button class="ch" onclick="loadTrx(\'all\')">Semua</button><button class="ch" onclick="loadTrx(\'success\')">Sukses</button><button class="ch" onclick="loadTrx(\'pending\')">Proses</button><button class="ch" onclick="loadTrx(\'failed\')">Gagal</button><button class="ch" onclick="Skyzz.openPage(\'mutasi\',\'{}\')">Mutasi Saldo</button></div><div id="tlist"><div class="card mut">Memuat riwayat transaksi...</div></div><script>function loadTrx(st){Skyzz.api("GET","/transactions?status="+st,"","onTrx");}window.onTrx=function(raw){var r=JSON.parse(raw),l=(r.success&&r.data)?r.data:[];tlist.innerHTML=l.length?l.map(function(t){return "<div class=card style=cursor:pointer onclick=Skyzz.openNative(\'trx_detail\',\'"+t.ref_id+"\')><div class=row><b>"+t.product_name+"</b><span style=font-size:11px;font-weight:700;color:var(--p)>"+t.status.toUpperCase()+"</span></div><div class=row style=margin-top:6px><span class=mut>"+t.ref_id+" • "+t.destination+"</span><b>Rp "+Number(t.total_amount).toLocaleString("id-ID")+"</b></div>"+(t.serial_number?"<div style=margin-top:5px;font-family:monospace;font-size:12px;color:#10B981>SN: "+t.serial_number+"</div>":"")+"<div class=row style=margin-top:8px;padding-top:6px;border-top:1px dashed var(--bd)><span class=mut>"+(t.created_at||"")+"</span><span style=font-size:11.5px;font-weight:700;color:var(--p)>Detail &amp; Cetak Struk ›</span></div></div>"}).join(""):"<div class=card style=text-align:center;padding:24px><b>Belum ada transaksi</b><p class=mut>Transaksi Anda akan tampil otomatis di sini.</p></div>";};loadTrx("all");</script>',
+    version = version + 1,
+    cache_id = 'page-riwayat-v2'
+WHERE page_id = 'riwayat' AND cache_id LIKE 'page-riwayat-v1%';
+
+INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version, cache_id, requires_login, api_permissions_json) VALUES
+(
+  'mutasi', 'Mutasi Saldo', 'unified_code',
+  '<style>:root{--p:{{warna_utama}};--pd:{{warna_gelap}};--bg:#F4F8FC;--card:#fff;--ink:#0F1F33;--mut:#5D7086;--bd:#E2EBF4}@media(prefers-color-scheme:dark){:root{--bg:#091422;--card:#102236;--ink:#F1F6FC;--mut:#9CB0C5;--bd:#1E3650}}body{margin:0;padding:14px;font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink)}.hero{background:linear-gradient(135deg,var(--p),var(--pd));color:#fff;border-radius:18px;padding:16px;margin-bottom:12px}.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:13px;margin-bottom:9px}.row{display:flex;justify-content:space-between;align-items:center;gap:8px}.mut{color:var(--mut);font-size:12px}.chips{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px}.ch{padding:6px 12px;border-radius:99px;border:1px solid var(--bd);background:var(--card);color:var(--ink);font-size:12px;font-weight:700;white-space:nowrap}</style><div class="hero"><div style="font-size:12px;opacity:.85">Saldo Aktif Dompet</div><h2 id="bal" style="margin:4px 0">Rp {{saldo_user}}</h2><div id="pts" style="font-size:12px;opacity:.9">{{nama_poin}}: {{poin_member}}</div></div><div class="chips"><button class="ch" onclick="loadMut(\'all\')">Semua</button><button class="ch" onclick="loadMut(\'credit\')">Masuk (+)</button><button class="ch" onclick="loadMut(\'debit\')">Keluar (-)</button><button class="ch" onclick="loadMut(\'topup\')">Top Up</button><button class="ch" onclick="loadMut(\'debit_trx\')">Transaksi</button><button class="ch" onclick="loadMut(\'refund\')">Refund</button></div><div id="mlist"><div class="card mut">Memuat mutasi saldo...</div></div><script>function loadMut(tp){Skyzz.api("GET","/wallet/history?type="+encodeURIComponent(tp),"","onMut");}window.onMut=function(raw){var r=JSON.parse(raw);if(!r.success||!r.data){mlist.innerHTML="<div class=card mut>"+(r.message||"Silakan login untuk melihat mutasi saldo.")+"</div>";return;}bal.textContent="Rp "+Number(r.data.balance||0).toLocaleString("id-ID");pts.textContent="{{nama_poin}}: "+Number(r.data.points||0).toLocaleString("id-ID");var l=r.data.ledgers||[];mlist.innerHTML=l.length?l.map(function(x){var plus=Number(x.amount)>=0;var clk=(x.reference_id&&x.reference_id.indexOf("TRX")===0)?" onclick=Skyzz.openNative(\'trx_detail\',\'"+x.reference_id+"\') style=cursor:pointer":"";return "<div class=card"+clk+"><div class=row><b>"+(x.description||x.type)+"</b><b style=color:"+(plus?"#10B981":"#EF4444")+">"+(plus?"+":"-")+"Rp "+Math.abs(Number(x.amount)).toLocaleString("id-ID")+"</b></div><div class=row style=margin-top:5px><span class=mut>"+(x.reference_id||x.type)+" • "+x.created_at+"</span><span class=mut>Rp "+Number(x.balance_before).toLocaleString("id-ID")+" → Rp "+Number(x.balance_after).toLocaleString("id-ID")+"</span></div></div>"}).join(""):"<div class=card style=text-align:center;padding:24px><b>Belum ada mutasi saldo</b><p class=mut>Mutasi saldo masuk &amp; keluar akan tampil otomatis di sini.</p></div>";};loadMut("all");</script>',
+  1, 'page-mutasi-v1', 1, '["wallet.topup"]'
+);

@@ -113,7 +113,34 @@ data class ReceiptPayload(
     val status: String,
     val amountFormatted: String,
     val createdAt: String,
-    val rows: List<Pair<String, String>>
+    val rows: List<Pair<String, String>>,
+    val logoPath: String = "",
+    val baseAmount: Long = 0L
+)
+
+data class ResellerReceiptPrefs(
+    val storeName: String = "",
+    val footer: String = "",
+    val supportText: String = "",
+    val logoPath: String = ""
+)
+
+data class WalletLedgerItem(
+    val id: Long,
+    val type: String,
+    val amount: Long,
+    val balanceBefore: Long,
+    val balanceAfter: Long,
+    val referenceId: String,
+    val description: String,
+    val createdAt: String
+)
+
+data class WalletHistoryData(
+    val balance: Long,
+    val points: Int,
+    val ledgers: List<WalletLedgerItem>,
+    val topups: List<TopupItem>
 )
 
 data class DagetInfo(
