@@ -193,7 +193,7 @@ class Security
         $apkSourcePath = strtolower(trim((string)($headers['apk_source_path'] ?? '')));
         if (
             in_array('cloned_app', $flags, true)
-            || ($apkSourcePath !== '' && preg_match('/(blackbox|parallel|dual|virtual|exposed|sandbox|lbe|vapp|clone)/i', $apkSourcePath))
+            || ($apkSourcePath !== '' && preg_match('/(\/virtual\/|\/blackbox\/|\/dualspace\/|\/multiapp\/|\/999\/|com\.lbe\.parallel|io\.va\.exposed|top\.niunaijun\.blackbox|com\.ludashi\.dualspace|com\.excelliance\.dualaid|com\.parallel\.space|info\.cloneapp)/i', $apkSourcePath))
         ) {
             $signals['apk_cloned'] = true;
         }

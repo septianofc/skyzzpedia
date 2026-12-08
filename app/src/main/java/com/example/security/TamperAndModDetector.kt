@@ -10,7 +10,10 @@ import android.os.Debug
 import android.os.Process
 import com.example.BuildConfig
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.NetworkInterface
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.jar.JarFile
@@ -91,17 +94,33 @@ object TamperAndModDetector {
         "libdobby"
     )
 
-    private val virtualContainerKeywords = listOf(
-        "blackbox",
-        "parallel",
-        "virtualapp",
-        "dualspace",
-        "vapp",
-        "exposed",
-        "sandbox",
-        "multiapp",
-        "/999/",
-        "clone"
+    private val virtualContainerPathSignatures = listOf(
+        "top.niunaijun.blackbox",
+        "io.va.exposed",
+        "com.lbe.parallel",
+        "com.excelliance.dualaid",
+        "com.ludashi.dualspace",
+        "com.parallel.space",
+        "info.cloneapp",
+        "com.oasisfeng.island",
+        "/virtual/",
+        "/blackbox/",
+        "/dualspace/",
+        "/multiapp/",
+        "/999/"
+    )
+
+    private val virtualContainerMapSignatures = listOf(
+        "libblackbox",
+        "libvirtualapp",
+        "libva++",
+        "libparallel",
+        "libdualspace",
+        "com.lbe.parallel",
+        "io.va.exposed",
+        "top.niunaijun.blackbox",
+        "com.ludashi.dualspace",
+        "com.excelliance.dualaid"
     )
 
     private val hookClassesToProbe = listOf(
@@ -233,7 +252,10 @@ object TamperAndModDetector {
         val lowerData = filesDirPath.lowercase()
         val lowerSrc = sourceDir.lowercase()
         val lowerMaps = mapsText.lowercase()
-        if (virtualContainerKeywords.any { kw -> lowerData.contains(kw) || lowerSrc.contains(kw) || lowerMaps.contains(kw) }) {
+        if (virtualContainerPathSignatures.any { sig -> lowerData.contains(sig) || lowerSrc.contains(sig) }) {
+            return true
+        }
+        if (virtualContainerMapSignatures.any { sig -> lowerMaps.contains(sig) }) {
             return true
         }
         if (filesDirPath.isNotBlank() && !filesDirPath.contains("/$expectedPackage/")) {
@@ -412,12 +434,20 @@ object TamperAndModDetector {
     }
 
     /**
-     * Reads APK signer X.509 certificate directly from the APK JAR/ZIP container (AndroidManifest.xml entry),
-     * independent of PackageManager hooks (HMA-OSS / LSPosed getPackageInfo spoofers).
+     * Reads APK signer X.509 certificate directly from the APK container (supports both
+     * APK Signature Scheme v2/v3 Signing Block AND legacy v1 JAR signatures), independent
+     * of PackageManager hooks (HMA-OSS / LSPosed getPackageInfo spoofers).
      */
     @Suppress("DEPRECATION")
     fun getDirectApkSigningSha256(apkPath: String): String {
         if (apkPath.isBlank()) return ""
+        val v2OrV3 = runCatching {
+            RandomAccessFile(apkPath, "r").use { raf ->
+                extractV2OrV3SigningSha256(raf)
+            }
+        }.getOrDefault("")
+        if (v2OrV3.isNotBlank()) return v2OrV3
+
         return runCatching {
             JarFile(apkPath, true).use { jar ->
                 val manifestEntry = jar.getJarEntry("AndroidManifest.xml")
@@ -448,6 +478,103 @@ object TamperAndModDetector {
                 ""
             }
         }.getOrDefault("")
+    }
+
+    internal fun extractV2OrV3SigningSha256(raf: RandomAccessFile): String {
+        val fileLen = raf.length()
+        if (fileLen < 54L) return ""
+
+        val maxTail = minOf(fileLen, 65557L).toInt()
+        val tailOffset = fileLen - maxTail
+        val tail = ByteArray(maxTail)
+        raf.seek(tailOffset)
+        raf.readFully(tail)
+
+        val eocdBuf = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN)
+        var cdOffset = -1L
+        for (i in (maxTail - 22) downTo 0) {
+            if (eocdBuf.getInt(i) == 0x06054b50) {
+                val commentLen = eocdBuf.getShort(i + 20).toInt() and 0xFFFF
+                if (i + 22 + commentLen == maxTail) {
+                    cdOffset = eocdBuf.getInt(i + 16).toLong() and 0xFFFFFFFFL
+                    break
+                }
+            }
+        }
+        if (cdOffset < 32L || cdOffset > fileLen) return ""
+
+        val footer = ByteArray(24)
+        raf.seek(cdOffset - 24L)
+        raf.readFully(footer)
+        val footerBuf = ByteBuffer.wrap(footer).order(ByteOrder.LITTLE_ENDIAN)
+        val blockSizeFooter = footerBuf.getLong(0)
+        val magicBytes = footer.copyOfRange(8, 24)
+        if (!magicBytes.contentEquals("APK Sig Block 42".toByteArray(Charsets.US_ASCII))) {
+            return ""
+        }
+        if (blockSizeFooter < 24L || blockSizeFooter > cdOffset - 8L || blockSizeFooter > 16L * 1024L * 1024L) {
+            return ""
+        }
+
+        val blockStart = cdOffset - 8L - blockSizeFooter
+        raf.seek(blockStart)
+        val blockSizeHeader = ByteArray(8).also { raf.readFully(it) }
+            .let { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).getLong(0) }
+        if (blockSizeHeader != blockSizeFooter) return ""
+
+        val pairsSize = (cdOffset - 24L - (blockStart + 8L)).toInt()
+        if (pairsSize <= 12) return ""
+        val pairsBytes = ByteArray(pairsSize)
+        raf.seek(blockStart + 8L)
+        raf.readFully(pairsBytes)
+
+        return parseApkSigningBlockPairs(pairsBytes)
+    }
+
+    internal fun parseApkSigningBlockPairs(pairsBytes: ByteArray): String {
+        val buf = ByteBuffer.wrap(pairsBytes).order(ByteOrder.LITTLE_ENDIAN)
+        var v2CertSha = ""
+        var v3CertSha = ""
+
+        while (buf.remaining() >= 12) {
+            val pairLen = buf.long
+            if (pairLen < 4L || pairLen > buf.remaining().toLong()) break
+            val blockId = buf.int
+            val valueLen = (pairLen - 4L).toInt()
+            val valueStart = buf.position()
+
+            if (blockId == 0x7109871a || blockId == 0xf05368c0.toInt()) {
+                val slice = buf.slice().order(ByteOrder.LITTLE_ENDIAN)
+                slice.limit(valueLen)
+                val sha = extractFirstCertSha256FromSchemeBlock(slice)
+                if (sha.isNotBlank()) {
+                    if (blockId == 0x7109871a) v2CertSha = sha else v3CertSha = sha
+                }
+            }
+            buf.position(valueStart + valueLen)
+        }
+        return v3CertSha.ifBlank { v2CertSha }
+    }
+
+    private fun extractFirstCertSha256FromSchemeBlock(block: ByteBuffer): String {
+        if (block.remaining() < 20) return ""
+        val signersLen = block.int
+        if (signersLen <= 0 || signersLen > block.remaining()) return ""
+        val firstSignerLen = block.int
+        if (firstSignerLen <= 0 || firstSignerLen > block.remaining()) return ""
+        val signedDataLen = block.int
+        if (signedDataLen <= 0 || signedDataLen > block.remaining()) return ""
+        val digestsLen = block.int
+        if (digestsLen < 0 || digestsLen > block.remaining()) return ""
+        block.position(block.position() + digestsLen)
+        if (block.remaining() < 8) return ""
+        val certsLen = block.int
+        if (certsLen <= 4 || certsLen > block.remaining()) return ""
+        val firstCertLen = block.int
+        if (firstCertLen <= 0 || firstCertLen > block.remaining()) return ""
+        val certBytes = ByteArray(firstCertLen)
+        block.get(certBytes)
+        return computeSha256Colon(certBytes)
     }
 
     @Suppress("DEPRECATION")

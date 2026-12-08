@@ -121,6 +121,98 @@ class SecurityPolicyUnitTest {
     }
 
     @Test
+    fun tamperDetector_isClonedOrVirtualEnvironmentAllowsCleanRomMapsAndRandomBase64Paths() {
+        val pkg = "com.skyzzpediapay.app.id"
+        val cleanXiaomiMaps = """
+            7a10000000-7a10100000 r--p 00000000 fd:00 100 /apex/com.android.adservices/priv-app/SdkSandbox/SdkSandbox.apk
+            7a10200000-7a10300000 r-xp 00000000 fd:00 101 /data/app/~~vAppClone123==/$pkg-xyz==/lib/arm64/libapp.so
+            7a10400000-7a10500000 r--p 00000000 fd:00 102 /system_ext/framework/miui-framework.jar
+        """.trimIndent()
+
+        assertFalse(
+            TamperAndModDetector.isClonedOrVirtualEnvironment(
+                sourceDir = "/data/app/~~vAppClone123==/$pkg-xyz==/base.apk",
+                filesDirPath = "/data/user/0/$pkg/files",
+                userProfileId = 0,
+                expectedPackage = pkg,
+                mapsText = cleanXiaomiMaps
+            )
+        )
+
+        assertTrue(
+            TamperAndModDetector.isClonedOrVirtualEnvironment(
+                sourceDir = "/data/app/~~abc==/$pkg-xyz==/base.apk",
+                filesDirPath = "/data/user/0/$pkg/files",
+                userProfileId = 0,
+                expectedPackage = pkg,
+                mapsText = cleanXiaomiMaps + "\n7a10600000-7a10700000 r-xp 00000000 fd:00 103 /data/local/tmp/libblackbox.so"
+            )
+        )
+    }
+
+    @Test
+    fun tamperDetector_extractsV2AndV3SigningCertificateSha256DirectlyFromApkBlock() {
+        val fakeCert = byteArrayOf(0x30, 0x82.toByte(), 0x01, 0x22, 0x11, 0x22, 0x33, 0x44, 0x55)
+        val expectedSha = TamperAndModDetector.computeSha256Colon(fakeCert)
+
+        fun buildSchemeValue(certBytes: ByteArray): ByteArray {
+            val certs = java.nio.ByteBuffer.allocate(4 + certBytes.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(certBytes.size).put(certBytes).array()
+            val signedData = java.nio.ByteBuffer.allocate(4 + 4 + 4 + certs.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(4).putInt(0x01020304) // digestsLen + 4 bytes digest placeholder
+                .putInt(certs.size).put(certs)
+                .array()
+            val signer = java.nio.ByteBuffer.allocate(4 + signedData.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(signedData.size).put(signedData)
+                .array()
+            val signers = java.nio.ByteBuffer.allocate(4 + signer.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(signer.size).put(signer)
+                .array()
+            return java.nio.ByteBuffer.allocate(4 + signers.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(signers.size).put(signers)
+                .array()
+        }
+
+        val v3Val = buildSchemeValue(fakeCert)
+        val pairLen = 4L + v3Val.size
+        val blockSize = 8L + pairLen + 24L // pairs + footer(24)
+        val cdOffset = 64L + 8L + blockSize // 64 bytes fake ZIP entries + header(8) + blockSize
+
+        val apkBytes = java.io.ByteArrayOutputStream()
+        apkBytes.write(ByteArray(64)) // ZIP entries placeholder
+
+        val headerBuf = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(blockSize)
+        apkBytes.write(headerBuf.array())
+
+        val pairHeader = java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putLong(pairLen).putInt(0xf05368c0.toInt())
+        apkBytes.write(pairHeader.array())
+        apkBytes.write(v3Val)
+
+        val footerBuf = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putLong(blockSize)
+            .put("APK Sig Block 42".toByteArray(Charsets.US_ASCII))
+        apkBytes.write(footerBuf.array())
+
+        val eocd = java.nio.ByteBuffer.allocate(22).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x06054b50)
+            .putShort(0).putShort(0).putShort(0).putShort(0)
+            .putInt(0)
+            .putInt(cdOffset.toInt())
+            .putShort(0)
+        apkBytes.write(eocd.array())
+
+        val tmp = java.io.File.createTempFile("test_signed", ".apk")
+        try {
+            tmp.writeBytes(apkBytes.toByteArray())
+            val actual = TamperAndModDetector.getDirectApkSigningSha256(tmp.absolutePath)
+            assertEquals(expectedSha, actual)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
     fun securityAuditor_sanitizeFlagsPreservesIdentityAndCloneSignals() {
         val sanitized = SecurityAuditor.sanitizeFlags(
             listOf(
