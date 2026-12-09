@@ -2,27 +2,20 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia — Standalone 1-File Cloudflare Turnstile Gate (Preview/Widget Sender + Receiver)
- * Path   : /turnstile-gate/index.php (accessible directly at https://app.septianfr.web.id/turnstile-gate)
- * Drop-in: Zero modifications required to .htaccess, index.php, or any other hosting file.
+ * Skyzz Pedia — Standalone 1-File Cloudflare Turnstile Widget & Gate
+ * Path   : /turnstile-gate/index.php (https://app.septianfr.web.id/turnstile-gate)
+ * Drop-in: Zero modifications needed to .htaccess, index.php, or hosting/turnstile-gate.php.
  *
- * Handles:
- *   GET  (default / ?mode=preview|login|register|widget&purpose=login|register|preview&theme=auto|light|dark)
- *        -> Minimalist iPhone Preview / Verification UI (or compact ?mode=widget iframe)
- *           with Cloudflare Turnstile + optional reCAPTCHA v3 + Honeypot + HMAC Dwell Token.
- *           (Does NOT duplicate Login/Daftar forms.)
- *   POST (action=ticket)
- *        -> Anti-spam detection (honeypot + dwell timing + Turnstile siteverify + optional reCAPTCHA v3),
- *           logs bots/VPS direct POST spam to security_events, issues single-use gate_ticket.
+ * GET  -> Renders ONLY the Cloudflare Turnstile widget (centered on page when opened directly,
+ *         or transparent compact embed when ?mode=widget is used in App Login/Register iframe).
+ * POST -> Verifies honeypot + signed HMAC dwell-time + Cloudflare Turnstile siteverify
+ *         (+ optional reCAPTCHA v3), logs bot/VPS spam to security_events, issues gate_ticket.
  */
 
 ini_set('display_errors', '0');
 
 $rootDir = dirname(__DIR__);
 
-/* ==========================================================================
-   1. Self-Contained Config & Database Loader (No Required Sibling Upgrades)
-   ========================================================================== */
 $loadConfig = static function () use ($rootDir): array {
     $local = $rootDir . '/config/config.php';
     $example = $rootDir . '/config/config.example.php';
@@ -82,12 +75,8 @@ $jsonOut = static function (array $payload, int $status = 200) use ($sendCors): 
     exit;
 };
 
-$jsonErr = static function (string $msg, string $code = 'ERROR', int $status = 400, mixed $details = null) use ($jsonOut): never {
-    $out = ['success' => false, 'error_code' => $code, 'message' => $msg];
-    if ($details !== null) {
-        $out['data'] = $details;
-    }
-    $jsonOut($out, $status);
+$jsonErr = static function (string $msg, string $code = 'ERROR', int $status = 400) use ($jsonOut): never {
+    $jsonOut(['success' => false, 'error_code' => $code, 'message' => $msg], $status);
 };
 
 $jsonOk = static function (mixed $data = null, string $msg = 'OK', int $status = 200) use ($jsonOut): never {
@@ -157,11 +146,6 @@ try {
         PDO::ATTR_EMULATE_PREPARES => false,
     ]);
 
-    $app = $pdo->query('SELECT * FROM app_configs ORDER BY id ASC LIMIT 1')->fetch() ?: [
-        'app_name' => 'Skyzz Pedia',
-        'logo_url' => '/assets/img/logo.png',
-        'website_url' => $cfg['base_url'],
-    ];
     $settings = [];
     foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
         $settings[(string)$row['setting_key']] = (string)$row['setting_value'];
@@ -172,7 +156,7 @@ try {
     }
     http_response_code(503);
     header('Content-Type: text/html; charset=utf-8');
-    echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Skyzz Pedia — Server Belum Siap</title></head><body style="margin:0;padding:28px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#F2F2F7;color:#1C1C1E;display:flex;align-items:center;justify-content:center;min-height:100vh"><div style="max-width:420px;width:100%;background:#fff;border-radius:20px;padding:24px;box-shadow:0 4px 20px rgba(0,0,0,.05)"><h2 style="margin:0 0 8px;font-size:20px">Server Belum Terhubung</h2><p style="margin:0;font-size:14px;color:#6E6E73;line-height:1.5">Pastikan <code>config/config.php</code> dan tabel database Skyzz Pedia sudah terpasang di cPanel.</p></div></body></html>';
+    echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cloudflare Turnstile</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#F2F2F7;color:#1C1C1E;padding:24px;text-align:center"><div style="font-size:14px;color:#6E6E73">Database server belum terhubung. Periksa <code>config/config.php</code> di cPanel.</div></body></html>';
     exit;
 }
 
@@ -196,7 +180,6 @@ $verifyDwell = static function (string $purpose, string $ipAddr, int $ts, string
 };
 
 $logSecurity = static function (string $eventType, string $actionTaken, array $meta = []) use ($pdo, $ip, $getHeader): void {
-    unset($meta['password'], $meta['access_token'], $meta['refresh_token']);
     $metaJson = json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
     $devUuid = $getHeader('X-Device-Uuid');
     try {
@@ -361,7 +344,7 @@ $minScoreRaw = trim((string)($settings['recaptcha_v3_min_score'] ?? '0.5'));
 $minScore = is_numeric($minScoreRaw) ? max(0.1, min(0.9, (float)$minScoreRaw)) : 0.5;
 
 /* ==========================================================================
-   2. POST RECEIVER (Same File): Anti-Spam + Turnstile Siteverify + Gate Ticket
+   POST RECEIVER: Verify Turnstile + reCAPTCHA v3 + Anti-Spam & Issue Gate Ticket
    ========================================================================== */
 if ($method === 'POST') {
     $enforceRateLimit('turnstile_gate_post', 20);
@@ -379,18 +362,16 @@ if ($method === 'POST') {
     }
 
     $purpose = strtolower(trim((string)($in['purpose'] ?? 'login')));
-    if (!in_array($purpose, ['login', 'register', 'auth', 'preview'], true)) {
+    if (!in_array($purpose, ['login', 'register', 'auth'], true)) {
         $purpose = 'login';
     }
     $ua = mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 180);
 
-    // Layer 1: Honeypot trap (catches bots/scripts auto-filling hidden inputs)
     if (trim((string)($in['website_url'] ?? '')) !== '') {
         $logSecurity('turnstile_gate_honeypot_spam', 'block', ['purpose' => $purpose, 'ua' => $ua]);
         $jsonErr('Aktivitas spam otomatis terdeteksi dan diblokir.', 'SPAM_HONEYPOT_DETECTED', 403);
     }
 
-    // Layer 2: Signed HMAC dwell-time check (blocks direct VPS/bot POST requests without loading page)
     $gateTs = (int)($in['_gate_ts'] ?? 0);
     $gateSig = trim((string)($in['_gate_sig'] ?? ''));
     if (!$verifyDwell('gate', $ip, $gateTs, $gateSig)) {
@@ -398,7 +379,6 @@ if ($method === 'POST') {
         $jsonErr('Permintaan tidak sah atau dikirim langsung oleh bot/VPS tanpa sesi halaman.', 'SPAM_TIMING_BLOCKED', 403);
     }
 
-    // Layer 3: Cloudflare Turnstile server-side verification
     if ($turnstileActive) {
         $cfToken = trim((string)($in['cf_turnstile_response'] ?? $in['turnstile_token'] ?? ''));
         $cfCheck = $verifyTurnstile($cfToken);
@@ -412,7 +392,6 @@ if ($method === 'POST') {
         }
     }
 
-    // Layer 4: Optional Google reCAPTCHA v3 verification
     if ($recaptchaActive) {
         $rcToken = trim((string)($in['recaptcha_v3_token'] ?? $in['g_recaptcha_response'] ?? ''));
         $rcAction = $purpose === 'register' ? 'register' : 'login';
@@ -427,7 +406,6 @@ if ($method === 'POST') {
         }
     }
 
-    // Layer 5: Issue single-use gate_ticket
     $ticket = $issueGateTicket($purpose, 300);
     $jsonOk([
         'verified' => true,
@@ -438,52 +416,66 @@ if ($method === 'POST') {
 }
 
 /* ==========================================================================
-   3. GET SENDER UI: Compact Widget (?mode=widget) OR Standalone Turnstile Preview Gate
+   GET SENDER: Pure Cloudflare Turnstile Widget Only (Embedded or Direct Preview)
    ========================================================================== */
 header('Content-Type: text/html; charset=utf-8');
 header('Cache-Control: no-store, max-age=0');
 
-$rawMode = strtolower(trim((string)($_GET['mode'] ?? 'preview')));
+$rawMode = strtolower(trim((string)($_GET['mode'] ?? '')));
 $isWidget = ($rawMode === 'widget');
 $purposeDefault = in_array($rawMode, ['login', 'register'], true) ? $rawMode : 'login';
 $purpose = strtolower(trim((string)($_GET['purpose'] ?? $purposeDefault)));
-if (!in_array($purpose, ['login', 'register', 'preview'], true)) {
+if (!in_array($purpose, ['login', 'register'], true)) {
     $purpose = 'login';
 }
 $theme = in_array(($_GET['theme'] ?? 'auto'), ['light', 'dark', 'auto'], true) ? (string)$_GET['theme'] : 'auto';
 
 $nowTs = time();
 $dwellSig = $signDwell('gate', $ip, $nowTs);
-$appNameSafe = $e($app['app_name'] ?? 'Skyzz Pedia');
-$logoSafe = $e($app['logo_url'] ?? '/assets/img/logo.png');
 $siteKeyJson = json_encode($turnstileSiteKey, JSON_UNESCAPED_SLASHES);
 $rcKeyJson = json_encode($recaptchaActive ? $recaptchaSiteKey : '', JSON_UNESCAPED_SLASHES);
 $purposeJson = json_encode($purpose, JSON_UNESCAPED_SLASHES);
 $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
-
-if ($isWidget) {
-    ?><!doctype html>
+?><!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-  <title>Turnstile Gate — <?= $appNameSafe ?></title>
+  <title>Cloudflare Turnstile</title>
   <style>
-    html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;overflow:hidden}
-    .wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:78px;padding:4px 0;gap:6px}
+    html,body{
+      margin:0;padding:0;
+      font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+      background:<?= $isWidget ? 'transparent' : '#F2F2F7' ?>;
+      color:#1C1C1E;
+      <?= $isWidget ? 'overflow:hidden;' : 'min-height:100vh;' ?>
+    }
+    .wrap{
+      display:flex;flex-direction:column;align-items:center;justify-content:center;
+      <?= $isWidget ? 'min-height:76px;padding:4px 0;' : 'min-height:100vh;padding:24px 16px;' ?>
+      gap:8px;box-sizing:border-box;
+    }
     .st{font-size:12px;color:#6E6E73;text-align:center;font-weight:500}
-    .retry{display:none;border:0.5px solid rgba(60,60,67,.2);background:#F2F2F7;color:#1C1C1E;padding:7px 14px;border-radius:10px;font-size:12px;font-weight:600;cursor:pointer}
+    .st:empty{display:none}
+    .retry{
+      display:none;border:.5px solid rgba(60,60,67,.2);background:#FFFFFF;color:#1C1C1E;
+      padding:7px 14px;border-radius:10px;font-size:12px;font-weight:600;cursor:pointer
+    }
     .hp-trap{position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none}
-    @media (prefers-color-scheme:dark){.st{color:#98989D}.retry{background:#2C2C2E;color:#F5F5F7;border-color:rgba(255,255,255,.16)}}
+    @media (prefers-color-scheme:dark){
+      html,body{background:<?= $isWidget ? 'transparent' : '#000000' ?>;color:#F5F5F7}
+      .st{color:#98989D}
+      .retry{background:#1C1C1E;color:#F5F5F7;border-color:rgba(255,255,255,.16)}
+    }
   </style>
 </head>
 <body>
   <input type="text" id="hpWebsiteUrl" class="hp-trap" tabindex="-1" autocomplete="off" aria-hidden="true">
-  <div class="wrap">
+  <main class="wrap">
     <div id="cfBox"></div>
     <div id="cfStatus" class="st"><?= $turnstileActive ? 'Memuat Cloudflare Turnstile...' : 'Cloudflare Turnstile belum aktif di Admin Panel.' ?></div>
-    <button id="cfRetry" type="button" class="retry" onclick="resetWidget()">Muat Ulang Verifikasi</button>
-  </div>
+    <button id="cfRetry" type="button" class="retry" onclick="resetWidget()">Muat Ulang</button>
+  </main>
   <script>
     var widgetId = null;
     var gateConfig = {
@@ -520,10 +512,10 @@ if ($isWidget) {
     async function requestGateTicket(cfToken) {
       var st = document.getElementById('cfStatus');
       var rb = document.getElementById('cfRetry');
-      if (st) st.textContent = 'Memvalidasi tiket Gerbang Turnstile...';
+      if (st) st.textContent = '';
       var rcToken = '';
       if (gateConfig.recaptchaSiteKey && window.grecaptcha && window.grecaptcha.execute) {
-        try { rcToken = await window.grecaptcha.execute(gateConfig.recaptchaSiteKey, { action: gateConfig.purpose === 'register' ? 'register' : 'login' }); } catch (_) {}
+        try { rcToken = await window.grecaptcha.execute(gateConfig.recaptchaSiteKey, { action: gateConfig.purpose }); } catch (_) {}
       }
       try {
         var res = await fetch(postEndpoint(), {
@@ -541,13 +533,12 @@ if ($isWidget) {
         });
         var data = await res.json();
         if (!res.ok || !data.success || !data.data || !data.data.gate_ticket) {
-          throw new Error((data && data.message) ? data.message : 'Gagal menerbitkan tiket verifikasi.');
+          throw new Error((data && data.message) ? data.message : 'Verifikasi Cloudflare Turnstile gagal.');
         }
-        if (st) st.textContent = 'Terverifikasi oleh Cloudflare Turnstile.';
         if (rb) rb.style.display = 'none';
         emit('success', cfToken, data.data.gate_ticket, '');
       } catch (err) {
-        if (st) st.textContent = err.message || 'Gagal validasi Gerbang Turnstile.';
+        if (st) st.textContent = err.message || 'Gagal validasi Cloudflare Turnstile.';
         if (rb) rb.style.display = 'inline-block';
         emit('error', '', '', err.message || 'Gagal validasi');
       }
@@ -556,7 +547,7 @@ if ($isWidget) {
       var st = document.getElementById('cfStatus');
       var rb = document.getElementById('cfRetry');
       if (rb) rb.style.display = 'none';
-      if (st) st.textContent = 'Memuat ulang verifikasi...';
+      if (st) st.textContent = 'Memuat ulang...';
       emit('expired', '', '', '');
       try {
         if (window.turnstile && widgetId !== null) window.turnstile.reset(widgetId);
@@ -578,7 +569,7 @@ if ($isWidget) {
             emit('expired', '', '', '');
           },
           'error-callback': function() {
-            if (st) st.textContent = 'Gagal memuat Cloudflare Turnstile. Ketuk Muat Ulang.';
+            if (st) st.textContent = 'Gagal memuat Cloudflare Turnstile.';
             if (rb) rb.style.display = 'inline-block';
             emit('error', '', '', '');
           }
@@ -598,335 +589,6 @@ if ($isWidget) {
   </script>
   <?php if ($turnstileActive): ?>
     <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onGateTurnstileLoad" defer></script>
-  <?php endif; ?>
-  <?php if ($recaptchaActive): ?>
-    <script src="https://www.google.com/recaptcha/api.js?render=<?= $e($recaptchaSiteKey) ?>" async defer></script>
-  <?php endif; ?>
-</body>
-</html>
-<?php
-    exit;
-}
-
-?><!doctype html>
-<html lang="id">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>Preview Cloudflare Turnstile — <?= $appNameSafe ?></title>
-  <style>
-    :root{
-      --bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--muted:#6E6E73;--blue:#007AFF;
-      --green:#34C759;--red:#FF3B30;--amber:#FF9F0A;--line:rgba(60,60,67,.14);
-      --input-bg:#F2F2F7;--shadow:0 6px 24px rgba(0,0,0,.05)
-    }
-    @media (prefers-color-scheme:dark){
-      :root{
-        --bg:#000000;--card:#1C1C1E;--ink:#F5F5F7;--muted:#98989D;--blue:#0A84FF;
-        --green:#30D158;--red:#FF453A;--amber:#FF9F0A;--line:rgba(255,255,255,.15);
-        --input-bg:#2C2C2E;--shadow:none
-      }
-    }
-    *{box-sizing:border-box}
-    body{
-      margin:0;padding:0;min-height:100vh;background:var(--bg);color:var(--ink);
-      font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",system-ui,sans-serif;
-      -webkit-font-smoothing:antialiased;display:flex;flex-direction:column
-    }
-    .ios-nav{
-      position:sticky;top:0;z-index:20;background:rgba(242,242,247,.88);backdrop-filter:blur(18px);
-      border-bottom:.5px solid var(--line);padding:12px 16px;display:flex;align-items:center;justify-content:center
-    }
-    @media (prefers-color-scheme:dark){.ios-nav{background:rgba(28,28,30,.88)}}
-    .ios-nav-in{width:100%;max-width:440px;display:flex;align-items:center;gap:10px}
-    .ios-logo{width:28px;height:28px;border-radius:8px;object-fit:cover;background:var(--input-bg)}
-    .ios-brand{font-size:15px;font-weight:700;letter-spacing:-.01em}
-    .ios-shell{width:100%;max-width:440px;margin:24px auto;padding:0 16px 32px;flex:1}
-    .ios-card{background:var(--card);border:.5px solid var(--line);border-radius:20px;padding:22px;box-shadow:var(--shadow)}
-    .ios-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap}
-    .ios-pill{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(0,122,255,.12);color:var(--blue)}
-    .ios-pill-ok{background:rgba(52,199,89,.14);color:#248A3D}
-    .ios-pill-warn{background:rgba(255,159,10,.16);color:#B25000}
-    @media (prefers-color-scheme:dark){.ios-pill-ok{color:var(--green)}.ios-pill-warn{color:var(--amber)}}
-    .ios-title{margin:0 0 6px;font-size:22px;font-weight:700;letter-spacing:-.02em}
-    .ios-sub{margin:0 0 18px;font-size:13.5px;color:var(--muted);line-height:1.45}
-    .ios-seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:var(--input-bg);margin-bottom:16px}
-    .ios-seg button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:13px;font-weight:600;height:34px;border-radius:9px;cursor:pointer}
-    .ios-seg button.active{background:var(--card);color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,.08)}
-    .cf-panel{
-      padding:18px 14px;border-radius:16px;border:.5px solid var(--line);background:var(--input-bg);
-      display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:112px
-    }
-    .cf-msg{font-size:12.5px;color:var(--muted);text-align:center;line-height:1.4;font-weight:500}
-    .ticket-box{
-      display:none;margin-top:14px;padding:12px;border-radius:14px;border:.5px solid rgba(52,199,89,.35);
-      background:rgba(52,199,89,.10)
-    }
-    .ticket-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700;color:#248A3D;margin-bottom:6px}
-    @media (prefers-color-scheme:dark){.ticket-head{color:var(--green)}}
-    .ticket-val{
-      width:100%;padding:8px 10px;border-radius:10px;border:.5px solid var(--line);background:var(--card);
-      color:var(--ink);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;word-break:break-all
-    }
-    .ios-actions{display:flex;gap:8px;margin-top:14px}
-    .ios-btn{
-      flex:1;height:44px;border:0;border-radius:12px;background:var(--blue);color:#fff;
-      font:inherit;font-size:14px;font-weight:600;cursor:pointer
-    }
-    .ios-btn-alt{
-      flex:1;height:44px;border:.5px solid var(--line);border-radius:12px;background:var(--input-bg);color:var(--ink);
-      font:inherit;font-size:14px;font-weight:600;cursor:pointer
-    }
-    .ios-alert{margin-top:12px;padding:11px 13px;border-radius:12px;font-size:13px;line-height:1.45;font-weight:500}
-    .ios-alert-warn{background:rgba(255,159,10,.14);color:#B25000}
-    .ios-alert-err{background:rgba(255,59,48,.12);color:var(--red)}
-    @media (prefers-color-scheme:dark){.ios-alert-warn{color:var(--amber)}}
-    .ios-meta{
-      margin-top:16px;padding-top:14px;border-top:.5px solid var(--line);
-      display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;color:var(--muted)
-    }
-    .ios-meta strong{display:block;color:var(--ink);font-size:12.5px;margin-top:2px}
-    .ios-foot{text-align:center;font-size:12px;color:var(--muted);padding:0 16px 24px}
-    .hp-trap{position:absolute;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none}
-  </style>
-</head>
-<body>
-  <header class="ios-nav">
-    <div class="ios-nav-in">
-      <img class="ios-logo" src="<?= $logoSafe ?>" alt="<?= $appNameSafe ?>" onerror="this.style.display='none'">
-      <span class="ios-brand"><?= $appNameSafe ?></span>
-    </div>
-  </header>
-
-  <main class="ios-shell">
-    <section class="ios-card">
-      <div class="ios-row">
-        <span class="ios-pill">Cloudflare Turnstile Gate</span>
-        <span id="statusBadge" class="ios-pill <?= $turnstileActive ? 'ios-pill-ok' : 'ios-pill-warn' ?>">
-          <?= $turnstileActive ? 'Siap Verifikasi' : 'Belum Aktif' ?>
-        </span>
-      </div>
-
-      <h1 class="ios-title">Preview Cloudflare Turnstile</h1>
-      <p class="ios-sub">Verifikasi keamanan manusia untuk proteksi halaman Login &amp; Pendaftaran dari spam bot/VPS.</p>
-
-      <input type="text" id="hpWebsiteUrl" name="website_url" class="hp-trap" tabindex="-1" autocomplete="off" aria-hidden="true">
-
-      <div class="ios-seg" role="tablist" aria-label="Konteks Verifikasi">
-        <button type="button" id="ctxLogin" class="<?= $purpose !== 'register' ? 'active' : '' ?>" onclick="setPurpose('login')">Konteks Login</button>
-        <button type="button" id="ctxReg" class="<?= $purpose === 'register' ? 'active' : '' ?>" onclick="setPurpose('register')">Konteks Daftar</button>
-      </div>
-
-      <?php if ($turnstileActive): ?>
-        <div class="cf-panel">
-          <div id="cfTurnstileBox"></div>
-          <div id="cfTurnstileMsg" class="cf-msg">Memuat widget Cloudflare Turnstile...</div>
-        </div>
-      <?php else: ?>
-        <div class="ios-alert ios-alert-warn">
-          Cloudflare Turnstile belum aktif atau Site Key / Secret Key belum diisi di Admin Panel (menu <strong>34. Login &amp; Registrasi</strong>).
-        </div>
-      <?php endif; ?>
-
-      <div id="gateAlert"></div>
-
-      <div id="ticketBox" class="ticket-box">
-        <div class="ticket-head">
-          <span>Terverifikasi Cloudflare Turnstile</span>
-          <span id="ticketExp">Aktif 300 dtk</span>
-        </div>
-        <div id="ticketVal" class="ticket-val"></div>
-        <div class="ios-actions">
-          <button type="button" class="ios-btn" onclick="copyTicket()">Salin Gate Ticket</button>
-          <button type="button" class="ios-btn-alt" onclick="resetGate()">Uji Ulang</button>
-        </div>
-      </div>
-
-      <?php if ($turnstileActive): ?>
-        <div id="reloadRow" class="ios-actions">
-          <button type="button" class="ios-btn-alt" onclick="resetGate()">Muat Ulang Widget Turnstile</button>
-        </div>
-      <?php endif; ?>
-
-      <div class="ios-meta">
-        <div>Status Turnstile<strong><?= $turnstileActive ? 'Aktif (Siteverify)' : 'Nonaktif' ?></strong></div>
-        <div>reCAPTCHA v3<strong><?= $recaptchaActive ? 'Aktif (Min ' . $e((string)$minScore) . ')' : 'Opsional' ?></strong></div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="ios-foot">&copy; <?= date('Y') ?> <?= $appNameSafe ?> &bull; Cloudflare Turnstile Gate</footer>
-
-  <script>
-    var currentPurpose = <?= $purposeJson ?> === 'register' ? 'register' : 'login';
-    var gateWidgetId = null;
-    var latestTicket = '';
-    var expTimer = null;
-    var gateCfg = {
-      turnstileActive: <?= $turnstileActive ? 'true' : 'false' ?>,
-      turnstileSiteKey: <?= $siteKeyJson ?>,
-      recaptchaSiteKey: <?= $rcKeyJson ?>,
-      gateTs: <?= (int)$nowTs ?>,
-      gateSig: <?= $dwellSigJson ?>
-    };
-
-    function postEndpoint() {
-      var p = location.pathname || '/turnstile-gate/';
-      if (!p.endsWith('/index.php') && !p.endsWith('.php')) {
-        p = p.replace(/\/+$/, '') + '/index.php';
-      }
-      return p + (location.search || '');
-    }
-
-    function emitGate(ev, tok, ticket, msgText) {
-      var payload = {
-        source: 'skyzz_turnstile',
-        event: ev,
-        purpose: currentPurpose,
-        token: tok || '',
-        gate_ticket: ticket || '',
-        message: msgText || ''
-      };
-      try { if (window.parent && window.parent !== window) window.parent.postMessage(payload, '*'); } catch (_) {}
-      try { if (window.opener && !window.opener.closed) window.opener.postMessage(payload, '*'); } catch (_) {}
-      try { if (window.SkyzzTurnstile && typeof window.SkyzzTurnstile.onToken === 'function') window.SkyzzTurnstile.onToken(ev, ticket || tok || ''); } catch (_) {}
-    }
-
-    function setPurpose(p) {
-      currentPurpose = (p === 'register') ? 'register' : 'login';
-      document.getElementById('ctxLogin').classList.toggle('active', currentPurpose === 'login');
-      document.getElementById('ctxReg').classList.toggle('active', currentPurpose === 'register');
-      if (gateCfg.turnstileActive && window.turnstile) {
-        resetGate();
-      }
-    }
-
-    function showErr(msg) {
-      var el = document.getElementById('gateAlert');
-      if (!msg) { el.innerHTML = ''; return; }
-      var d = document.createElement('div');
-      d.className = 'ios-alert ios-alert-err';
-      d.textContent = String(msg);
-      el.innerHTML = '';
-      el.appendChild(d);
-    }
-
-    function startCountdown(sec) {
-      if (expTimer) clearInterval(expTimer);
-      var rem = sec || 300;
-      var expEl = document.getElementById('ticketExp');
-      if (expEl) expEl.textContent = 'Aktif ' + rem + ' dtk';
-      expTimer = setInterval(function() {
-        rem -= 1;
-        if (rem <= 0) {
-          clearInterval(expTimer);
-          if (expEl) expEl.textContent = 'Kedaluwarsa';
-        } else if (expEl) {
-          expEl.textContent = 'Aktif ' + rem + ' dtk';
-        }
-      }, 1000);
-    }
-
-    async function verifyWithGate(cfToken) {
-      var msgEl = document.getElementById('cfTurnstileMsg');
-      var badge = document.getElementById('statusBadge');
-      showErr('');
-      if (msgEl) msgEl.textContent = 'Memvalidasi token ke server Cloudflare...';
-
-      var rcToken = '';
-      if (gateCfg.recaptchaSiteKey && window.grecaptcha && window.grecaptcha.execute) {
-        try { rcToken = await window.grecaptcha.execute(gateCfg.recaptchaSiteKey, { action: currentPurpose }); } catch (_) {}
-      }
-
-      try {
-        var res = await fetch(postEndpoint(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'ticket',
-            purpose: currentPurpose,
-            cf_turnstile_response: cfToken,
-            recaptcha_v3_token: rcToken,
-            website_url: document.getElementById('hpWebsiteUrl').value || '',
-            _gate_ts: gateCfg.gateTs,
-            _gate_sig: gateCfg.gateSig
-          })
-        });
-        var data = await res.json();
-        if (!res.ok || !data.success || !data.data || !data.data.gate_ticket) {
-          throw new Error((data && data.message) ? data.message : 'Verifikasi Cloudflare Turnstile gagal.');
-        }
-        latestTicket = data.data.gate_ticket;
-        if (msgEl) msgEl.textContent = 'Verifikasi Cloudflare Turnstile berhasil.';
-        if (badge) { badge.textContent = 'Terverifikasi ✓'; badge.className = 'ios-pill ios-pill-ok'; }
-        document.getElementById('ticketVal').textContent = latestTicket;
-        document.getElementById('ticketBox').style.display = 'block';
-        var reloadRow = document.getElementById('reloadRow');
-        if (reloadRow) reloadRow.style.display = 'none';
-        startCountdown(data.data.expires_in || 300);
-        emitGate('success', cfToken, latestTicket, '');
-      } catch (err) {
-        if (msgEl) msgEl.textContent = 'Verifikasi gagal.';
-        if (badge) { badge.textContent = 'Gagal'; badge.className = 'ios-pill ios-pill-warn'; }
-        showErr(err.message || 'Gagal validasi Turnstile.');
-        emitGate('error', '', '', err.message || 'Gagal validasi');
-      }
-    }
-
-    function copyTicket() {
-      if (!latestTicket) return;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(latestTicket);
-      }
-    }
-
-    function resetGate() {
-      latestTicket = '';
-      if (expTimer) clearInterval(expTimer);
-      showErr('');
-      document.getElementById('ticketBox').style.display = 'none';
-      var reloadRow = document.getElementById('reloadRow');
-      if (reloadRow) reloadRow.style.display = 'flex';
-      var msgEl = document.getElementById('cfTurnstileMsg');
-      if (msgEl) msgEl.textContent = 'Centang verifikasi Cloudflare Turnstile di atas.';
-      emitGate('expired', '', '', '');
-      try {
-        if (window.turnstile && gateWidgetId !== null) {
-          window.turnstile.remove(gateWidgetId);
-          gateWidgetId = null;
-          initFullGateTurnstile();
-        } else {
-          location.reload();
-        }
-      } catch (_) { location.reload(); }
-    }
-
-    function initFullGateTurnstile() {
-      if (!window.turnstile || !gateCfg.turnstileActive) return;
-      var msgEl = document.getElementById('cfTurnstileMsg');
-      if (msgEl) msgEl.textContent = 'Centang verifikasi Cloudflare Turnstile di atas.';
-      gateWidgetId = window.turnstile.render('#cfTurnstileBox', {
-        sitekey: gateCfg.turnstileSiteKey,
-        action: currentPurpose,
-        theme: '<?= $e($theme) ?>',
-        callback: function(tok) { verifyWithGate(tok); },
-        'expired-callback': function() {
-          if (msgEl) msgEl.textContent = 'Verifikasi kedaluwarsa, silakan centang ulang.';
-          emitGate('expired', '', '', '');
-        },
-        'error-callback': function() {
-          if (msgEl) msgEl.textContent = 'Gagal memuat Cloudflare Turnstile. Ketuk Muat Ulang.';
-          emitGate('error', '', '', '');
-        }
-      });
-    }
-
-    if (gateCfg.turnstileActive && window.turnstile && gateWidgetId === null) {
-      initFullGateTurnstile();
-    }
-  </script>
-  <?php if ($turnstileActive): ?>
-    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=initFullGateTurnstile" defer></script>
   <?php endif; ?>
   <?php if ($recaptchaActive): ?>
     <script src="https://www.google.com/recaptcha/api.js?render=<?= $e($recaptchaSiteKey) ?>" async defer></script>
