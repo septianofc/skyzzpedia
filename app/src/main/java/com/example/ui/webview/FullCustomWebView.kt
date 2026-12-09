@@ -9,7 +9,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.core.ParsedCustomLink
@@ -56,6 +58,55 @@ fun FullCustomWebView(
         runCatching { URI(baseUrl).host?.lowercase() }.getOrNull()
             ?.takeIf { it.isNotBlank() }
             ?: ShieldVault.trustedHost().lowercase()
+    }
+    val latestActions by rememberUpdatedState(bridgeActions)
+    val delegatingActions = remember {
+        object : SkyzzJsBridgeActions {
+            override fun onApiCall(method: String, path: String, bodyJson: String, callbackName: String) =
+                latestActions.onApiCall(method, path, bodyJson, callbackName)
+            override fun onOpenPage(pageId: String, paramsJson: String) =
+                latestActions.onOpenPage(pageId, paramsJson)
+            override fun onSwitchTab(navKey: String) =
+                latestActions.onSwitchTab(navKey)
+            override fun onGoBack() =
+                latestActions.onGoBack()
+            override fun onVerifyTrxPinAndRun(callbackName: String) =
+                latestActions.onVerifyTrxPinAndRun(callbackName)
+            override fun onPickProof(topupIdOrRef: String, callbackName: String) =
+                latestActions.onPickProof(topupIdOrRef, callbackName)
+            override fun onPickProfilePhoto(callbackName: String) =
+                latestActions.onPickProfilePhoto(callbackName)
+            override fun onOpenPinSetup() =
+                latestActions.onOpenPinSetup()
+            override fun onOpenAccountDeletion() =
+                latestActions.onOpenAccountDeletion()
+            override fun onLogout() =
+                latestActions.onLogout()
+            override fun onRefreshConfig() =
+                latestActions.onRefreshConfig()
+            override fun onShowToast(message: String) =
+                latestActions.onShowToast(message)
+            override fun onCopy(text: String) =
+                latestActions.onCopy(text)
+            override fun onShare(title: String, text: String) =
+                latestActions.onShare(title, text)
+            override fun onOpenExternalUrl(url: String) =
+                latestActions.onOpenExternalUrl(url)
+            override fun onOpenNative(screen: String, param: String) =
+                latestActions.onOpenNative(screen, param)
+            override fun onOpenDaget(code: String) =
+                latestActions.onOpenDaget(code)
+            override fun onOpenReceipt(type: String, refId: String) =
+                latestActions.onOpenReceipt(type, refId)
+            override fun onOpenPermissions() =
+                latestActions.onOpenPermissions()
+            override fun onSyncDeviceFcm() =
+                latestActions.onSyncDeviceFcm()
+            override fun onSetSession(accessToken: String, refreshToken: String) =
+                latestActions.onSetSession(accessToken, refreshToken)
+            override fun onSetRecaptchaPass(passToken: String) =
+                latestActions.onSetRecaptchaPass(passToken)
+        }
     }
     val wrappedHtml = remember(html, pageParamsJson, pageEnvelopeJson, featuresJson) {
         val safeParams = if (pageParamsJson.isBlank()) "{}" else pageParamsJson
@@ -136,31 +187,31 @@ fun FullCustomWebView(
                         }
                         when (val parsed = SkyzzPageLinkParser.parse(url, baseUrl)) {
                             is ParsedCustomLink.CustomPage -> {
-                                bridgeActions.onOpenPage(parsed.pageId, parsed.paramsJson)
+                                delegatingActions.onOpenPage(parsed.pageId, parsed.paramsJson)
                                 return true
                             }
                             is ParsedCustomLink.Daget -> {
-                                bridgeActions.onOpenDaget(parsed.code)
+                                delegatingActions.onOpenDaget(parsed.code)
                                 return true
                             }
                             is ParsedCustomLink.Alias -> {
-                                bridgeActions.onOpenNative("deeplink", parsed.alias)
+                                delegatingActions.onOpenNative("deeplink", parsed.alias)
                                 return true
                             }
                             is ParsedCustomLink.Native -> {
-                                bridgeActions.onOpenNative(parsed.screen, parsed.param)
+                                delegatingActions.onOpenNative(parsed.screen, parsed.param)
                                 return true
                             }
                             null -> Unit
                         }
                         if (url.startsWith("https://") || url.startsWith("mailto:") || url.startsWith("tel:")) {
-                            bridgeActions.onOpenExternalUrl(url)
+                            delegatingActions.onOpenExternalUrl(url)
                             return true
                         }
                         return true
                     }
                 }
-                addJavascriptInterface(SkyzzJsBridge(bridgeActions), "Skyzz")
+                addJavascriptInterface(SkyzzJsBridge(delegatingActions), "Skyzz")
                 onWebViewReady(this)
             }
         },

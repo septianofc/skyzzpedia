@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.MotazrCreateOutcome
 import com.example.core.MotazrDetailData
 import com.example.core.MotazrInvoice
+import com.example.core.PaymentGatewaysBundle
 import com.example.core.PaymentMethodOption
 import com.example.core.PaymentsOverviewData
 import com.example.core.SkyzzEngine
@@ -88,6 +89,7 @@ fun TopupScreen(
     linkedTransactionRef: String = "",
     onCopy: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onOpenMotazrPayWebView: (paymentUrl: String, uuidOrRef: String) -> Unit,
     onOpenMotazrDetail: (String) -> Unit,
     onOpenManualTopupDetail: (String) -> Unit,
     onOpenInvoiceHistory: () -> Unit,
@@ -99,8 +101,10 @@ fun TopupScreen(
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var overview by remember { mutableStateOf<PaymentsOverviewData?>(null) }
+    var gatewaysBundle by remember { mutableStateOf<PaymentGatewaysBundle?>(null) }
     var methods by remember { mutableStateOf<List<PaymentMethodOption>>(emptyList()) }
     var selectedCode by remember { mutableStateOf("") }
+    var selectedPayMethod by remember { mutableStateOf("all") }
     var amountInput by remember {
         mutableStateOf(if (initialAmount > 0L) initialAmount.toString() else "50000")
     }
@@ -114,10 +118,15 @@ fun TopupScreen(
             errorMsg = null
             val (ov, ovErr) = engine.fetchPaymentsOverview()
             val (mList, mErr) = engine.fetchPaymentMethodsForTopup()
+            val (gwBundle, _) = engine.fetchPaymentGateways()
             overview = ov
             methods = mList
+            gatewaysBundle = gwBundle
+            val defGw = gwBundle?.defaultGateway.orEmpty()
             if (selectedCode.isBlank() || mList.none { it.code.equals(selectedCode, true) }) {
-                selectedCode = mList.firstOrNull { it.code.equals("motazr", true) }?.code
+                selectedCode = mList.firstOrNull { defGw.isNotBlank() && it.code.equals(defGw, true) }?.code
+                    ?: mList.firstOrNull { it.code.equals("motazr_pay", true) }?.code
+                    ?: mList.firstOrNull { it.code.equals("motazr", true) }?.code
                     ?: mList.firstOrNull()?.code
                     ?: ""
             }
@@ -186,6 +195,7 @@ fun TopupScreen(
                 busy = busy,
                 onCopy = onCopy,
                 onOpenExternalUrl = onOpenExternalUrl,
+                onOpenMotazrPayWebView = onOpenMotazrPayWebView,
                 onOpenMotazrDetail = onOpenMotazrDetail,
                 onOpenManualTopupDetail = onOpenManualTopupDetail,
                 onCheckStatus = { uuid ->
@@ -250,7 +260,9 @@ fun TopupScreen(
             } else {
                 methods.forEach { method ->
                     val isSelected = method.code.equals(selectedCode, ignoreCase = true)
-                    val isMotazr = method.code.equals("motazr", ignoreCase = true)
+                    val isMotazrDirect = method.code.equals("motazr", ignoreCase = true)
+                    val isMotazrPay = method.code.equals("motazr_pay", ignoreCase = true)
+                    val isAuto = isMotazrDirect || isMotazrPay
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
@@ -269,7 +281,7 @@ fun TopupScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (isMotazr) Icons.Rounded.Bolt else Icons.Rounded.Payment,
+                                imageVector = if (isAuto) Icons.Rounded.Bolt else Icons.Rounded.Payment,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(28.dp)
@@ -279,12 +291,16 @@ fun TopupScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(method.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     Surface(
-                                        color = if (isMotazr) StatusSuccessBg else MaterialTheme.colorScheme.secondaryContainer,
+                                        color = if (isAuto) StatusSuccessBg else MaterialTheme.colorScheme.secondaryContainer,
                                         shape = RoundedCornerShape(99.dp)
                                     ) {
                                         Text(
-                                            text = if (isMotazr) "OTOMATIS" else method.topupMode.uppercase(),
-                                            color = if (isMotazr) StatusSuccess else MaterialTheme.colorScheme.onSecondaryContainer,
+                                            text = when {
+                                                isMotazrPay -> "WEBVIEW"
+                                                isMotazrDirect -> "DIRECT"
+                                                else -> method.topupMode.uppercase()
+                                            },
+                                            color = if (isAuto) StatusSuccess else MaterialTheme.colorScheme.onSecondaryContainer,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -310,6 +326,35 @@ fun TopupScreen(
                 }
             }
 
+            if (selectedMethod?.code.equals("motazr_pay", ignoreCase = true)) {
+                val gwInfo = gatewaysBundle?.gateways?.firstOrNull { it.code.equals("motazr_pay", true) }
+                val allowedList = gwInfo?.allowedMethods?.takeIf { it.isNotEmpty() } ?: listOf("all", "qris", "va", "ewallet")
+                val methodOptions = if ("all" in allowedList) listOf("all", "qris", "va", "ewallet") else allowedList
+                if (!methodOptions.contains(selectedPayMethod)) {
+                    selectedPayMethod = methodOptions.first()
+                }
+                Text("Preferensi Kanal MotaZR Pay", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    methodOptions.forEach { mOpt ->
+                        val lbl = when (mOpt.lowercase()) {
+                            "all" -> "Semua (QRIS/VA/Wallet)"
+                            "qris" -> "QRIS"
+                            "va" -> "Virtual Account"
+                            "ewallet" -> "E-Wallet"
+                            else -> mOpt.uppercase()
+                        }
+                        FilterChip(
+                            selected = selectedPayMethod.equals(mOpt, true),
+                            onClick = { selectedPayMethod = mOpt },
+                            label = { Text(lbl) }
+                        )
+                    }
+                }
+            }
+
             val parsedAmount = amountInput.toLongOrNull() ?: 0L
             Button(
                 enabled = !busy && selectedMethod != null && parsedAmount > 0L,
@@ -325,32 +370,57 @@ fun TopupScreen(
                     }
                     scope.launch {
                         busy = true
-                        if (m.code.equals("motazr", ignoreCase = true)) {
-                            when (val res = engine.createMotazrPayment(parsedAmount, linkedTransactionRef)) {
-                                is MotazrCreateOutcome.Created -> {
-                                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
-                                    onOpenMotazrDetail(res.invoice.uuid)
-                                }
-                                is MotazrCreateOutcome.PendingExists -> {
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                    loadAll()
-                                }
-                                is MotazrCreateOutcome.Error -> {
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                        when {
+                            m.code.equals("motazr", ignoreCase = true) -> {
+                                when (val res = engine.createMotazrPayment(parsedAmount, linkedTransactionRef)) {
+                                    is MotazrCreateOutcome.Created -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                        onOpenMotazrDetail(res.invoice.uuid)
+                                    }
+                                    is MotazrCreateOutcome.PendingExists -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                        loadAll()
+                                    }
+                                    is MotazrCreateOutcome.Error -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             }
-                        } else {
-                            when (val res = engine.createManualTopup(parsedAmount, m.code, linkedTransactionRef)) {
-                                is TopupCreateOutcome.Created -> {
-                                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
-                                    onOpenManualTopupDetail(res.topupCode)
+                            m.code.equals("motazr_pay", ignoreCase = true) -> {
+                                when (val res = engine.createMotazrPayBill(
+                                    amount = parsedAmount,
+                                    method = selectedPayMethod,
+                                    linkedTransactionRef = linkedTransactionRef
+                                )) {
+                                    is MotazrCreateOutcome.Created -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                        onOpenMotazrDetail(res.invoice.uuid)
+                                        if (res.invoice.paymentUrl.isNotBlank()) {
+                                            onOpenMotazrPayWebView(res.invoice.paymentUrl, res.invoice.uuid)
+                                        }
+                                    }
+                                    is MotazrCreateOutcome.PendingExists -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                        loadAll()
+                                    }
+                                    is MotazrCreateOutcome.Error -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    }
                                 }
-                                is TopupCreateOutcome.PendingExists -> {
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                    loadAll()
-                                }
-                                is TopupCreateOutcome.Error -> {
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                            }
+                            else -> {
+                                when (val res = engine.createManualTopup(parsedAmount, m.code, linkedTransactionRef)) {
+                                    is TopupCreateOutcome.Created -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                        onOpenManualTopupDetail(res.topupCode)
+                                    }
+                                    is TopupCreateOutcome.PendingExists -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                        loadAll()
+                                    }
+                                    is TopupCreateOutcome.Error -> {
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             }
                         }
@@ -364,8 +434,11 @@ fun TopupScreen(
                     CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                 } else {
                     Text(
-                        if (selectedMethod?.code.equals("motazr", true)) "Buat Pembayaran Otomatis (MotaZR)"
-                        else "Buat Permintaan Top Up",
+                        when {
+                            selectedMethod?.code.equals("motazr_pay", true) -> "Bayar via MotaZR Pay (WebView)"
+                            selectedMethod?.code.equals("motazr", true) -> "Buat Pembayaran Direct (MotaZR)"
+                            else -> "Buat Permintaan Top Up"
+                        },
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -435,6 +508,7 @@ private fun PendingPaymentBlockerCard(
     busy: Boolean,
     onCopy: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onOpenMotazrPayWebView: (String, String) -> Unit,
     onOpenMotazrDetail: (String) -> Unit,
     onOpenManualTopupDetail: (String) -> Unit,
     onCheckStatus: (String) -> Unit,
@@ -468,7 +542,11 @@ private fun PendingPaymentBlockerCard(
             HorizontalDivider()
 
             if (activeInvoice != null) {
-                Text("Metode: MotaZR Direct Payment", fontWeight = FontWeight.Bold)
+                val isPayGw = activeInvoice.gateway.equals("motazr_pay", ignoreCase = true)
+                Text(
+                    if (isPayGw) "Metode: MotaZR Pay (WebView)" else "Metode: MotaZR Direct Payment",
+                    fontWeight = FontWeight.Bold
+                )
                 Text("ID Invoice: ${activeInvoice.uuid}", style = MaterialTheme.typography.bodySmall)
                 if (activeInvoice.expiresAt.isNotBlank()) {
                     Text("Batas Waktu: ${activeInvoice.expiresAt}", style = MaterialTheme.typography.bodySmall)
@@ -489,13 +567,16 @@ private fun PendingPaymentBlockerCard(
                 if (activeInvoice.paymentUrl.isNotBlank()) {
                     Button(
                         enabled = !busy,
-                        onClick = { onOpenExternalUrl(activeInvoice.paymentUrl) },
+                        onClick = {
+                            if (isPayGw) onOpenMotazrPayWebView(activeInvoice.paymentUrl, activeInvoice.uuid)
+                            else onOpenExternalUrl(activeInvoice.paymentUrl)
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("pending_continue_pay_btn")
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Lanjutkan Pembayaran", fontWeight = FontWeight.Bold)
+                        Text(if (isPayGw) "Buka Halaman Bayar (WebView)" else "Lanjutkan Pembayaran", fontWeight = FontWeight.Bold)
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -570,6 +651,7 @@ fun MotazrPaymentDetailScreen(
     uuidOrRef: String,
     onCopy: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
+    onOpenMotazrPayWebView: (paymentUrl: String, uuidOrRef: String) -> Unit,
     onBalanceUpdated: () -> Unit,
     onCreateNewTopup: () -> Unit
 ) {
@@ -614,6 +696,7 @@ fun MotazrPaymentDetailScreen(
     val inv = d.invoice
     val isPending = inv.status.equals("pending", ignoreCase = true)
     val isPaid = inv.status.equals("paid", ignoreCase = true)
+    val isPayGw = inv.gateway.equals("motazr_pay", ignoreCase = true)
 
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -630,7 +713,7 @@ fun MotazrPaymentDetailScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    "Total Tagihan + Kode Unik (${inv.uniqueCode})",
+                    if (isPayGw) "Tagihan MotaZR Pay (QRIS / VA / E-Wallet)" else "Total Tagihan + Kode Unik (${inv.uniqueCode})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -652,7 +735,8 @@ fun MotazrPaymentDetailScreen(
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusWarning)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        "Harap transfer sesuai nominal persis hingga digit kode unik agar saldo otomatis masuk.",
+                        if (isPayGw) "Silakan buka halaman pembayaran MotaZR Pay dalam aplikasi untuk memilih QRIS, VA, atau E-Wallet."
+                        else "Harap transfer sesuai nominal persis hingga digit kode unik agar saldo otomatis masuk.",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -680,11 +764,19 @@ fun MotazrPaymentDetailScreen(
 
         Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InvoiceRow("UUID MotaZR", inv.uuid)
+                InvoiceRow("Gateway", if (isPayGw) "MotaZR Pay" else "MotaZR Direct")
+                if (inv.paymentMethod.isNotBlank() || inv.paymentChannel.isNotBlank()) {
+                    InvoiceRow("Kanal Bayar", "${inv.paymentMethod.uppercase()} ${inv.paymentChannel}".trim())
+                }
+                InvoiceRow("UUID Tagihan", inv.uuid)
                 InvoiceRow("Client Ref", inv.clientRef)
                 if (inv.topupCode.isNotBlank()) InvoiceRow("Kode Top Up", inv.topupCode)
                 InvoiceRow("Nominal Top Up", SkyzzFormatters.formatIdr(inv.amount))
-                InvoiceRow("Kode Unik", inv.uniqueCode.toString())
+                if (isPayGw) {
+                    InvoiceRow("Biaya Gateway", SkyzzFormatters.formatIdr(inv.gatewayFee))
+                } else {
+                    InvoiceRow("Kode Unik", inv.uniqueCode.toString())
+                }
                 InvoiceRow("Total Bayar", SkyzzFormatters.formatIdr(inv.total))
                 if (inv.expiresAt.isNotBlank()) InvoiceRow("Kedaluwarsa", inv.expiresAt)
                 if (inv.paidAt.isNotBlank()) InvoiceRow("Dibayar Pada", inv.paidAt)
@@ -697,13 +789,16 @@ fun MotazrPaymentDetailScreen(
                 if (inv.paymentUrl.isNotBlank()) {
                     Button(
                         enabled = !busy,
-                        onClick = { onOpenExternalUrl(inv.paymentUrl) },
+                        onClick = {
+                            if (isPayGw) onOpenMotazrPayWebView(inv.paymentUrl, inv.uuid)
+                            else onOpenExternalUrl(inv.paymentUrl)
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp).testTag("motazr_pay_now_btn")
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Bayar Sekarang (MotaZR)", fontWeight = FontWeight.Bold)
+                        Text(if (isPayGw) "Bayar di WebView (MotaZR Pay)" else "Bayar Sekarang (MotaZR)", fontWeight = FontWeight.Bold)
                     }
                 }
                 OutlinedButton(

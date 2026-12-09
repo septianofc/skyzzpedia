@@ -76,6 +76,7 @@ class AdminController
     {
         $admin = AuthMiddleware::requireAdmin($pdo);
         MotazrService::ensureSchema($pdo);
+        MotazrPayService::ensureSchema($pdo);
         $app = AuthMiddleware::getAppConfig($pdo);
 
         $safeAll = static function (PDO $db, string $sql): array {
@@ -257,6 +258,12 @@ class AdminController
             'payment_webhook_logs' => $safeAll($pdo,
                 'SELECT id, gateway, event_name, delivery_id, uuid, client_ref, signature_valid, process_status, headers_json, payload_json, error_message, created_at
                  FROM payment_webhook_logs ORDER BY id DESC LIMIT 120'
+            ),
+            'qris_disbursements' => $safeAll($pdo,
+                'SELECT qd.*, u.full_name AS user_name, u.email AS user_email
+                 FROM qris_disbursements qd
+                 LEFT JOIN users u ON u.id = qd.user_id
+                 ORDER BY qd.id DESC LIMIT 120'
             ),
             'wallet_ledgers' => $walletLedgers,
             'payment_methods' => $pdo->query('SELECT * FROM payment_methods ORDER BY sort_order ASC, id ASC')->fetchAll(),

@@ -28,7 +28,9 @@ class AdminSystemController
         $cacheId = $pageId . '-v' . $newVer . '-' . substr(bin2hex(random_bytes(3)), 0, 6);
         $perms = json_encode(is_array($b['api_permissions'] ?? null) ? $b['api_permissions'] : []);
         $footerHtml = (string)($b['footer_html'] ?? '');
+        $pageCategory = ($b['page_category'] ?? 'custom_feature') === 'core_template' ? 'core_template' : 'custom_feature';
         $hasFooterCol = self::hasColumn($pdo, 'custom_pages', 'footer_html');
+        $hasCatCol = self::hasColumn($pdo, 'custom_pages', 'page_category');
 
         if ($ex) {
             $sql = 'UPDATE custom_pages SET name=:n, page_type=:pt, unified_code=:uc, version=:v, cache_id=:cid,
@@ -44,6 +46,10 @@ class AdminSystemController
             if ($hasFooterCol) {
                 $sql .= ', footer_html=:fh';
                 $params[':fh'] = $footerHtml;
+            }
+            if ($hasCatCol) {
+                $sql .= ', page_category=:pc';
+                $params[':pc'] = $pageCategory;
             }
             $sql .= ' WHERE id=:id';
             $pdo->prepare($sql)->execute($params);
@@ -61,6 +67,11 @@ class AdminSystemController
                 $cols .= ', footer_html';
                 $vals .= ', :fh';
                 $params[':fh'] = $footerHtml;
+            }
+            if ($hasCatCol) {
+                $cols .= ', page_category';
+                $vals .= ', :pc';
+                $params[':pc'] = $pageCategory;
             }
             $pdo->prepare("INSERT INTO custom_pages ({$cols}) VALUES ({$vals})")->execute($params);
         }
@@ -192,24 +203,46 @@ class AdminSystemController
         if (!empty($b['settings']) && is_array($b['settings'])) {
             $group = preg_replace('/[^a-z0-9_]/', '', (string)($b['setting_group'] ?? 'general')) ?: 'general';
             $settingsIn = $b['settings'];
-            if ($group === 'payment' || array_key_exists('motazr_enabled', $settingsIn) || array_key_exists('motazr_api_key', $settingsIn)) {
+            if (
+                $group === 'payment'
+                || array_key_exists('motazr_enabled', $settingsIn)
+                || array_key_exists('direct_payment_enabled', $settingsIn)
+                || array_key_exists('motazr_api_key', $settingsIn)
+                || array_key_exists('motazr_pay_enabled', $settingsIn)
+                || array_key_exists('motazr_pay_api_key', $settingsIn)
+                || array_key_exists('motazr_pay_disbursement_api_key', $settingsIn)
+            ) {
                 MotazrService::ensureSchema($pdo);
+                MotazrPayService::ensureSchema($pdo);
             }
+            // Keep motazr_enabled <-> direct_payment_enabled aligned
+            if (array_key_exists('motazr_enabled', $settingsIn) && !array_key_exists('direct_payment_enabled', $settingsIn)) {
+                $settingsIn['direct_payment_enabled'] = $settingsIn['motazr_enabled'];
+            } elseif (array_key_exists('direct_payment_enabled', $settingsIn) && !array_key_exists('motazr_enabled', $settingsIn)) {
+                $settingsIn['motazr_enabled'] = $settingsIn['direct_payment_enabled'];
+            }
+
             $secretClearMap = [
                 'play_integrity_service_account_json' => 'clear_play_integrity_sa',
                 'fcm_service_account_json' => 'clear_fcm_sa',
                 'payment_gateway_webhook_secret' => 'clear_payment_gateway_secret',
                 'motazr_api_key' => 'clear_motazr_api_key',
                 'motazr_webhook_secret' => 'clear_motazr_webhook_secret',
+                'motazr_pay_api_key' => 'clear_motazr_pay_api_key',
+                'motazr_pay_disbursement_api_key' => 'clear_motazr_pay_disbursement_api_key',
+                'motazr_pay_webhook_secret' => 'clear_motazr_pay_webhook_secret',
                 'turnstile_secret_key' => 'clear_turnstile_secret',
                 'recaptcha_v3_secret_key' => 'clear_recaptcha_v3_secret',
             ];
             $skipKeys = [
                 'clear_play_integrity_sa', 'clear_fcm_sa', 'clear_payment_gateway_secret',
                 'clear_motazr_api_key', 'clear_motazr_webhook_secret',
+                'clear_motazr_pay_api_key', 'clear_motazr_pay_disbursement_api_key', 'clear_motazr_pay_webhook_secret',
                 'clear_turnstile_secret', 'clear_recaptcha_v3_secret',
                 'has_play_integrity_sa', 'has_fcm_sa', 'has_payment_gateway_secret',
                 'has_motazr_api_key', 'has_motazr_webhook_secret', 'motazr_callback_url',
+                'has_motazr_pay_api_key', 'has_motazr_pay_disbursement_key', 'has_motazr_pay_webhook_secret',
+                'motazr_pay_callback_url', 'motazr_pay_transfer_callback_url', 'motazr_pay_return_url',
                 'has_turnstile_secret', 'has_recaptcha_v3_secret',
             ];
             $stmt = $pdo->prepare(
@@ -222,7 +255,7 @@ class AdminSystemController
                     continue;
                 }
                 $valStr = is_bool($v) ? ($v ? '1' : '0') : (string)$v;
-                if ($safeKey === 'motazr_api_url' && trim($valStr) !== '') {
+                if (($safeKey === 'motazr_api_url' || $safeKey === 'motazr_pay_api_base') && trim($valStr) !== '') {
                     try {
                         $valStr = MotazrService::assertSafeMotazrUrl($valStr);
                     } catch (RuntimeException $e) {
@@ -248,9 +281,13 @@ class AdminSystemController
                 $stmt->execute([':k' => $safeKey, ':v' => $valStr, ':g' => $group]);
             }
 
-            if (array_key_exists('motazr_enabled', $settingsIn) || array_key_exists('motazr_min_amount', $settingsIn) || array_key_exists('motazr_max_amount', $settingsIn) || array_key_exists('motazr_api_key', $settingsIn)) {
+            if (array_key_exists('motazr_enabled', $settingsIn) || array_key_exists('direct_payment_enabled', $settingsIn) || array_key_exists('motazr_min_amount', $settingsIn) || array_key_exists('motazr_max_amount', $settingsIn) || array_key_exists('motazr_api_key', $settingsIn)) {
                 $mCfg = MotazrService::getConfig($pdo);
                 self::syncMotazrPaymentMethod($pdo, $mCfg);
+            }
+            if (array_key_exists('motazr_pay_enabled', $settingsIn) || array_key_exists('motazr_pay_min_amount', $settingsIn) || array_key_exists('motazr_pay_max_amount', $settingsIn) || array_key_exists('motazr_pay_api_key', $settingsIn)) {
+                $mpCfg = MotazrPayService::getConfig($pdo);
+                self::syncMotazrPayPaymentMethod($pdo, $mpCfg);
             }
         }
 
@@ -827,6 +864,28 @@ class AdminSystemController
                 $pdo->prepare(
                     'INSERT INTO payment_methods (code, name, method_type, topup_mode, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled)
                      VALUES ("motazr", "MotaZR Direct Payment", "gateway", "auto", 0, :mn, :mx, 1, 0, 1, 0, "Pembayaran otomatis via MotaZR Direct Payment. Transfer tepat sesuai Total Bayar hingga kode unik.", 1, :en)'
+                )->execute([':mn' => $min, ':mx' => $max, ':en' => $enabled]);
+            }
+        } catch (Throwable) {
+        }
+    }
+
+    private static function syncMotazrPayPaymentMethod(PDO $pdo, array $cfg): void
+    {
+        try {
+            MotazrPayService::ensureSchema($pdo);
+            $enabled = (!empty($cfg['motazr_pay_enabled']) && trim((string)($cfg['api_key'] ?? '')) !== '') ? 1 : 0;
+            $min = max(1000, (int)($cfg['min_amount'] ?? 10000));
+            $max = max($min, (int)($cfg['max_amount'] ?? 5000000));
+            $exists = $pdo->query("SELECT id FROM payment_methods WHERE code = 'motazr_pay' LIMIT 1")->fetchColumn();
+            if ($exists) {
+                $pdo->prepare(
+                    'UPDATE payment_methods SET enabled = :en, min_amount = :mn, max_amount = :mx, topup_mode = "auto", requires_proof = 0, allow_topup = 1 WHERE id = :id'
+                )->execute([':en' => $enabled, ':mn' => $min, ':mx' => $max, ':id' => (int)$exists]);
+            } else {
+                $pdo->prepare(
+                    'INSERT INTO payment_methods (code, name, method_type, topup_mode, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled)
+                     VALUES ("motazr_pay", "MotaZR Pay (QRIS, VA & E-Wallet)", "gateway", "auto", 0, :mn, :mx, 1, 0, 1, 0, "Pembayaran otomatis via MotaZR Pay langsung di WebView aplikasi.", 2, :en)'
                 )->execute([':mn' => $min, ':mx' => $max, ':en' => $enabled]);
             }
         } catch (Throwable) {

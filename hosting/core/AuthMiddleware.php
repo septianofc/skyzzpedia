@@ -83,6 +83,9 @@ class AuthMiddleware
         $hasGatewaySecret = false;
         $hasMotazrKey = false;
         $hasMotazrWebhookSecret = false;
+        $hasMotazrPayKey = false;
+        $hasMotazrPayDisbKey = false;
+        $hasMotazrPayWebhookSecret = false;
         $hasTurnstileSecret = false;
         $hasRecaptchaSecret = false;
         foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
@@ -108,6 +111,18 @@ class AuthMiddleware
                 $hasMotazrWebhookSecret = trim($v) !== '';
                 continue;
             }
+            if ($k === 'motazr_pay_api_key') {
+                $hasMotazrPayKey = trim($v) !== '';
+                continue;
+            }
+            if ($k === 'motazr_pay_disbursement_api_key') {
+                $hasMotazrPayDisbKey = trim($v) !== '';
+                continue;
+            }
+            if ($k === 'motazr_pay_webhook_secret') {
+                $hasMotazrPayWebhookSecret = trim($v) !== '';
+                continue;
+            }
             if ($k === 'turnstile_secret_key') {
                 $hasTurnstileSecret = trim($v) !== '';
                 continue;
@@ -127,9 +142,15 @@ class AuthMiddleware
         $settings['has_payment_gateway_secret'] = $hasGatewaySecret ? '1' : '0';
         $settings['has_motazr_api_key'] = $hasMotazrKey ? '1' : '0';
         $settings['has_motazr_webhook_secret'] = $hasMotazrWebhookSecret ? '1' : '0';
+        $settings['has_motazr_pay_api_key'] = $hasMotazrPayKey ? '1' : '0';
+        $settings['has_motazr_pay_disbursement_key'] = $hasMotazrPayDisbKey ? '1' : '0';
+        $settings['has_motazr_pay_webhook_secret'] = $hasMotazrPayWebhookSecret ? '1' : '0';
         $settings['has_turnstile_secret'] = $hasTurnstileSecret ? '1' : '0';
         $settings['has_recaptcha_v3_secret'] = $hasRecaptchaSecret ? '1' : '0';
         $settings['motazr_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr';
+        $settings['motazr_pay_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr-pay';
+        $settings['motazr_pay_transfer_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr-pay-transfer';
+        $settings['motazr_pay_return_url'] = $baseCfgUrl . '/open/motazr-pay-return';
         $app['settings'] = $settings;
         return $app;
     }

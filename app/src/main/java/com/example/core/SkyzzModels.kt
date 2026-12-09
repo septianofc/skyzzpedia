@@ -194,8 +194,84 @@ data class MotazrInvoice(
     val expiresAt: String,
     val paidAt: String,
     val cancelledAt: String,
+    val createdAt: String,
+    val gateway: String = "motazr",
+    val paymentMethod: String = "",
+    val paymentChannel: String = "",
+    val gatewayFee: Long = 0L,
+    val description: String = ""
+)
+
+data class PaymentGatewayInfo(
+    val code: String,
+    val name: String,
+    val subtitle: String,
+    val minAmount: Long,
+    val maxAmount: Long,
+    val expiryMinutes: Int,
+    val flow: String,
+    val allowedMethods: List<String> = emptyList(),
+    val allowedChannels: List<String> = emptyList()
+)
+
+data class QrisDisbursementGatewayConfig(
+    val enabled: Boolean = false,
+    val minAmount: Long = 1000L,
+    val maxAmount: Long = 2000000L,
+    val dailyLimit: Long = 5000000L,
+    val todaySpent: Long = 0L,
+    val remainingDailyLimit: Long = 5000000L
+)
+
+data class PaymentGatewaysBundle(
+    val gateways: List<PaymentGatewayInfo>,
+    val defaultGateway: String = "motazr",
+    val detailMode: String = "native",
+    val customTemplateId: String = "motazr_pay_detail",
+    val qrisConfig: QrisDisbursementGatewayConfig = QrisDisbursementGatewayConfig()
+)
+
+data class QrisInquiryResult(
+    val qrString: String,
+    val merchantName: String,
+    val merchantNmid: String,
+    val merchantCity: String,
+    val qrisType: String,
+    val isAmountEditable: Boolean,
+    val amount: Long,
+    val fee: Long,
+    val total: Long,
+    val minAmount: Long,
+    val maxAmount: Long,
+    val userBalance: Long,
+    val hasTrxPin: Boolean
+)
+
+data class QrisTransferItem(
+    val clientRef: String,
+    val uuid: String,
+    val merchantName: String,
+    val merchantNmid: String,
+    val merchantCity: String,
+    val qrisType: String,
+    val amount: Long,
+    val fee: Long,
+    val totalDeducted: Long,
+    val rrn: String,
+    val referenceNumber: String,
+    val status: String,
+    val failureReason: String,
+    val paidAt: String,
+    val failedAt: String,
     val createdAt: String
 )
+
+sealed class QrisPayOutcome {
+    data class Success(val transfer: QrisTransferItem, val message: String) : QrisPayOutcome()
+    data class Processing(val transfer: QrisTransferItem, val message: String) : QrisPayOutcome()
+    data class Failed(val transfer: QrisTransferItem?, val message: String) : QrisPayOutcome()
+    data class Error(val message: String, val errorCode: String = "") : QrisPayOutcome()
+}
 
 data class PaymentsOverviewData(
     val invoices: List<MotazrInvoice>,
@@ -270,6 +346,12 @@ object SkyzzFormatters {
         val cleanId = receiptId.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank { "TRX" }
         val cleanExt = ext.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "pdf" }
         return "SkyzzPedia_Receipt_${cleanId}.$cleanExt"
+    }
+
+    fun isValidEmvQrisString(raw: String?): Boolean {
+        val clean = raw?.trim()?.trim('\r', '\n').orEmpty()
+        if (clean.length < 32 || !clean.startsWith("0002")) return false
+        return clean.contains("5802ID", ignoreCase = true) || clean.contains("6304", ignoreCase = true)
     }
 
     fun parseAppLink(uri: Uri?): AppLinkRoute? = parseAppLinkUrl(uri?.toString())

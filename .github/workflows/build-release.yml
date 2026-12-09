@@ -36,7 +36,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Production Upload Keystore (Automatic or From GitHub Secrets)
+      - name: Decode & Verify Permanent Upload Keystore (From GitHub Secrets)
         id: keystore
         shell: bash
         env:
@@ -44,38 +44,42 @@ jobs:
           SECRET_STORE_PASS: ${{ secrets.KEYSTORE_STORE_PASSWORD }}
           SECRET_KEY_PASS: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
         run: |
-          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Decoding upload keystore from GitHub Secret ANDROID_KEYSTORE_BASE64..."
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-            STORE_PASS="${SECRET_STORE_PASS}"
-            KEY_PASS="${SECRET_KEY_PASS:-$STORE_PASS}"
-          else
-            echo "ANDROID_KEYSTORE_BASE64 not set — generating automatic production upload keystore (alias: upload)..."
-            AUTO_PASS="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 24)"
-            STORE_PASS="${SECRET_STORE_PASS:-$AUTO_PASS}"
-            KEY_PASS="${SECRET_KEY_PASS:-$STORE_PASS}"
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -storetype PKCS12 \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -alias upload \
-              -storepass "$STORE_PASS" \
-              -keypass "$KEY_PASS" \
-              -dname "CN=Skyzz Pedia, OU=Mobile, O=Skyzz Pedia, L=Jakarta, ST=DKI Jakarta, C=ID"
-            echo "NOTE: For consistent Play Store updates, save the keystore artifact below as GitHub Secret ANDROID_KEYSTORE_BASE64."
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$SECRET_STORE_PASS" ]; then
+            echo "::error::GitHub Secrets ANDROID_KEYSTORE_BASE64 atau KEYSTORE_STORE_PASSWORD belum diisi!"
+            echo "========================================================================"
+            echo "PANDUAN KEYSTORE PERMANEN (WAJIB SEKALI SAJA AGAR APK & PLAY STORE SAMA):"
+            echo "1. Jalankan workflow 'Skyzz Pedia - Init Upload Keystore (One-Time)' secara manual di tab Actions"
+            echo "   ATAU encode file my-upload-key.jks lokal Anda dengan: base64 -w0 my-upload-key.jks"
+            echo "2. Buka Settings -> Secrets and variables -> Actions di repositori GitHub."
+            echo "3. Tambahkan 3 Secrets berikut:"
+            echo "   - ANDROID_KEYSTORE_BASE64   : isi string base64 dari my-upload-key.jks"
+            echo "   - KEYSTORE_STORE_PASSWORD   : password keystore Anda"
+            echo "   - KEYSTORE_KEY_PASSWORD     : password key alias 'upload' Anda"
+            echo "4. Ulangi build ini. Tanda tangan SHA-256 sekarang selalu sama permanen!"
+            echo "========================================================================"
+            exit 1
           fi
+
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_FILE"
+          STORE_PASS="$SECRET_STORE_PASS"
+          KEY_PASS="${SECRET_KEY_PASS:-$STORE_PASS}"
+
           echo "::add-mask::$STORE_PASS"
           echo "::add-mask::$KEY_PASS"
+
+          # Validate alias 'upload' exists and password opens keystore cleanly
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -alias upload -storepass "$STORE_PASS" >/dev/null 2>&1; then
+            echo "::error::Gagal membuka my-upload-key.jks dengan alias 'upload' dan KEYSTORE_STORE_PASSWORD!"
+            exit 1
+          fi
+
           echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
 
-          # Print SHA-256 fingerprint for Play Console / Firebase App Signing
-          SHA256=$(keytool -list -v -keystore "$KEYSTORE_FILE" -alias upload -storepass "$STORE_PASS" | grep -m1 "SHA256:" | sed 's/.*SHA256: //')
-          echo "Signing Certificate SHA-256 (Google Play / Firebase): $SHA256"
+          SHA256=$(keytool -list -v -keystore "$KEYSTORE_FILE" -alias upload -storepass "$STORE_PASS" | grep -m1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//')
+          echo "Permanent Upload Signing Certificate SHA-256: $SHA256"
 
       - name: Build Signed Production APK & Play Store AAB (Release Mode Only)
         run: |

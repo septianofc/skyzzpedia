@@ -289,6 +289,10 @@ class PaymentController
             Response::error('Invoice pembayaran tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
         }
 
+        if (($inv['gateway'] ?? 'motazr') === 'motazr_pay') {
+            MotazrPayController::getBillStatus($pdo, $uuid, $forcePoll);
+        }
+
         $gatewaySyncError = null;
         if ($forcePoll && ($inv['status'] ?? '') === 'pending') {
             $cfg = MotazrService::getConfig($pdo);
@@ -329,6 +333,9 @@ class PaymentController
         $invPre = self::fetchInvoiceRowByUuid($pdo, $uuid, (int)$user['id']);
         if (!$invPre) {
             Response::error('Invoice pembayaran tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
+        }
+        if (($invPre['gateway'] ?? 'motazr') === 'motazr_pay') {
+            MotazrPayController::cancelBill($pdo, $uuid);
         }
         if (($invPre['status'] ?? '') !== 'pending') {
             Response::error('Hanya pembayaran berstatus pending yang dapat dibatalkan.', 'INVALID_PAYMENT_STATE', 409);
@@ -572,6 +579,7 @@ class PaymentController
                     return ['ok' => false, 'http_code' => 409, 'status' => 'cancelled_invoice_paid', 'error' => 'Invoice telah dibatalkan sebelumnya; butuh rekonsiliasi admin'];
                 }
 
+                $gwLabel = (($inv['gateway'] ?? 'motazr') === 'motazr_pay') ? 'MotaZR Pay' : 'MotaZR';
                 $topupId = !empty($inv['topup_id']) ? (int)$inv['topup_id'] : 0;
                 $creditAmount = (int)$inv['amount'];
                 $walletRes = WalletService::mutate(
@@ -580,7 +588,7 @@ class PaymentController
                     $creditAmount,
                     'topup',
                     'MOTAZR-' . $inv['uuid'],
-                    'Top Up Otomatis MotaZR #' . $inv['client_ref'],
+                    'Top Up Otomatis ' . $gwLabel . ' #' . $inv['client_ref'],
                     (string)$inv['uuid'],
                     $sourceActor
                 );
@@ -598,14 +606,14 @@ class PaymentController
                     $pdo->prepare('UPDATE topups SET status = "approved", approved_at = :pa, admin_note = :note WHERE id = :tid')
                         ->execute([
                             ':pa' => $paidAtSql,
-                            ':note' => 'Lunas otomatis via MotaZR (' . $sourceActor . ')',
+                            ':note' => 'Lunas otomatis via ' . $gwLabel . ' (' . $sourceActor . ')',
                             ':tid' => $topupId,
                         ]);
                     $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, :sf, "approved", :n, :a)')
                         ->execute([
                             ':tid' => $topupId,
                             ':sf' => $currentStatus,
-                            ':n' => 'Pembayaran MotaZR berhasil. Saldo +Rp ' . number_format($creditAmount, 0, ',', '.'),
+                            ':n' => 'Pembayaran ' . $gwLabel . ' berhasil. Saldo +Rp ' . number_format($creditAmount, 0, ',', '.'),
                             ':a' => $sourceActor,
                         ]);
                 }

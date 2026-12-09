@@ -5,10 +5,26 @@
   const A = window.SkyzzAdmin;
   const { el, clearEl, pill, statusPill, toast, api, registerRenderer, fieldInput, fieldSelect, fieldCheck, formToObj, makeTable, refreshData } = A;
 
-  // 19. Custom Pages (1-Form Unified HTML/CSS/JS/Shortcode Editor + Version Rollback)
-  registerRenderer('custom_pages', (ws, d) => {
-    const pages = d.custom_pages || [];
-    const cur = A.state.editPage || pages[0] || {};
+  // 23A & 23B. Template Fitur Inti vs Custom Pages Khusus
+  const CORE_PAGE_IDS = new Set([
+    'beranda', 'riwayat', 'mutasi', 'qris', 'rekap', 'profil', 'produk',
+    'checkout', 'topup', 'login', 'register', 'notifikasi', 'privacy-policy',
+    'kebijakan-layanan', 'motazr_pay_detail',
+  ]);
+
+  function isCoreTemplatePage(pg) {
+    if (!pg) return false;
+    if (pg.page_category) return pg.page_category === 'core_template';
+    return CORE_PAGE_IDS.has(String(pg.page_id || '').toLowerCase());
+  }
+
+  function renderPageEditor(ws, d, categoryMode) {
+    const isCoreMode = categoryMode === 'core_template';
+    const menuKey = isCoreMode ? 'core_templates' : 'custom_pages';
+    const allPages = d.custom_pages || [];
+    const pages = allPages.filter((pg) => (isCoreMode ? isCoreTemplatePage(pg) : !isCoreTemplatePage(pg)));
+    const stateKey = isCoreMode ? 'editCorePage' : 'editCustomPage';
+    const cur = A.state[stateKey] || pages[0] || { page_category: categoryMode };
 
     const codeArea = el('textarea', { name: 'unified_code', class: 'code', required: true });
     codeArea.value = cur.unified_code || '';
@@ -58,20 +74,28 @@
         try {
           const obj = formToObj(form);
           await api('/admin/pages/save', { method: 'POST', json: obj });
-          toast('Halaman kustom dipublikasikan & Cache-ID diperbarui');
+          toast((isCoreMode ? 'Template Fitur Inti' : 'Custom Page') + ' dipublikasikan & Cache-ID diperbarui');
           await refreshData();
         } catch (e) { toast(e.message, 'err'); }
       },
     }, [
       el('div', { class: 'form-row-3' }, [
-        fieldInput('ID Halaman (contoh: beranda, promo)', 'page_id', cur.page_id || '', 'text', { required: true }),
+        fieldInput(isCoreMode ? 'ID Template Inti' : 'ID Custom Page (contoh: promo, cs_vip)', 'page_id', cur.page_id || '', 'text', { required: true }),
         fieldInput('Nama Halaman', 'name', cur.name || '', 'text', { required: true }),
         fieldSelect('Tipe Halaman', 'page_type', [['unified_code', 'HTML/CSS/JS Terpadu'], ['json', 'JSON Data Terstruktur (Dirender APK)']], cur.page_type || 'unified_code'),
       ]),
-      el('div', { class: 'btn-group' }, [
-        fieldCheck('Wajib Login Member', 'requires_login', Boolean(Number(cur.requires_login || 0))),
-        fieldCheck('Aktifkan Cache', 'cache_enabled', cur.cache_enabled === undefined ? true : Boolean(Number(cur.cache_enabled))),
-        fieldCheck('Halaman Aktif', 'enabled', cur.enabled === undefined ? true : Boolean(Number(cur.enabled))),
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Kategori Halaman (Pemisah 23A / 23B)', 'page_category', [
+          ['core_template', '23A. Template Fitur Inti'],
+          ['custom_feature', '23B. Custom Page Khusus (Fitur Tambahan)'],
+        ], cur.page_category || categoryMode),
+        el('div', { class: 'btn-group', style: 'align-items:center' }, [
+          fieldCheck('Wajib Login Member', 'requires_login', Boolean(Number(cur.requires_login || 0))),
+          fieldCheck('Aktifkan Cache', 'cache_enabled', cur.cache_enabled === undefined ? true : Boolean(Number(cur.cache_enabled))),
+        ]),
+        el('div', { class: 'btn-group', style: 'align-items:center' }, [
+          fieldCheck('Halaman Aktif', 'enabled', cur.enabled === undefined ? true : Boolean(Number(cur.enabled))),
+        ]),
       ]),
       cur.page_id ? el('div', { style: 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin:10px 0;font-size:12.5px' }, [
         el('div', { text: 'Link Halaman (buka otomatis di dalam APK): ' + pagePublicUrl }),
@@ -112,7 +136,16 @@
             previewFrame.srcdoc = src;
           },
         }),
-        el('button', { type: 'button', class: 'btn btn-outline', text: 'Buat Halaman Baru', onClick: () => { A.state.editPage = { page_id: '', name: '', page_type: 'unified_code', footer_html: '', unified_code: '<style>\nbody{font-family:system-ui;padding:16px}\n</style>\n<h2>Halaman Baru {{nama_aplikasi}}</h2>\n<p><a href="' + baseUrl + '/kustom/beranda">Kembali ke Beranda</a></p>\n{{footer_custom}}' }; A.selectMenu('custom_pages'); } }),
+        el('button', {
+          type: 'button', class: 'btn btn-outline', text: isCoreMode ? 'Buat Template Inti Baru' : 'Buat Custom Page Baru',
+          onClick: () => {
+            A.state[stateKey] = {
+              page_id: '', name: '', page_type: 'unified_code', page_category: categoryMode, footer_html: '',
+              unified_code: '<style>\nbody{font-family:system-ui;padding:16px}\n</style>\n<h2>Halaman Baru {{nama_aplikasi}}</h2>\n<p><a href="' + baseUrl + '/kustom/beranda">Kembali ke Beranda</a></p>\n{{footer_custom}}',
+            };
+            A.selectMenu(menuKey);
+          },
+        }),
         cur.page_id ? el('button', { type: 'button', class: 'btn btn-outline', text: 'Salin Link Halaman', onClick: () => { navigator.clipboard?.writeText(pagePublicUrl); toast('Link /kustom/' + cur.page_id + ' disalin'); } }) : null,
         cur.page_id ? el('a', { class: 'btn btn-accent', href: '/kustom/' + encodeURIComponent(cur.page_id), target: '_blank', rel: 'noopener', text: 'Buka /kustom/' + cur.page_id }) : null,
       ]),
@@ -125,9 +158,35 @@
       style: 'width:100%;max-width:410px;height:520px;border:2px solid var(--border);border-radius:20px;margin-top:14px;background:#fff;display:block',
     });
 
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Editor Custom Page (Link -> JSON Engine)' })]), form, previewFrame]));
+    if (isCoreMode) {
+      const quickBar = el('div', { class: 'chip-bar', style: 'margin-bottom:10px' }, pages.map((pg) => el('button', {
+        type: 'button',
+        class: 'chip',
+        style: pg.page_id === cur.page_id ? 'background:var(--primary,#1B8EF2);color:#fff;border-color:var(--primary,#1B8EF2)' : '',
+        text: `${pg.name} (${pg.page_id})`,
+        onClick: () => { A.state[stateKey] = pg; A.selectMenu(menuKey); },
+      })));
+      ws.appendChild(el('div', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('h3', { text: '23A. Template Fitur Inti Aplikasi' }),
+          pill('Hanya Template Bawaan Inti', 'info'),
+        ]),
+        el('p', { class: 'muted', text: 'Menu ini khusus menampung template layar inti aplikasi (Beranda, Mutasi Saldo, Riwayat, Rekap, QRIS, Profil, Detail MotaZR Pay). Halaman tambahan buatan Anda dipisahkan di menu 23B.' }),
+        quickBar,
+      ]));
+    } else {
+      ws.appendChild(el('div', { class: 'card' }, [
+        el('div', { class: 'card-head' }, [
+          el('h3', { text: '23B. Custom Pages (Fitur Tambahan Khusus)' }),
+          pill('Terpisah dari Template Inti', 'ok'),
+        ]),
+        el('p', { class: 'muted', text: 'Buat halaman fitur kustom bebas (promo, pengumuman interaktif, kalkulator reseller, bantuan, dll) tanpa bercampur dengan template inti aplikasi di 23A.' }),
+      ]));
+    }
+
+    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: isCoreMode ? 'Editor Template Fitur Inti' : 'Editor Custom Page Khusus' })]), form, previewFrame]));
     ws.appendChild(el('div', { class: 'card' }, [
-      el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Halaman Kustom (${pages.length})` })]),
+      el('div', { class: 'card-head' }, [el('h3', { text: `${isCoreMode ? 'Daftar Template Inti' : 'Daftar Custom Pages Tambahan'} (${pages.length})` })]),
       makeTable(['Page ID', 'Nama', 'Tipe / Versi', 'Link APK', 'Login', 'Status', 'Aksi'], pages.map((pg) => {
         const pgLink = `${baseUrl}/kustom/${pg.page_id}`;
         return [
@@ -135,14 +194,17 @@
           el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin Link', onClick: () => { navigator.clipboard?.writeText(pgLink); toast('Link disalin: ' + pgLink); } }),
           pg.requires_login ? 'Ya' : 'Tidak', statusPill(pg.enabled ? 'active' : 'inactive'),
           el('div', { class: 'btn-group' }, [
-            el('button', { class: 'btn btn-outline btn-sm', text: 'Edit', onClick: () => { A.state.editPage = pg; A.selectMenu('custom_pages'); } }),
-            el('button', { class: 'btn btn-danger btn-sm', text: 'Hapus', onClick: async () => { if (!confirm('Hapus halaman ' + pg.page_id + '?')) return; try { await api('/admin/pages/' + pg.id, { method: 'DELETE' }); A.state.editPage = null; toast('Halaman dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
+            el('button', { class: 'btn btn-outline btn-sm', text: 'Edit', onClick: () => { A.state[stateKey] = pg; A.selectMenu(menuKey); } }),
+            el('button', { class: 'btn btn-danger btn-sm', text: 'Hapus', onClick: async () => { if (!confirm('Hapus halaman ' + pg.page_id + '?')) return; try { await api('/admin/pages/' + pg.id, { method: 'DELETE' }); A.state[stateKey] = null; toast('Halaman dihapus'); await refreshData(); } catch (e) { toast(e.message, 'err'); } } }),
           ]),
         ];
       })),
     ]));
     if (cur.page_id) loadVersions(cur.page_id);
-  });
+  }
+
+  registerRenderer('core_templates', (ws, d) => renderPageEditor(ws, d, 'core_template'));
+  registerRenderer('custom_pages', (ws, d) => renderPageEditor(ws, d, 'custom_feature'));
 
   // 20. Custom Navigation (Bottom Bar + Floating Circle Center Button, ZERO Deeplinks)
   registerRenderer('custom_nav', (ws, d) => {

@@ -79,18 +79,18 @@ object SkyzzPageLinkParser {
                 if (code.isNotBlank()) ParsedCustomLink.Daget(code) else null
             }
             "open" -> {
-                if (segments.size >= 3 && value.lowercase() in setOf("daget", "page", "kustom", "history", "topup", "receipt", "permissions", "printer")) {
-                    val sub = segments[2].trim()
-                    when (value.lowercase()) {
-                        "daget" -> ParsedCustomLink.Daget(sub.replace(Regex("[^A-Za-z0-9]"), ""))
-                        "page", "kustom" -> {
-                            val pid = sanitizeSlug(sub)
-                            if (pid.isNotBlank()) ParsedCustomLink.CustomPage(pid, queryMap, paramsJson) else null
-                        }
-                        else -> ParsedCustomLink.Native(value.lowercase(), sub)
+                val subTarget = if (segments.size >= 3) segments[2].trim() else ""
+                when (value.lowercase()) {
+                    "daget" -> if (subTarget.isNotBlank()) ParsedCustomLink.Daget(subTarget.replace(Regex("[^A-Za-z0-9]"), "")) else ParsedCustomLink.Native("daget", "")
+                    "page", "kustom" -> {
+                        val pid = sanitizeSlug(subTarget)
+                        if (pid.isNotBlank()) ParsedCustomLink.CustomPage(pid, queryMap, paramsJson) else null
                     }
-                } else {
-                    ParsedCustomLink.Alias(sanitizeSlug(value), paramsJson)
+                    "qris", "qris_scanner", "qris_history", "motazr_pay_webview", "history", "topup", "receipt", "permissions", "printer", "mutasi", "wallet_history" ->
+                        ParsedCustomLink.Native(value.lowercase(), subTarget)
+                    "motazr-pay-return" ->
+                        ParsedCustomLink.Native("motazr_pay_return", queryMap["client_ref"] ?: subTarget)
+                    else -> ParsedCustomLink.Alias(sanitizeSlug(value), paramsJson)
                 }
             }
             else -> null

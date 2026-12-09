@@ -154,6 +154,21 @@ if (str_starts_with($path, 'daget/')) {
 // 3. /open/{...} — Verified Android App Link Landing & Dynamic Link Fallback (iPhone Style)
 if (str_starts_with($path, 'open/') || $path === 'open') {
     $sub = trim(substr($path, 4), '/');
+    if ($sub === 'motazr-pay-return') {
+        $refLabel = trim((string)($_GET['client_ref'] ?? $_GET['uuid'] ?? ''));
+        $appName = $e($app['app_name']);
+        $pageTitle = 'Status Pembayaran — ' . ($app['app_name'] ?? 'Skyzz Pedia');
+        $showTopBar = true;
+        require __DIR__ . '/views/layouts/iphone-head.php';
+        echo '<main class="ios-shell"><section class="ios-card" style="text-align:center">';
+        echo '<div><span class="ios-pill">MotaZR Pay • Return</span></div>';
+        echo '<h1 class="ios-title">Kembali ke Aplikasi ' . $appName . '</h1>';
+        echo '<p class="ios-sub">Pembayaran Anda sedang diverifikasi langsung ke server MotaZR Pay.' . ($refLabel !== '' ? ' Referensi: <strong>' . $e($refLabel) . '</strong>.' : '') . ' Saldo akan masuk otomatis setelah status terkonfirmasi lunas.</p>';
+        echo "<a class=\"ios-btn\" href=\"{$e('intent://' . parse_url($baseUrl, PHP_URL_HOST) . '/open/motazr-pay-return#Intent;scheme=https;package=' . rawurlencode($pkg) . ';end')}\">Kembali ke {$appName}</a>";
+        echo '</section></main>';
+        require __DIR__ . '/views/layouts/iphone-footer.php';
+        exit;
+    }
     $label = 'Buka Konten di ' . $app['app_name'];
     if ($sub !== '' && !str_contains($sub, '/')) {
         $dlStmt = $pdo->prepare('SELECT * FROM deeplinks WHERE alias_code = :a AND is_active = 1 LIMIT 1');

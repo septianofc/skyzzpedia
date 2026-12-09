@@ -140,7 +140,13 @@ data class FeatureFlags(
     val strictRegisterPlayIntegrity: Boolean = false,
     val defaultTopupMode: String = "manual",
     val defaultTransactionMode: String = "manual",
-    val homePageId: String = "beranda"
+    val homePageId: String = "beranda",
+    val directPaymentEnabled: Boolean = false,
+    val motazrPayEnabled: Boolean = false,
+    val motazrPayQrisEnabled: Boolean = false,
+    val defaultPaymentGateway: String = "motazr",
+    val motazrPayDetailMode: String = "native",
+    val motazrPayCustomTemplateId: String = "motazr_pay_detail"
 )
 
 data class UserProfile(
@@ -218,6 +224,9 @@ class SkyzzEngine(private val context: Context) {
 
     private val _securityThreat = MutableStateFlow<SecurityAuditReport?>(null)
     val securityThreat: StateFlow<SecurityAuditReport?> = _securityThreat.asStateFlow()
+
+    private val _isLoggedInFlow = MutableStateFlow(getAccessToken().isNotBlank())
+    val isLoggedInFlow: StateFlow<Boolean> = _isLoggedInFlow.asStateFlow()
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -426,6 +435,7 @@ class SkyzzEngine(private val context: Context) {
             .putString("access_token", accessToken)
             .putString("refresh_token", refreshToken)
             .apply()
+        _isLoggedInFlow.value = accessToken.isNotBlank()
     }
 
     fun clearSession() {
@@ -436,6 +446,7 @@ class SkyzzEngine(private val context: Context) {
             .apply()
         pageCachePrefs.edit().clear().apply()
         apiCachePrefs.edit().clear().apply()
+        _isLoggedInFlow.value = false
     }
 
     // Local device App Lock PIN hash (salted SHA-256) + biometric toggle
@@ -682,6 +693,7 @@ class SkyzzEngine(private val context: Context) {
 
         try {
             val parsed = parseBootstrapConfig(data)
+            _isLoggedInFlow.value = parsed.user != null && getAccessToken().isNotBlank()
             prefs.edit()
                 .putString("cache_id", parsed.cacheId)
                 .putLong("play_integrity_project_number", parsed.securityRisk.playIntegrityProjectNumber)
@@ -732,7 +744,8 @@ class SkyzzEngine(private val context: Context) {
         return p == ShieldVault.pathAuthLogin() || p == ShieldVault.pathAuthRegister() || p == ShieldVault.pathAuthGoogle() ||
             p == ShieldVault.pathAuthPin() || p == ShieldVault.pathAuthVerifyPin() || p == ShieldVault.pathAuthAccountDeletion() ||
             p == ShieldVault.pathTransactions() || p == ShieldVault.pathWalletTopup() ||
-            p == ShieldVault.pathPaymentsMotazr() || p == ShieldVault.pathPointsConvert() ||
+            p == ShieldVault.pathPaymentsMotazr() || p == ShieldVault.pathPaymentsMotazrPay() ||
+            p == ShieldVault.pathQrisPay() || p == ShieldVault.pathPointsConvert() ||
             p == "$dagetPrefix${"create"}" || (p.startsWith(dagetPrefix) && p.endsWith("/claim")) ||
             (p.startsWith(paymentsPrefix) && p.endsWith("/cancel")) ||
             (p.startsWith(topupPrefix) && p.endsWith("/cancel"))
@@ -1361,7 +1374,13 @@ class SkyzzEngine(private val context: Context) {
                 strictRegisterPlayIntegrity = featObj.optBoolean("strict_register_play_integrity", false),
                 defaultTopupMode = featObj.optString("default_topup_mode", "manual"),
                 defaultTransactionMode = featObj.optString("default_transaction_mode", "manual"),
-                homePageId = featObj.optString("home_page_id", "beranda")
+                homePageId = featObj.optString("home_page_id", "beranda"),
+                directPaymentEnabled = featObj.optBoolean("direct_payment_enabled", false),
+                motazrPayEnabled = featObj.optBoolean("motazr_pay_enabled", false),
+                motazrPayQrisEnabled = featObj.optBoolean("motazr_pay_qris_enabled", false),
+                defaultPaymentGateway = featObj.optString("default_payment_gateway", "motazr"),
+                motazrPayDetailMode = featObj.optString("motazr_pay_detail_mode", "native"),
+                motazrPayCustomTemplateId = featObj.optString("motazr_pay_custom_template_id", "motazr_pay_detail")
             ),
             receiptSettings = data.optJSONObject("receipt")?.let { r ->
                 ReceiptSettingsConfig(
@@ -1686,6 +1705,168 @@ class SkyzzEngine(private val context: Context) {
         }.getOrElse { null to "Gagal membatalkan pembayaran" }
     }
 
+    // ==================== MOTAZR PAY (TAGIHAN WEBVIEW) & QRIS DISBURSEMENT ====================
+
+    suspend fun fetchPaymentGateways(): Pair<PaymentGatewaysBundle?, String?> {
+        val (code, raw) = callApiRaw(ShieldVault.pathPaymentGateways(), allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Gagal memuat konfigurasi gateway pembayaran")
+            }
+            val d = root.getJSONObject("data")
+            parsePaymentGatewaysBundle(d) to null
+        }.getOrElse { null to "Gagal membaca konfigurasi gateway pembayaran" }
+    }
+
+    suspend fun createMotazrPayBill(
+        amount: Long,
+        method: String = "",
+        channel: String = "",
+        description: String = "",
+        linkedTransactionRef: String = ""
+    ): MotazrCreateOutcome {
+        val idem = "MPY-${getDeviceUuid().take(8)}-${System.currentTimeMillis()}"
+        val body = JSONObject().apply {
+            put("amount", amount)
+            if (method.isNotBlank() && !method.equals("all", ignoreCase = true)) put("method", method)
+            if (channel.isNotBlank()) put("channel", channel)
+            if (description.isNotBlank()) put("description", description)
+            if (linkedTransactionRef.isNotBlank()) put("linked_transaction_ref", linkedTransactionRef)
+        }.toString()
+        val (code, raw) = callApiRaw(ShieldVault.pathPaymentsMotazrPay(), "POST", body, idem, allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            val msg = root.optString("message", "Gagal membuat tagihan MotaZR Pay")
+            val errCode = root.optString("error_code", "")
+            val d = root.optJSONObject("data")
+            if (code == 409 && errCode == "PENDING_PAYMENT_EXISTS") {
+                return MotazrCreateOutcome.PendingExists(
+                    message = msg,
+                    activeInvoice = d?.optJSONObject("active_invoice")?.let { parseMotazrInvoice(it) },
+                    activeTopup = d?.optJSONObject("active_topup")?.let { parseTopupObj(it) }
+                )
+            }
+            if (code !in 200..299 || !root.optBoolean("success", false) || d == null) {
+                return MotazrCreateOutcome.Error(msg)
+            }
+            val inv = d.optJSONObject("invoice")?.let { parseMotazrInvoice(it) } ?: parseMotazrInvoice(d)
+            MotazrCreateOutcome.Created(inv, msg)
+        }.getOrElse { MotazrCreateOutcome.Error("Gagal memproses respons tagihan MotaZR Pay") }
+    }
+
+    suspend fun qrisInquiry(qrString: String, amount: Long? = null): Pair<QrisInquiryResult?, String?> {
+        val body = JSONObject().apply {
+            put("qr_string", qrString.trim('\r', '\n'))
+            if (amount != null && amount > 0L) put("amount", amount)
+        }.toString()
+        val (code, raw) = callApiRaw(ShieldVault.pathQrisInquiry(), "POST", body, allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Gagal memeriksa merchant QRIS")
+            }
+            val d = root.getJSONObject("data")
+            parseQrisInquiryResult(d) to null
+        }.getOrElse { null to "Gagal membaca data merchant QRIS" }
+    }
+
+    suspend fun qrisPay(
+        qrString: String,
+        amount: Long,
+        trxPin: String = "",
+        idempotencyKey: String? = null
+    ): QrisPayOutcome {
+        val idem = idempotencyKey?.takeIf { it.isNotBlank() }
+            ?: "QRS-${getDeviceUuid().take(8)}-${System.currentTimeMillis()}"
+        val body = JSONObject().apply {
+            put("qr_string", qrString.trim('\r', '\n'))
+            put("amount", amount)
+            if (trxPin.isNotBlank()) put("trx_pin", trxPin)
+        }.toString()
+        val (code, raw) = callApiRaw(ShieldVault.pathQrisPay(), "POST", body, idem, allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            val msg = root.optString("message", "Gagal memproses pembayaran QRIS")
+            val errCode = root.optString("error_code", "")
+            val d = root.optJSONObject("data")
+            val trObj = d?.optJSONObject("transfer")
+            val transfer = trObj?.let { parseQrisTransferItem(it) }
+            if (code == 409 && errCode == "QRIS_TRANSFER_IN_PROGRESS" && transfer != null) {
+                return QrisPayOutcome.Processing(transfer, msg)
+            }
+            if (code !in 200..299 || !root.optBoolean("success", false) || transfer == null) {
+                return QrisPayOutcome.Error(msg, errCode)
+            }
+            when (transfer.status.lowercase()) {
+                "success" -> QrisPayOutcome.Success(transfer, msg)
+                "failed" -> QrisPayOutcome.Failed(transfer, msg)
+                else -> QrisPayOutcome.Processing(transfer, msg)
+            }
+        }.getOrElse { QrisPayOutcome.Error("Gagal memproses pembayaran QRIS") }
+    }
+
+    suspend fun fetchQrisTransfers(status: String = "all"): Pair<List<QrisTransferItem>, String?> {
+        val qs = if (status.isNotBlank() && status != "all") "?status=${Uri.encode(status)}" else ""
+        val (code, raw) = callApiRaw("${ShieldVault.pathQrisTransfers()}$qs", allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return emptyList<QrisTransferItem>() to root.optString("message", "Gagal memuat riwayat QRIS Saldo")
+            }
+            val arr = root.getJSONObject("data").optJSONArray("transfers") ?: JSONArray()
+            val list = (0 until arr.length()).map { parseQrisTransferItem(arr.getJSONObject(it)) }
+            list to null
+        }.getOrElse { emptyList<QrisTransferItem>() to "Gagal membaca riwayat QRIS Saldo" }
+    }
+
+    suspend fun fetchQrisTransferDetail(ref: String): Pair<QrisTransferItem?, String?> {
+        val (code, raw) = callApiRaw("${ShieldVault.pathQrisTransfers()}/${Uri.encode(ref)}", allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Detail transaksi QRIS tidak ditemukan")
+            }
+            val trObj = root.getJSONObject("data").getJSONObject("transfer")
+            parseQrisTransferItem(trObj) to null
+        }.getOrElse { null to "Gagal memeriksa status pembayaran QRIS" }
+    }
+
+    suspend fun fetchQrisTransferReceipt(ref: String): Pair<ReceiptPayload?, String?> {
+        val (code, raw) = callApiRaw("${ShieldVault.pathQrisTransfers()}/${Uri.encode(ref)}/receipt", allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Struk QRIS tidak ditemukan")
+            }
+            val d = root.getJSONObject("data")
+            val rowsArr = d.optJSONArray("rows") ?: JSONArray()
+            val rows = (0 until rowsArr.length()).map { idx ->
+                val r = rowsArr.getJSONObject(idx)
+                r.optString("label", "") to r.optString("value", "-")
+            }
+            val baseAmt = d.optLong("base_amount", 0L)
+            val basePayload = ReceiptPayload(
+                receiptId = d.optString("receipt_id", ref),
+                type = "qris_disbursement",
+                title = d.optString("title", "Struk Pembayaran QRIS"),
+                storeName = d.optString("store_name", "Skyzz Pedia"),
+                header = d.optString("header", "SKYZZ PEDIA — STRUK RESMI"),
+                footer = d.optString("footer", "Terima kasih telah bertransaksi."),
+                supportText = d.optString("support_text", ""),
+                paperSize = d.optString("paper_size", "58mm"),
+                showQr = d.optBoolean("show_qr", true),
+                qrPayload = d.optString("qr_payload", ""),
+                status = d.optString("status", "SUCCESS"),
+                amountFormatted = d.optString("amount_formatted", SkyzzFormatters.formatIdr(baseAmt)),
+                createdAt = d.optString("created_at", ""),
+                rows = rows,
+                baseAmount = baseAmt
+            )
+            applyResellerOverrides(basePayload) to null
+        }.getOrElse { null to "Gagal memuat struk QRIS" }
+    }
+
     // ==================== SKYZZ DAGET, DEEPLINK, APPEAL & ACCOUNT DELETION ====================
 
     suspend fun fetchDagetDetail(codeStr: String): Pair<DagetInfo?, String?> {
@@ -1991,9 +2172,84 @@ class SkyzzEngine(private val context: Context) {
                 expiresAt = o.optString("expires_at", o.optString("expired_at", "")),
                 paidAt = o.optString("paid_at", ""),
                 cancelledAt = o.optString("cancelled_at", ""),
-                createdAt = o.optString("created_at", "")
+                createdAt = o.optString("created_at", ""),
+                gateway = o.optString("gateway", "motazr").ifBlank { "motazr" },
+                paymentMethod = o.optString("payment_method", ""),
+                paymentChannel = o.optString("payment_channel", ""),
+                gatewayFee = o.optLong("gateway_fee", 0L),
+                description = o.optString("description", "")
             )
         }
+
+        internal fun parsePaymentGatewaysBundle(d: JSONObject): PaymentGatewaysBundle {
+            val gwArr = d.optJSONArray("gateways") ?: JSONArray()
+            val list = (0 until gwArr.length()).map { i ->
+                val g = gwArr.getJSONObject(i)
+                val methodsArr = g.optJSONArray("allowed_methods") ?: JSONArray()
+                val channelsArr = g.optJSONArray("allowed_channels") ?: JSONArray()
+                PaymentGatewayInfo(
+                    code = g.optString("code", ""),
+                    name = g.optString("name", g.optString("code", "")),
+                    subtitle = g.optString("subtitle", ""),
+                    minAmount = g.optLong("min_amount", 10000L),
+                    maxAmount = g.optLong("max_amount", 5000000L),
+                    expiryMinutes = g.optInt("expiry_minutes", 60),
+                    flow = g.optString("flow", "direct_code"),
+                    allowedMethods = (0 until methodsArr.length()).map { methodsArr.optString(it) }.filter { it.isNotBlank() },
+                    allowedChannels = (0 until channelsArr.length()).map { channelsArr.optString(it) }.filter { it.isNotBlank() }
+                )
+            }
+            val qObj = d.optJSONObject("qris_disbursement") ?: JSONObject()
+            return PaymentGatewaysBundle(
+                gateways = list,
+                defaultGateway = d.optString("default_gateway", "motazr"),
+                detailMode = d.optString("detail_mode", "native"),
+                customTemplateId = d.optString("custom_template_id", "motazr_pay_detail"),
+                qrisConfig = QrisDisbursementGatewayConfig(
+                    enabled = qObj.optBoolean("enabled", false),
+                    minAmount = qObj.optLong("min_amount", 1000L),
+                    maxAmount = qObj.optLong("max_amount", 2000000L),
+                    dailyLimit = qObj.optLong("daily_limit", 5000000L),
+                    todaySpent = qObj.optLong("today_spent", 0L),
+                    remainingDailyLimit = qObj.optLong("remaining_daily_limit", 5000000L)
+                )
+            )
+        }
+
+        internal fun parseQrisInquiryResult(d: JSONObject): QrisInquiryResult = QrisInquiryResult(
+            qrString = d.optString("qr_string", ""),
+            merchantName = d.optString("merchant_name", "Merchant QRIS"),
+            merchantNmid = d.optString("merchant_nmid", ""),
+            merchantCity = d.optString("merchant_city", ""),
+            qrisType = d.optString("qris_type", "static"),
+            isAmountEditable = d.optBoolean("is_amount_editable", true),
+            amount = d.optLong("amount", 0L),
+            fee = d.optLong("fee", 0L),
+            total = d.optLong("total", 0L),
+            minAmount = d.optLong("min_amount", 1000L),
+            maxAmount = d.optLong("max_amount", 2000000L),
+            userBalance = d.optLong("user_balance", 0L),
+            hasTrxPin = d.optBoolean("has_trx_pin", false)
+        )
+
+        internal fun parseQrisTransferItem(o: JSONObject): QrisTransferItem = QrisTransferItem(
+            clientRef = o.optString("client_ref", ""),
+            uuid = o.optString("uuid", ""),
+            merchantName = o.optString("merchant_name", "Merchant QRIS"),
+            merchantNmid = o.optString("merchant_nmid", ""),
+            merchantCity = o.optString("merchant_city", ""),
+            qrisType = o.optString("qris_type", "static"),
+            amount = o.optLong("amount", 0L),
+            fee = o.optLong("fee", 0L),
+            totalDeducted = o.optLong("total_deducted", o.optLong("total", o.optLong("amount", 0L))),
+            rrn = o.optString("rrn", ""),
+            referenceNumber = o.optString("reference_number", ""),
+            status = o.optString("status", "processing").ifBlank { "processing" },
+            failureReason = o.optString("failure_reason", ""),
+            paidAt = o.optString("paid_at", ""),
+            failedAt = o.optString("failed_at", ""),
+            createdAt = o.optString("created_at", "")
+        )
 
         internal fun parseDagetInfo(dg: JSONObject, fallbackCode: String, webBaseUrl: String): DagetInfo {
             val myClaimObj = dg.optJSONObject("my_claim")

@@ -87,10 +87,17 @@ class AppController
         ], $navRows);
 
         // Active custom pages metadata index (APK fetches full page code via /pages/{page_id})
-        $pagesMeta = $pdo->query(
-            'SELECT page_id, name, page_type, version, cache_id, requires_login, cache_enabled, updated_at
-             FROM custom_pages WHERE enabled = 1 ORDER BY id ASC'
-        )->fetchAll();
+        try {
+            $pagesMeta = $pdo->query(
+                'SELECT page_id, name, page_type, page_category, version, cache_id, requires_login, cache_enabled, updated_at
+                 FROM custom_pages WHERE enabled = 1 ORDER BY id ASC'
+            )->fetchAll();
+        } catch (Throwable) {
+            $pagesMeta = $pdo->query(
+                'SELECT page_id, name, page_type, "custom_feature" AS page_category, version, cache_id, requires_login, cache_enabled, updated_at
+                 FROM custom_pages WHERE enabled = 1 ORDER BY id ASC'
+            )->fetchAll();
+        }
 
         // Active announcements
         $announcements = $pdo->query(
@@ -185,6 +192,13 @@ class AppController
                 'strict_register_play_integrity' => ($settings['strict_register_play_integrity'] ?? '0') === '1',
                 'default_topup_mode' => ($settings['default_topup_mode'] ?? 'manual') === 'auto' ? 'auto' : 'manual',
                 'default_transaction_mode' => ($settings['default_transaction_mode'] ?? 'manual') === 'auto' ? 'auto' : 'manual',
+                'direct_payment_enabled' => (($settings['motazr_enabled'] ?? '0') === '1' || ($settings['direct_payment_enabled'] ?? '0') === '1') && ($settings['has_motazr_api_key'] ?? '0') === '1',
+                'motazr_pay_enabled' => ($settings['motazr_pay_enabled'] ?? '0') === '1' && ($settings['has_motazr_pay_api_key'] ?? '0') === '1',
+                'motazr_pay_qris_enabled' => ($settings['motazr_pay_qris_enabled'] ?? '1') === '1' && ($settings['has_motazr_pay_disbursement_key'] ?? '0') === '1',
+                'default_payment_gateway' => ($settings['default_payment_gateway'] ?? 'motazr') === 'motazr_pay' ? 'motazr_pay' : 'motazr',
+                'motazr_pay_detail_mode' => ($settings['motazr_pay_detail_mode'] ?? 'native') === 'custom_template' ? 'custom_template' : 'native',
+                'motazr_pay_custom_template_id' => $settings['motazr_pay_custom_template_id'] ?? 'motazr_pay_detail',
+                'is_logged_in' => $user !== null,
                 'point_name' => $settings['point_name'] ?? 'Skyzz Coin',
                 'store_open_hours' => $settings['store_open_hours'] ?? '00:00 - 23:59 WIB',
                 'home_page_id' => $settings['home_page_id'] ?? 'beranda',
@@ -202,6 +216,7 @@ class AppController
             'pages_index' => array_map(static fn(array $p): array => [
                 'page_id' => $p['page_id'],
                 'name' => $p['name'],
+                'page_category' => $p['page_category'] ?? 'custom_feature',
                 'version' => (int)$p['version'],
                 'cache_id' => $p['cache_id'],
                 'requires_login' => (bool)$p['requires_login'],
@@ -280,6 +295,8 @@ class AppController
             }
         }
 
+        $extra['is_logged_in'] = $user ? '1' : '0';
+        $extra['status_login'] = $user ? 'MEMBER' : 'PUBLIK';
         $baseUrl = rtrim((string)($app['website_url'] ?: Database::config()['base_url']), '/');
         $rawTemplate = (string)$page['unified_code'];
         $rawFooter = trim((string)($page['footer_html'] ?? ''));
@@ -300,6 +317,7 @@ class AppController
             'page_id' => $page['page_id'],
             'name' => $page['name'],
             'page_type' => $page['page_type'],
+            'page_category' => $page['page_category'] ?? 'custom_feature',
             'page_link' => $baseUrl . '/kustom/' . $page['page_id'],
             'query_params' => $safeQueryParams,
             'version' => (int)$page['version'],
@@ -328,10 +346,15 @@ class AppController
         }
         $rows = $pdo->query("SELECT * FROM payment_methods WHERE {$where} ORDER BY sort_order ASC, id ASC")->fetchAll();
         $st = $app['settings'] ?? [];
-        $motazrReady = ($st['motazr_enabled'] ?? '0') === '1' && ($st['has_motazr_api_key'] ?? '0') === '1';
-        $rows = array_values(array_filter($rows, static function (array $r) use ($motazrReady): bool {
-            if (strtolower((string)($r['code'] ?? '')) === 'motazr') {
+        $motazrReady = (($st['motazr_enabled'] ?? '0') === '1' || ($st['direct_payment_enabled'] ?? '0') === '1') && ($st['has_motazr_api_key'] ?? '0') === '1';
+        $motazrPayReady = ($st['motazr_pay_enabled'] ?? '0') === '1' && ($st['has_motazr_pay_api_key'] ?? '0') === '1';
+        $rows = array_values(array_filter($rows, static function (array $r) use ($motazrReady, $motazrPayReady): bool {
+            $code = strtolower((string)($r['code'] ?? ''));
+            if ($code === 'motazr') {
                 return $motazrReady;
+            }
+            if ($code === 'motazr_pay') {
+                return $motazrPayReady;
             }
             return true;
         }));

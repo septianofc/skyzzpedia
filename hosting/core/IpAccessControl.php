@@ -116,7 +116,7 @@ class IpAccessControl
     /**
      * Enforces MotaZR webhook source IP allowlist before trusting payload or processing settlement.
      */
-    public static function assertMotazrWebhookIpAllowed(PDO $pdo, array $cfg, string $event = '', string $delivery = ''): string
+    public static function assertMotazrWebhookIpAllowed(PDO $pdo, array $cfg, string $event = '', string $delivery = '', string $gateway = 'motazr'): string
     {
         $clientIp = Security::clientIp();
         $allowlist = (string)($cfg['allowed_ips'] ?? '');
@@ -124,12 +124,14 @@ class IpAccessControl
             return $clientIp;
         }
 
+        $gw = preg_replace('/[^a-z0-9_-]/', '', strtolower($gateway)) ?: 'motazr';
         $msg = 'IP pengirim callback MotaZR tidak diizinkan (' . $clientIp . ').';
         try {
             $pdo->prepare(
                 'INSERT INTO payment_webhook_logs (gateway, event_name, delivery_id, uuid, client_ref, signature_valid, process_status, headers_json, payload_json, error_message)
-                 VALUES ("motazr", :ev, :del, "", "", 0, "ip_rejected", :hdr, "", :err)'
+                 VALUES (:gw, :ev, :del, "", "", 0, "ip_rejected", :hdr, "", :err)'
             )->execute([
+                ':gw' => mb_substr($gw, 0, 40),
                 ':ev' => mb_substr($event ?: 'unknown', 0, 64),
                 ':del' => mb_substr($delivery, 0, 120),
                 ':hdr' => json_encode([
@@ -142,7 +144,8 @@ class IpAccessControl
         } catch (Throwable) {
         }
 
-        Security::logSecurityEvent($pdo, null, 'webhook', 'motazr_ip_blocked', 'block', [
+        Security::logSecurityEvent($pdo, null, 'webhook', $gw . '_ip_blocked', 'block', [
+            'gateway' => $gw,
             'client_ip' => $clientIp,
             'remote_addr' => $_SERVER['REMOTE_ADDR'] ?? '',
             'event' => $event,

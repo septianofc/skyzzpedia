@@ -52,6 +52,7 @@ window.SkyzzAdmin = (() => {
         { key: 'metode_bayar', label: '19. Metode Pembayaran', sub: 'Kelola metode pembayaran & mode topup' },
         { key: 'qris', label: '20. QRIS', sub: 'Upload & atur gambar QRIS resmi toko' },
         { key: 'motazr_payment', label: '20B. MotaZR Direct Payment', sub: 'Konfigurasi Direct Payment, Webhook & Log Invoice' },
+        { key: 'motazr_pay', label: '20C. MotaZR Pay & QRIS Saldo', sub: 'Tagihan WebView, Disbursement QRIS Saldo & Log' },
         { key: 'daget', label: '21. Skyzz Daget', sub: 'Buat, kelola & pantau klaim tautan saldo bagi-bagi' },
         { key: 'struk_mode', label: '22. Struk & Mode Proses', sub: 'Pengaturan default Manual/Auto & template struk' },
       ],
@@ -59,7 +60,8 @@ window.SkyzzAdmin = (() => {
     {
       title: 'Dynamic App, Deep Link & Konten',
       items: [
-        { key: 'custom_pages', label: '23. Custom Pages', sub: 'Editor 1-form HTML/CSS/JS/Shortcode & rollback' },
+        { key: 'core_templates', label: '23A. Template Fitur Inti', sub: 'Editor template bawaan (Beranda, Mutasi, Profil, Pay)' },
+        { key: 'custom_pages', label: '23B. Custom Pages (Tambahan)', sub: 'Buat halaman custom khusus tanpa campur template inti' },
         { key: 'shortcode_docs', label: '24. Dokumentasi Shortcode', sub: 'Panduan lengkap variabel & komponen dinamis' },
         { key: 'custom_nav', label: '25. Custom Navigation', sub: 'Atur bottom navigation & tombol bulat tengah QRIS' },
         { key: 'custom_theme', label: '26. Custom Theme', sub: 'Warna utama, gelap, terang, aksen & mode tema' },

@@ -155,6 +155,13 @@ class SkyzzPediaUnitTest {
         assertEquals("/notifications/pending", com.example.security.ShieldVault.pathNotifPending())
         assertEquals("/notifications", com.example.security.ShieldVault.pathNotifications())
         assertEquals("/auth/refresh", com.example.security.ShieldVault.pathAuthRefresh())
+        assertEquals("/payments/gateways", com.example.security.ShieldVault.pathPaymentGateways())
+        assertEquals("/payments/motazr-pay", com.example.security.ShieldVault.pathPaymentsMotazrPay())
+        assertEquals("/qris/inquiry", com.example.security.ShieldVault.pathQrisInquiry())
+        assertEquals("/qris/pay", com.example.security.ShieldVault.pathQrisPay())
+        assertEquals("/qris/transfers", com.example.security.ShieldVault.pathQrisTransfers())
+        assertEquals("app.motazr.com", com.example.security.ShieldVault.motazrHost())
+        assertEquals("/open/motazr-pay-return", com.example.security.ShieldVault.motazrPayReturnPath())
     }
 
     @Test
@@ -171,5 +178,21 @@ class SkyzzPediaUnitTest {
         assertNull(com.example.security.ShieldVault.unseal(sealed, "wrong-device-uuid"))
         assertNull(com.example.security.ShieldVault.unseal("tampered-plaintext", "device-uuid-123"))
     }
-}
 
+    @Test
+    fun qrisValidator_validatesEmvQrisAndRejectsInvalidPayloads() {
+        val sampleEmv = "00020101021126570011ID.CO.BRI.WWW01189360000200000123450215ID10200123456780303UMI5204549953033605802ID5912WARUNG MAJU6007JAKARTA6304ABCD"
+        assertTrue(SkyzzFormatters.isValidEmvQrisString(sampleEmv))
+        assertFalse(SkyzzFormatters.isValidEmvQrisString("https://evil.example.com/pay"))
+        assertFalse(SkyzzFormatters.isValidEmvQrisString("short"))
+    }
+
+    @Test
+    fun parseAppLinkUrl_supportsMotazrPayReturnAndQrisRoutes() {
+        val retRoute = SkyzzFormatters.parseAppLinkUrl("https://app.septianfr.web.id/open/motazr-pay-return?client_ref=MPY12345")
+        assertEquals(AppLinkRoute.OpenNative("motazr_pay_return", "MPY12345"), retRoute)
+
+        val qrisRoute = SkyzzFormatters.parseAppLinkUrl("https://app.septianfr.web.id/open/qris_scanner")
+        assertEquals(AppLinkRoute.OpenNative("qris_scanner", ""), qrisRoute)
+    }
+}

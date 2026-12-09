@@ -975,6 +975,7 @@
       const q = qInv.value.trim().toLowerCase();
       const sf = stInv.value;
       const list = (d.payment_invoices || []).filter((inv) => {
+        if ((inv.gateway || 'motazr') !== 'motazr') return false;
         if (sf && inv.status !== sf) return false;
         if (q && !(`${inv.uuid} ${inv.client_ref} ${inv.user_name || ''} ${inv.user_email || ''}`).toLowerCase().includes(q)) return false;
         return true;
@@ -994,21 +995,22 @@
     stInv.addEventListener('change', renderInvoices);
     renderInvoices();
 
+    const directInvoicesCount = (d.payment_invoices || []).filter((inv) => (inv.gateway || 'motazr') === 'motazr').length;
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: `Riwayat Invoice MotaZR (${(d.payment_invoices || []).length})` }),
+        el('h3', { text: `Riwayat Invoice MotaZR Direct (${directInvoicesCount})` }),
         el('div', { class: 'btn-group' }, [qInv, stInv]),
       ]),
       invHost,
     ]));
 
-    // Webhook Logs Table
+    // Webhook Logs Table (Direct Payment only)
     const qLog = el('input', { type: 'search', placeholder: 'Cari UUID, event, atau status webhook...', style: 'max-width:250px' });
     const logHost = el('div');
     function renderWebhookLogs() {
       A.clearEl(logHost);
       const q = qLog.value.trim().toLowerCase();
-      const list = (d.payment_webhook_logs || []).filter((lg) => !q || (`${lg.event_name} ${lg.uuid} ${lg.client_ref} ${lg.process_status}`).toLowerCase().includes(q));
+      const list = (d.payment_webhook_logs || []).filter((lg) => (lg.gateway || 'motazr') === 'motazr' && (!q || (`${lg.event_name} ${lg.uuid} ${lg.client_ref} ${lg.process_status}`).toLowerCase().includes(q)));
       logHost.appendChild(makeTable(['Waktu', 'Event', 'UUID / Ref', 'Signature', 'Proses', 'Error'], list.map((lg) => [
         lg.created_at,
         pill(lg.event_name || '-', 'info'),
@@ -1021,12 +1023,263 @@
     qLog.addEventListener('input', renderWebhookLogs);
     renderWebhookLogs();
 
+    const directLogsCount = (d.payment_webhook_logs || []).filter((lg) => (lg.gateway || 'motazr') === 'motazr').length;
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: `Log Webhook Callback MotaZR (${(d.payment_webhook_logs || []).length})` }),
+        el('h3', { text: `Log Webhook Direct Payment (${directLogsCount})` }),
         qLog,
       ]),
       logHost,
+    ]));
+  });
+
+  // 20C. MotaZR Pay (Tagihan WebView) & Disbursement (Cek Merchant & Bayar QRIS dari Saldo)
+  registerRenderer('motazr_pay', (ws, d) => {
+    const st = d.app_config?.settings || {};
+    const baseUrl = (d.system_info?.base_url || 'https://app.septianfr.web.id').replace(/\/$/, '');
+    const payCbUrl = st.motazr_pay_callback_url || `${baseUrl}/api/v1/callbacks/motazr-pay`;
+    const disbCbUrl = st.motazr_pay_transfer_callback_url || `${baseUrl}/api/v1/callbacks/motazr-pay-transfer`;
+    const retUrl = st.motazr_pay_return_url || `${baseUrl}/open/motazr-pay-return`;
+
+    const testOut = el('pre', { class: 'muted', style: 'margin-top:10px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:10px;white-space:pre-wrap;font-size:12px' }, 'Siap menguji konektivitas server ke MotaZR Pay & Disbursement.');
+
+    const form = el('form', {
+      onSubmit: async (ev) => {
+        ev.preventDefault();
+        try {
+          await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'payment', settings: formToObj(form) } });
+          toast('Konfigurasi MotaZR Pay & QRIS Disbursement disimpan');
+          await refreshData();
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    }, [
+      el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
+        fieldCheck('Aktifkan MotaZR Pay (Tagihan WebView QRIS / VA / E-Wallet)', 'motazr_pay_enabled', st.motazr_pay_enabled === '1'),
+        fieldCheck('Aktifkan Bayar QRIS dari Saldo (MotaZR Pay Disbursement)', 'motazr_pay_qris_enabled', (st.motazr_pay_qris_enabled ?? '1') === '1'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Gateway Pembayaran Utama / Default', 'default_payment_gateway', [
+          ['motazr', 'MotaZR Direct Payment (Kode Unik)'],
+          ['motazr_pay', 'MotaZR Pay (Tagihan WebView)'],
+        ], st.default_payment_gateway || 'motazr'),
+        fieldInput('Base URL API MotaZR Pay (HTTPS Resmi)', 'motazr_pay_api_base', st.motazr_pay_api_base || 'https://app.motazr.com/api/motazr-pay'),
+        fieldSelect('Mode Detail Pembayaran di APK', 'motazr_pay_detail_mode', [
+          ['native', 'Native UI iPhone Style (Disarankan)'],
+          ['custom_template', 'Template Kustom 23A (HTML/Shortcode)'],
+        ], st.motazr_pay_detail_mode || 'native'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput(
+          st.has_motazr_pay_api_key === '1'
+            ? 'API Key MotaZR Pay Tagihan (Tersimpan — kosongkan jika tetap)'
+            : 'API Key MotaZR Pay Tagihan (Server Only)',
+          'motazr_pay_api_key',
+          '',
+          'password',
+          { placeholder: st.has_motazr_pay_api_key === '1' ? 'Tersimpan aman di server' : 'Tempel API Key Tagihan MotaZR Pay...' }
+        ),
+        fieldInput(
+          st.has_motazr_pay_disbursement_key === '1'
+            ? 'API Key Disbursement QRIS (Tersimpan — kosongkan jika tetap)'
+            : 'API Key Disbursement QRIS Saldo (Terpisah)',
+          'motazr_pay_disbursement_api_key',
+          '',
+          'password',
+          { placeholder: st.has_motazr_pay_disbursement_key === '1' ? 'Tersimpan aman di server' : 'Tempel API Key Disbursement QRIS...' }
+        ),
+        fieldInput(
+          st.has_motazr_pay_webhook_secret === '1'
+            ? 'Webhook Secret MotaZR Pay (Tersimpan — kosongkan jika tetap)'
+            : 'Webhook Secret MotaZR Pay (Opsional)',
+          'motazr_pay_webhook_secret',
+          '',
+          'password',
+          { placeholder: st.has_motazr_pay_webhook_secret === '1' ? 'Tersimpan aman di server' : 'Kosongkan jika sama dengan API Key' }
+        ),
+      ]),
+      el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
+        fieldCheck('Hapus API Key Tagihan', 'clear_motazr_pay_api_key', false),
+        fieldCheck('Hapus API Key Disbursement', 'clear_motazr_pay_disbursement_api_key', false),
+        fieldCheck('Hapus Webhook Secret', 'clear_motazr_pay_webhook_secret', false),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        el('div', { class: 'field' }, [
+          el('label', { text: 'Callback URL Tagihan (MotaZR Pay)' }),
+          el('div', { class: 'btn-group' }, [
+            el('input', { type: 'text', name: 'motazr_pay_callback_url', value: payCbUrl, readonly: 'readonly' }),
+            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(payCbUrl); toast('Callback URL Tagihan disalin'); } }),
+          ]),
+        ]),
+        el('div', { class: 'field' }, [
+          el('label', { text: 'Callback URL Transfer / QRIS Disbursement' }),
+          el('div', { class: 'btn-group' }, [
+            el('input', { type: 'text', name: 'motazr_pay_transfer_callback_url', value: disbCbUrl, readonly: 'readonly' }),
+            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(disbCbUrl); toast('Callback URL Disbursement disalin'); } }),
+          ]),
+        ]),
+        el('div', { class: 'field' }, [
+          el('label', { text: 'Return URL Selesai WebView' }),
+          el('div', { class: 'btn-group' }, [
+            el('input', { type: 'text', name: 'motazr_pay_return_url', value: retUrl, readonly: 'readonly' }),
+            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(retUrl); toast('Return URL disalin'); } }),
+          ]),
+        ]),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Metode Diizinkan (all atau qris,va,ewallet)', 'motazr_pay_allowed_methods', st.motazr_pay_allowed_methods || 'all'),
+        fieldInput('Channel Diizinkan (opsional, pisah koma)', 'motazr_pay_allowed_channels', st.motazr_pay_allowed_channels || '', 'text', { placeholder: 'QRIS,BCAVA,DANA,OVO' }),
+        fieldInput('ID Template Detail Kustom (23A)', 'motazr_pay_custom_template_id', st.motazr_pay_custom_template_id || 'motazr_pay_detail'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Minimal Tagihan Top Up (Rp)', 'motazr_pay_min_amount', st.motazr_pay_min_amount || '10000', 'number', { min: '1000', required: true }),
+        fieldInput('Maksimal Tagihan Top Up (Rp)', 'motazr_pay_max_amount', st.motazr_pay_max_amount || '5000000', 'number', { min: '1000', required: true }),
+        fieldInput('Expiry Tagihan (Menit)', 'motazr_pay_expiry_minutes', st.motazr_pay_expiry_minutes || '60', 'number', { min: '5', max: '1440', required: true }),
+      ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldInput('Minimal Bayar QRIS Saldo (Rp)', 'motazr_pay_qris_min_amount', st.motazr_pay_qris_min_amount || '1000', 'number', { min: '1000', required: true }),
+        fieldInput('Maksimal per Transaksi QRIS (Rp)', 'motazr_pay_qris_max_amount', st.motazr_pay_qris_max_amount || '2000000', 'number', { min: '1000', required: true }),
+        fieldInput('Limit Harian QRIS per Member (Rp)', 'motazr_pay_qris_daily_limit', st.motazr_pay_qris_daily_limit || '5000000', 'number', { min: '1000', required: true }),
+      ]),
+      fieldInput(
+        'IP / CIDR Webhook MotaZR Pay yang Diizinkan (Opsional — 1 IP atau CIDR per baris)',
+        'motazr_pay_allowed_ips',
+        st.motazr_pay_allowed_ips || '',
+        'textarea',
+        { placeholder: "Kosongkan = terima semua IP ber-signature HMAC valid.\nContoh:\n103.150.xxx.0/24", style: 'min-height:76px;font-family:monospace' }
+      ),
+      el('div', { class: 'btn-group' }, [
+        el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Konfigurasi MotaZR Pay' }),
+        el('button', {
+          type: 'button', class: 'btn btn-ok', text: 'Tes Koneksi Tagihan',
+          onClick: async () => {
+            testOut.textContent = 'Menguji koneksi server PHP -> MotaZR Pay Tagihan...';
+            try {
+              const r = await api('/admin/motazr-pay/test', { method: 'POST' });
+              testOut.textContent = `[TAGIHAN HTTP ${r.data?.http_code ?? '-'}] ${r.message}`;
+              toast(r.message);
+            } catch (e) {
+              testOut.textContent = '[TAGIHAN ERROR] ' + e.message;
+              toast(e.message, 'err');
+            }
+          },
+        }),
+        el('button', {
+          type: 'button', class: 'btn btn-accent', text: 'Tes Koneksi Disbursement QRIS',
+          onClick: async () => {
+            testOut.textContent = 'Menguji koneksi server PHP -> MotaZR Pay Disbursement...';
+            try {
+              const r = await api('/admin/motazr-pay/test-disbursement', { method: 'POST' });
+              testOut.textContent = `[DISBURSEMENT HTTP ${r.data?.http_code ?? '-'}] ${r.message}`;
+              toast(r.message);
+            } catch (e) {
+              testOut.textContent = '[DISBURSEMENT ERROR] ' + e.message;
+              toast(e.message, 'err');
+            }
+          },
+        }),
+        el('button', {
+          type: 'button', class: 'btn btn-outline', text: 'Periksa Kelengkapan Konfigurasi',
+          onClick: async () => {
+            testOut.textContent = 'Memeriksa tabel, kolom, kunci API & kelengkapan endpoint...';
+            try {
+              const r = await api('/admin/motazr-pay/config-check');
+              const checks = (r.data?.checks || []).map((c) => `${c.ok ? '[OK]' : '[BELUM]'} ${c.label}`).join('\n');
+              testOut.textContent = `${r.message}\n${checks}`;
+              toast(r.message);
+            } catch (e) {
+              testOut.textContent = '[CHECK ERROR] ' + e.message;
+              toast(e.message, 'err');
+            }
+          },
+        }),
+      ]),
+      testOut,
+    ]);
+
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Pengaturan MotaZR Pay (Tagihan WebView) & Disbursement QRIS Saldo' }),
+        el('div', { class: 'btn-group' }, [
+          pill(st.motazr_pay_enabled === '1' ? 'MotaZR Pay Aktif' : 'Pay Nonaktif', st.motazr_pay_enabled === '1' ? 'ok' : 'warn'),
+          pill(st.has_motazr_pay_api_key === '1' ? 'Key Tagihan OK' : 'Key Tagihan Kosong', st.has_motazr_pay_api_key === '1' ? 'ok' : 'err'),
+          pill(st.has_motazr_pay_disbursement_key === '1' ? 'Key QRIS OK' : 'Key QRIS Kosong', st.has_motazr_pay_disbursement_key === '1' ? 'ok' : 'warn'),
+        ]),
+      ]),
+      form,
+    ]));
+
+    // MotaZR Pay Invoices Table
+    const payInvoices = (d.payment_invoices || []).filter((inv) => inv.gateway === 'motazr_pay');
+    const qPay = el('input', { type: 'search', placeholder: 'Cari UUID, client_ref, atau member...', style: 'max-width:250px' });
+    const payHost = el('div');
+    function renderPayInvoices() {
+      A.clearEl(payHost);
+      const q = qPay.value.trim().toLowerCase();
+      const rows = payInvoices.filter((inv) => !q || (`${inv.uuid} ${inv.client_ref} ${inv.user_name || ''} ${inv.payment_method || ''} ${inv.payment_channel || ''}`).toLowerCase().includes(q));
+      payHost.appendChild(makeTable(['UUID / Client Ref', 'Member', 'Metode / Channel', 'Nominal', 'Biaya Gateway', 'Total', 'Status', 'Waktu'], rows.map((inv) => [
+        `${inv.uuid} (${inv.client_ref})`,
+        inv.user_name || `User #${inv.user_id}`,
+        `${inv.payment_method || '-'} / ${inv.payment_channel || '-'}`,
+        fmtRp(inv.amount),
+        fmtRp(inv.gateway_fee || 0),
+        el('strong', { text: fmtRp(inv.total) }),
+        statusPill(inv.status === 'paid' ? 'success' : (inv.status === 'pending' ? 'pending' : 'failed')),
+        inv.created_at || '-',
+      ])));
+    }
+    qPay.addEventListener('input', renderPayInvoices);
+    renderPayInvoices();
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Riwayat Tagihan MotaZR Pay WebView (${payInvoices.length})` }),
+        qPay,
+      ]),
+      payHost,
+    ]));
+
+    // QRIS Disbursement History Table
+    const disbList = d.qris_disbursements || [];
+    const qDisb = el('input', { type: 'search', placeholder: 'Cari client_ref, merchant, NMID, atau RRN...', style: 'max-width:260px' });
+    const disbHost = el('div');
+    function renderDisbursements() {
+      A.clearEl(disbHost);
+      const q = qDisb.value.trim().toLowerCase();
+      const rows = disbList.filter((qd) => !q || (`${qd.client_ref} ${qd.uuid || ''} ${qd.merchant_name || ''} ${qd.merchant_nmid || ''} ${qd.rrn || ''} ${qd.user_name || ''}`).toLowerCase().includes(q));
+      disbHost.appendChild(makeTable(['Client Ref', 'Member', 'Merchant QRIS', 'Nominal', 'Biaya', 'Total Saldo', 'RRN / Ref', 'Status', 'Waktu'], rows.map((qd) => [
+        `${qd.client_ref}${qd.uuid ? ' (' + qd.uuid + ')' : ''}`,
+        qd.user_name || `User #${qd.user_id}`,
+        `${qd.merchant_name || '-'} (${qd.merchant_city || '-'})`,
+        fmtRp(qd.amount),
+        fmtRp(qd.fee || 0),
+        el('strong', { text: fmtRp(qd.total_deducted || 0) }),
+        qd.rrn || qd.reference_number || '-',
+        statusPill(qd.status === 'success' ? 'success' : (qd.status === 'processing' ? 'pending' : 'failed')),
+        qd.created_at || '-',
+      ])));
+    }
+    qDisb.addEventListener('input', renderDisbursements);
+    renderDisbursements();
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: `Riwayat Pembayaran QRIS dari Saldo (${disbList.length})` }),
+        qDisb,
+      ]),
+      disbHost,
+    ]));
+
+    // MotaZR Pay & Transfer Webhook Logs
+    const payLogs = (d.payment_webhook_logs || []).filter((lg) => lg.gateway === 'motazr_pay' || lg.gateway === 'motazr_pay_transfer');
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [el('h3', { text: `Log Webhook MotaZR Pay & Disbursement (${payLogs.length})` })]),
+      makeTable(['Waktu', 'Gateway', 'Event', 'UUID / Ref', 'Signature', 'Proses', 'Error'], payLogs.map((lg) => [
+        lg.created_at,
+        pill(lg.gateway, 'info'),
+        lg.event_name || '-',
+        `${lg.uuid || '-'} / ${lg.client_ref || '-'}`,
+        statusPill(Number(lg.signature_valid) === 1 ? 'ok' : 'error'),
+        lg.process_status || '-',
+        lg.error_message || '-',
+      ])),
     ]));
   });
 })();
