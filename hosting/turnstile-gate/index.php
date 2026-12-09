@@ -439,11 +439,7 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
       gateSig: <?= $dwellSigJson ?>
     };
     function postEndpoint() {
-      var p = location.pathname || '/turnstile-gate/';
-      if (!p.endsWith('/index.php') && !p.endsWith('.php')) {
-        p = p.replace(/\/+$/, '') + '/index.php';
-      }
-      return p + (location.search || '');
+      return '/turnstile-gate/index.php';
     }
     function emit(ev, tok, ticket, msgText) {
       var payload = {
@@ -506,31 +502,48 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
     }
     function onGateTurnstileLoad() {
       if (rendered || !gateConfig.turnstileActive || !window.turnstile) return;
-      rendered = true;
       var st = document.getElementById('cfStatus');
       var rb = document.getElementById('cfRetry');
       try {
+        console.log('[Turnstile] API loaded');
+        console.log('[Turnstile] Hostname:', location.hostname);
+        console.log('[Turnstile] Sitekey exists:', !!gateConfig.turnstileSiteKey);
+        console.log('[Turnstile] Container:', !!document.getElementById('cfBox'));
+        if (!gateConfig.turnstileSiteKey) {
+          throw new Error('Site Key kosong');
+        }
+        if (!document.getElementById('cfBox')) {
+          throw new Error('Container #cfBox tidak ditemukan');
+        }
         widgetId = window.turnstile.render('#cfBox', {
           sitekey: gateConfig.turnstileSiteKey,
           action: gateConfig.purpose,
           theme: '<?= $e($theme) ?>',
-          callback: function(token) { requestGateTicket(token); },
+          callback: function(token) {
+            console.log('[Turnstile] Token received');
+            requestGateTicket(token);
+          },
+          'error-callback': function(code) {
+            console.error('[Turnstile] Cloudflare Error:', code);
+            if (st) st.textContent = 'Cloudflare Error: ' + code;
+            if (rb) rb.style.display = 'inline-block';
+            emit('error', '', '', 'Cloudflare Error: ' + code);
+            return true;
+          },
           'expired-callback': function() {
             if (st) st.textContent = 'Verifikasi kedaluwarsa, silakan centang ulang.';
             if (rb) rb.style.display = 'inline-block';
             emit('expired', '', '', '');
-          },
-          'error-callback': function(errCode) {
-            if (st) st.textContent = 'Gagal memuat Cloudflare Turnstile' + (errCode ? ' (kode: ' + errCode + ')' : '') + '.';
-            if (rb) rb.style.display = 'inline-block';
-            emit('error', '', '', 'Turnstile error ' + (errCode || ''));
           }
         });
+        rendered = true;
         if (st) st.textContent = '';
+        console.log('[Turnstile] Render success:', widgetId);
       } catch (err) {
-        if (st) st.textContent = 'Widget Turnstile gagal dirender.';
+        console.error('[Turnstile] Render Exception:', err);
+        if (st) st.textContent = 'Render gagal: ' + (err.message || String(err));
         if (rb) rb.style.display = 'inline-block';
-        emit('error', '', '', 'Render failed');
+        emit('error', '', '', err.message || String(err));
       }
     }
     if (!gateConfig.turnstileActive) {
