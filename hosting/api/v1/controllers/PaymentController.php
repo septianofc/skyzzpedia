@@ -413,6 +413,9 @@ class PaymentController
         }
 
         $cfg = MotazrService::getConfig($pdo);
+        if (class_exists('IpAccessControl')) {
+            IpAccessControl::assertMotazrWebhookIpAllowed($pdo, $cfg, $event, $delivery);
+        }
         $secret = $cfg['webhook_secret'] !== '' ? $cfg['webhook_secret'] : $cfg['api_key'];
         $sigCheck = MotazrService::verifyWebhookSignature($rawBody, $signature, $secret, $timestamp);
 

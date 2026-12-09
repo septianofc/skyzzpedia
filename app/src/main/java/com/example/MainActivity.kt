@@ -831,6 +831,18 @@ private fun SkyzzPediaApp(
                                 Toast.makeText(context, if (ok) "Device ID & FCM tersinkron" else "Gagal sinkronisasi", Toast.LENGTH_SHORT).show()
                             }
                         }
+                        override fun onSetSession(accessToken: String, refreshToken: String) {
+                            if (accessToken.isNotBlank()) {
+                                engine.saveSession(accessToken, refreshToken)
+                                scope.launch {
+                                    engine.syncDeviceAndFcmToken()
+                                    runOnlineBootstrap(reloadCurrentPage = false)
+                                }
+                            }
+                        }
+                        override fun onSetRecaptchaPass(passToken: String) {
+                            engine.setRecaptchaPassToken(passToken)
+                        }
                     }
                 }
 
@@ -1038,10 +1050,17 @@ private fun SkyzzPediaApp(
                                         onRetry = { if (pageStack.isNotEmpty()) loadPageEntry(pageStack.last()) else runOnlineBootstrap() }
                                     )
                                     activePage != null -> {
-                                        val featuresJson = remember(cfg.features) {
+                                        val featuresJson = remember(cfg.features, cfg.websiteUrl) {
                                             JSONObject().apply {
                                                 put("turnstile_enabled", cfg.features.turnstileEnabled)
                                                 put("turnstile_site_key", cfg.features.turnstileSiteKey)
+                                                put("turnstile_gate_slug", cfg.features.turnstileGateSlug)
+                                                put("turnstile_gate_url", cfg.features.turnstileGateUrl.ifBlank { "${cfg.websiteUrl.trimEnd('/')}/${cfg.features.turnstileGateSlug}" })
+                                                put("turnstile_gate_strict", cfg.features.turnstileGateStrict)
+                                                put("recaptcha_v3_enabled", cfg.features.recaptchaV3Enabled)
+                                                put("recaptcha_v3_site_key", cfg.features.recaptchaV3SiteKey)
+                                                put("recaptcha_v3_all_forms", cfg.features.recaptchaV3AllForms)
+                                                put("recaptcha_v3_min_score", cfg.features.recaptchaV3MinScore)
                                                 put("strict_register_play_integrity", cfg.features.strictRegisterPlayIntegrity)
                                                 put("registration_enabled", cfg.features.registrationEnabled)
                                                 put("google_login_enabled", cfg.features.googleLoginEnabled)

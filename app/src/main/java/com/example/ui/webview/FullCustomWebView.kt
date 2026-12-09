@@ -26,7 +26,13 @@ internal fun isAllowedTurnstileSubframeUrl(urlString: String?, trustedHost: Stri
     if (host.isBlank()) return false
     val expectedTrusted = trustedHost.lowercase().trimEnd('.')
     if (expectedTrusted.isNotBlank() && host == expectedTrusted) return true
-    return host == "challenges.cloudflare.com" || host.endsWith(".challenges.cloudflare.com")
+    val allowedHosts = listOf(
+        "challenges.cloudflare.com",
+        "google.com",
+        "gstatic.com",
+        "recaptcha.net"
+    )
+    return allowedHosts.any { allowed -> host == allowed || host.endsWith(".$allowed") }
 }
 
 /**
@@ -55,7 +61,46 @@ fun FullCustomWebView(
         val safeParams = if (pageParamsJson.isBlank()) "{}" else pageParamsJson
         val safeEnv = if (pageEnvelopeJson.isBlank()) "{}" else pageEnvelopeJson
         val safeFeatures = if (featuresJson.isBlank()) "{}" else featuresJson
-        val initScript = "<script>window.SKYZZ_PARAMS=$safeParams;window.SKYZZ_PAGE_JSON=$safeEnv;window.SKYZZ_FEATURES=$safeFeatures;</script>"
+        val initScript = """
+            <script>
+              window.SKYZZ_PARAMS=$safeParams;
+              window.SKYZZ_PAGE_JSON=$safeEnv;
+              window.SKYZZ_FEATURES=$safeFeatures;
+              window.SkyzzRecaptcha=(function(){
+                var loading=null;
+                function ensureLoaded(){
+                  var f=window.SKYZZ_FEATURES||{};
+                  var key=(f.recaptcha_v3_site_key||"").trim();
+                  if(!key||!(f.recaptcha_v3_enabled||f.recaptcha_v3_all_forms))return Promise.resolve("");
+                  if(window.grecaptcha&&typeof window.grecaptcha.ready==="function")return Promise.resolve(key);
+                  if(loading)return loading;
+                  loading=new Promise(function(resolve){
+                    var s=document.createElement("script");
+                    s.src="https://www.google.com/recaptcha/api.js?render="+encodeURIComponent(key);
+                    s.async=true;s.defer=true;
+                    s.onload=function(){resolve(key);};
+                    s.onerror=function(){resolve("");};
+                    (document.head||document.documentElement).appendChild(s);
+                  });
+                  return loading;
+                }
+                return {
+                  execute:function(action){
+                    return ensureLoaded().then(function(key){
+                      if(!key||!window.grecaptcha||typeof window.grecaptcha.ready!=="function")return "";
+                      return new Promise(function(resolve){
+                        try{
+                          window.grecaptcha.ready(function(){
+                            window.grecaptcha.execute(key,{action:action||"submit"}).then(resolve,function(){resolve("");});
+                          });
+                        }catch(_){resolve("");}
+                      });
+                    });
+                  }
+                };
+              })();
+            </script>
+        """.trimIndent()
         if (html.contains("<head>", ignoreCase = true)) {
             html.replaceFirst("<head>", "<head>$initScript", ignoreCase = true)
         } else {
@@ -149,6 +194,8 @@ interface SkyzzJsBridgeActions {
     fun onOpenReceipt(type: String, refId: String)
     fun onOpenPermissions()
     fun onSyncDeviceFcm()
+    fun onSetSession(accessToken: String, refreshToken: String)
+    fun onSetRecaptchaPass(passToken: String)
 }
 
 class SkyzzJsBridge(private val actions: SkyzzJsBridgeActions) {
@@ -183,4 +230,8 @@ class SkyzzJsBridge(private val actions: SkyzzJsBridgeActions) {
     @JavascriptInterface fun openReceipt(type: String, refId: String) = actions.onOpenReceipt(type, refId)
     @JavascriptInterface fun openPermissions() = actions.onOpenPermissions()
     @JavascriptInterface fun syncDeviceFcm() = actions.onSyncDeviceFcm()
+    @JavascriptInterface fun setSession(accessToken: String, refreshToken: String) =
+        actions.onSetSession(accessToken, refreshToken)
+    @JavascriptInterface fun setRecaptchaPass(passToken: String) =
+        actions.onSetRecaptchaPass(passToken)
 }

@@ -2,30 +2,30 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Skyzz Pedia Modern Fintech Palette (Navy + Electric Blue + Sky Accent + Clean Neutral Surfaces)
+// Skyzz Pedia Minimalist iPhone Palette (iOS Grouped Light + OLED Dark + System Blue Fallback)
 val SkyzzNavy = Color(0xFF0A2540)
-val SkyzzBlue = Color(0xFF1B8EF2)
-val SkyzzSky = Color(0xFF0EA5E9)
-val SkyzzIce = Color(0xFFE6F4FE)
-val SkyzzOrange = Color(0xFFFF6B00)
-val SkyzzOrangeSoft = Color(0xFFFFF2E8)
+val SkyzzBlue = Color(0xFF007AFF)
+val SkyzzSky = Color(0xFF5AC8FA)
+val SkyzzIce = Color(0xFFEAF3FF)
+val SkyzzOrange = Color(0xFFFF9500)
+val SkyzzOrangeSoft = Color(0xFFFFF4E5)
 
-val SurfaceLight = Color(0xFFF3F6FA)
+val SurfaceLight = Color(0xFFF2F2F7)
 val CardWhite = Color(0xFFFFFFFF)
-val InkDark = Color(0xFF0A1929)
-val InkMuted = Color(0xFF52657A)
-val BorderSoft = Color(0xFFDFE7F1)
+val InkDark = Color(0xFF1C1C1E)
+val InkMuted = Color(0xFF6E6E73)
+val BorderSoft = Color(0xFFD1D1D6)
 
-val SurfaceDark = Color(0xFF06111F)
-val CardDark = Color(0xFF0E1F35)
-val InkLight = Color(0xFFF1F6FC)
+val SurfaceDark = Color(0xFF000000)
+val CardDark = Color(0xFF1C1C1E)
+val InkLight = Color(0xFFF5F5F7)
 
-val StatusSuccess = Color(0xFF10B981)
-val StatusSuccessBg = Color(0xFFECFDF5)
-val StatusWarning = Color(0xFFF59E0B)
-val StatusWarningBg = Color(0xFFFFFBEB)
-val StatusError = Color(0xFFEF4444)
-val StatusErrorBg = Color(0xFFFEF2F2)
+val StatusSuccess = Color(0xFF34C759)
+val StatusSuccessBg = Color(0xFFEAFBF0)
+val StatusWarning = Color(0xFFFF9F0A)
+val StatusWarningBg = Color(0xFFFFF7E6)
+val StatusError = Color(0xFFFF3B30)
+val StatusErrorBg = Color(0xFFFFECEB)
 
 fun parseHexColor(hex: String?, fallback: Color): Color {
     if (hex.isNullOrBlank()) return fallback

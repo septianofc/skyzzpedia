@@ -921,6 +921,13 @@
         fieldInput('Maksimal Top Up (Rp)', 'motazr_max_amount', st.motazr_max_amount || '5000000', 'number', { min: '1000', required: true }),
         fieldInput('Masa Berlaku Pembayaran (Menit)', 'motazr_expiry_minutes', st.motazr_expiry_minutes || '60', 'number', { min: '5', max: '1440', required: true }),
       ]),
+      fieldInput(
+        'Daftar IP / CIDR Callback MotaZR yang Diizinkan (Opsional — 1 IP atau CIDR per baris; kosong = izinkan semua IP ber-signature valid)',
+        'motazr_allowed_ips',
+        st.motazr_allowed_ips || '',
+        'textarea',
+        { placeholder: "Contoh:\n103.150.xxx.xxx\n103.150.xxx.0/24", style: 'min-height:84px;font-family:monospace' }
+      ),
       el('div', { class: 'btn-group' }, [
         el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Konfigurasi MotaZR' }),
         el('button', {

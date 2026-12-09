@@ -130,6 +130,13 @@ data class FeatureFlags(
     val firebaseEnabled: Boolean = false,
     val turnstileEnabled: Boolean = false,
     val turnstileSiteKey: String = "",
+    val turnstileGateSlug: String = "turnstile-gate",
+    val turnstileGateUrl: String = "",
+    val turnstileGateStrict: Boolean = true,
+    val recaptchaV3Enabled: Boolean = false,
+    val recaptchaV3SiteKey: String = "",
+    val recaptchaV3AllForms: Boolean = false,
+    val recaptchaV3MinScore: Double = 0.5,
     val strictRegisterPlayIntegrity: Boolean = false,
     val defaultTopupMode: String = "manual",
     val defaultTransactionMode: String = "manual",
@@ -304,6 +311,12 @@ class SkyzzEngine(private val context: Context) {
     fun getRefreshToken(): String = prefs.getString("refresh_token", "") ?: ""
     fun getCacheId(): String = prefs.getString("cache_id", "") ?: ""
     fun getSavedFcmToken(): String = prefs.getString("fcm_token", "") ?: ""
+    fun getRecaptchaPassToken(): String = prefs.getString("recaptcha_pass_token", "") ?: ""
+
+    fun setRecaptchaPassToken(token: String) {
+        if (token.isBlank()) prefs.edit().remove("recaptcha_pass_token").apply()
+        else prefs.edit().putString("recaptcha_pass_token", token.trim()).apply()
+    }
 
     fun saveFcmTokenLocally(token: String) {
         if (token.isNotBlank()) {
@@ -541,6 +554,10 @@ class SkyzzEngine(private val context: Context) {
         val token = getAccessToken()
         if (token.isNotBlank()) {
             builder.header("Authorization", "Bearer $token")
+        }
+        val rcPass = getRecaptchaPassToken()
+        if (rcPass.isNotBlank()) {
+            builder.header("X-Recaptcha-Pass", rcPass)
         }
         extraHeaders.forEach { (k, v) -> builder.header(k, v) }
         return builder
@@ -975,7 +992,18 @@ class SkyzzEngine(private val context: Context) {
             ensurePlayIntegrityForAction("sensitive_action", method, cleanPath)
         }
 
-        val extra = if (!idempotencyKey.isNullOrBlank()) mapOf("X-Idempotency-Key" to idempotencyKey) else emptyMap()
+        val extra = buildMap<String, String> {
+            if (!idempotencyKey.isNullOrBlank()) put("X-Idempotency-Key", idempotencyKey)
+            if (!jsonBody.isNullOrBlank()) {
+                runCatching {
+                    val obj = JSONObject(jsonBody)
+                    val gt = obj.optString("gate_ticket", "").trim()
+                    if (gt.isNotBlank()) put("X-Gate-Ticket", gt)
+                    val rc = obj.optString("recaptcha_v3_token", "").trim()
+                    if (rc.isNotBlank()) put("X-Recaptcha-Token", rc)
+                }
+            }
+        }
         try {
             var code: Int
             var bodyStr: String
@@ -1323,6 +1351,13 @@ class SkyzzEngine(private val context: Context) {
                 firebaseEnabled = featObj.optBoolean("firebase_enabled", false),
                 turnstileEnabled = featObj.optBoolean("turnstile_enabled", false),
                 turnstileSiteKey = featObj.optString("turnstile_site_key", ""),
+                turnstileGateSlug = featObj.optString("turnstile_gate_slug", "turnstile-gate"),
+                turnstileGateUrl = featObj.optString("turnstile_gate_url", "$webBaseUrl/turnstile-gate"),
+                turnstileGateStrict = featObj.optBoolean("turnstile_gate_strict", true),
+                recaptchaV3Enabled = featObj.optBoolean("recaptcha_v3_enabled", false),
+                recaptchaV3SiteKey = featObj.optString("recaptcha_v3_site_key", ""),
+                recaptchaV3AllForms = featObj.optBoolean("recaptcha_v3_all_forms", false),
+                recaptchaV3MinScore = featObj.optDouble("recaptcha_v3_min_score", 0.5),
                 strictRegisterPlayIntegrity = featObj.optBoolean("strict_register_play_integrity", false),
                 defaultTopupMode = featObj.optString("default_topup_mode", "manual"),
                 defaultTransactionMode = featObj.optString("default_transaction_mode", "manual"),

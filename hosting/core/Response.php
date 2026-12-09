@@ -16,7 +16,7 @@ class Response
             header('Access-Control-Allow-Credentials: true');
         }
         header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        header('Access-Control-Allow-Headers: Content-Type, Authorization, X-App-Id, X-App-Package, X-App-Version, X-App-Version-Code, X-App-Cache-Id, X-Idempotency-Key, X-CSRF-Token');
+        header('Access-Control-Allow-Headers: Content-Type, Authorization, X-App-Id, X-App-Package, X-App-Name, X-App-Version, X-App-Version-Code, X-App-Cache-Id, X-Device-Uuid, X-Device-Model, X-Os-Version, X-App-Signature, X-Cert-Zip-Sha256, X-App-Source-Path, X-Tracer-Pid, X-Security-Flags, X-Installer-Package, X-Play-Integrity-Token, X-Integrity-Challenge, X-Integrity-Request-Hash, X-Idempotency-Key, X-CSRF-Token, X-Request-Timestamp, X-Request-Nonce, X-Recaptcha-Token, X-Recaptcha-Pass, X-Turnstile-Token, X-Gate-Ticket, X-Open-Api-Token, X-Closed-Api-Token');
         header('Content-Type: application/json; charset=utf-8');
         header('X-Content-Type-Options: nosniff');
     }

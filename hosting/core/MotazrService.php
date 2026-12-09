@@ -116,7 +116,8 @@ class MotazrService
                 ('motazr_api_url', 'https://app.motazr.com/api/payment', 'payment'),
                 ('motazr_min_amount', '10000', 'payment'),
                 ('motazr_max_amount', '5000000', 'payment'),
-                ('motazr_expiry_minutes', '60', 'payment')"
+                ('motazr_expiry_minutes', '60', 'payment'),
+                ('motazr_allowed_ips', '', 'payment')"
             );
 
             $pdo->exec(
@@ -146,6 +147,7 @@ class MotazrService
             'motazr_min_amount',
             'motazr_max_amount',
             'motazr_expiry_minutes',
+            'motazr_allowed_ips',
         ];
         $placeholders = [];
         $params = [];
@@ -181,6 +183,7 @@ class MotazrService
             'min_amount' => $minAmt,
             'max_amount' => $maxAmt,
             'expiry_minutes' => $expiryMin,
+            'allowed_ips' => (string)($raw['motazr_allowed_ips'] ?? ''),
         ];
     }
 

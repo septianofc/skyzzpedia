@@ -6,6 +6,30 @@ Options -Indexes -MultiViews
 
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+    RewriteCond %{HTTP:X-CSRF-Token} .
+    RewriteRule .* - [E=HTTP_X_CSRF_TOKEN:%{HTTP:X-CSRF-Token}]
+    RewriteCond %{HTTP:X-Request-Timestamp} .
+    RewriteRule .* - [E=HTTP_X_REQUEST_TIMESTAMP:%{HTTP:X-Request-Timestamp}]
+    RewriteCond %{HTTP:X-Request-Nonce} .
+    RewriteRule .* - [E=HTTP_X_REQUEST_NONCE:%{HTTP:X-Request-Nonce}]
+    RewriteCond %{HTTP:X-Recaptcha-Token} .
+    RewriteRule .* - [E=HTTP_X_RECAPTCHA_TOKEN:%{HTTP:X-Recaptcha-Token}]
+    RewriteCond %{HTTP:X-Turnstile-Token} .
+    RewriteRule .* - [E=HTTP_X_TURNSTILE_TOKEN:%{HTTP:X-Turnstile-Token}]
+    RewriteCond %{HTTP:X-Gate-Ticket} .
+    RewriteRule .* - [E=HTTP_X_GATE_TICKET:%{HTTP:X-Gate-Ticket}]
+    RewriteCond %{HTTP:X-Open-Api-Token} .
+    RewriteRule .* - [E=HTTP_X_OPEN_API_TOKEN:%{HTTP:X-Open-Api-Token}]
+    RewriteCond %{HTTP:X-Closed-Api-Token} .
+    RewriteRule .* - [E=HTTP_X_CLOSED_API_TOKEN:%{HTTP:X-Closed-Api-Token}]
+    RewriteCond %{HTTP:X-Device-Uuid} .
+    RewriteRule .* - [E=HTTP_X_DEVICE_UUID:%{HTTP:X-Device-Uuid}]
+    RewriteCond %{HTTP:X-Play-Integrity-Token} .
+    RewriteRule .* - [E=HTTP_X_PLAY_INTEGRITY_TOKEN:%{HTTP:X-Play-Integrity-Token}]
+    RewriteCond %{HTTP:X-Motazr-Signature} .
+    RewriteRule .* - [E=HTTP_X_MOTAZR_SIGNATURE:%{HTTP:X-Motazr-Signature}]
+    RewriteCond %{HTTP:X-Motazr-Timestamp} .
+    RewriteRule .* - [E=HTTP_X_MOTAZR_TIMESTAMP:%{HTTP:X-Motazr-Timestamp}]
 
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d

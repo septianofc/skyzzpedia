@@ -696,9 +696,13 @@
     ]));
   });
 
-  // 34. Login & Registrasi (No Guest Transactions + Turnstile + reCAPTCHA v3)
+  // 34. Login & Registrasi (No Guest Transactions + 1-File Turnstile Gate URL + reCAPTCHA v3 All Forms)
   registerRenderer('login_guest', (ws, d) => {
     const st = d.app_config?.settings || {};
+    const baseUrl = (d.system_info?.base_url || 'https://app.septianfr.web.id').replace(/\/$/, '');
+    const gateSlug = (st.turnstile_gate_slug || 'turnstile-gate').replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'turnstile-gate';
+    const liveGateUrl = `${baseUrl}/${gateSlug}`;
+
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
@@ -712,33 +716,55 @@
         fieldCheck('Aktifkan Login dengan Google', 'google_login_enabled', (st.google_login_enabled ?? '1') === '1'),
       ]),
       fieldInput('Google OAuth Web Client ID (verifikasi ID Token)', 'google_web_client_id', st.google_web_client_id || ''),
-      el('hr', { style: 'border:none;border-top:1px solid var(--border);margin:14px 0' }),
+      el('hr', { style: 'border:none;border-top:0.5px solid var(--border);margin:14px 0' }),
       el('div', { class: 'card-head', style: 'margin-bottom:8px' }, [
-        el('h4', { text: 'Cloudflare Turnstile (Widget Interaktif WebView Login & Daftar)', style: 'margin:0' }),
-        pill(st.turnstile_enabled === '1' && st.has_turnstile_secret === '1' ? 'Turnstile Siap' : 'Turnstile Nonaktif / Belum Lengkap', st.turnstile_enabled === '1' && st.has_turnstile_secret === '1' ? 'ok' : 'warn'),
+        el('h4', { text: 'Cloudflare Turnstile Gate (1-File Pengirim + Penerima Anti-Spam Login/Daftar)', style: 'margin:0' }),
+        pill(st.turnstile_enabled === '1' && st.has_turnstile_secret === '1' ? 'Turnstile Gate Siap' : 'Turnstile Nonaktif / Belum Lengkap', st.turnstile_enabled === '1' && st.has_turnstile_secret === '1' ? 'ok' : 'warn'),
       ]),
-      fieldCheck('Wajibkan Cloudflare Turnstile saat Login & Daftar', 'turnstile_enabled', st.turnstile_enabled === '1'),
+      el('div', { class: 'btn-group' }, [
+        fieldCheck('Wajibkan Cloudflare Turnstile saat Login & Daftar', 'turnstile_enabled', st.turnstile_enabled === '1'),
+        fieldCheck('Mode Ketat Gerbang URL (Blokir & Log langsung ke Log Keamanan jika bypass dari VPS/script)', 'turnstile_gate_strict', (st.turnstile_gate_strict ?? '1') === '1'),
+      ]),
+      el('div', { class: 'form-row' }, [
+        fieldInput('Slug URL Rahasia Gerbang Turnstile (1 file turnstile-gate.php)', 'turnstile_gate_slug', gateSlug, 'text', { placeholder: 'turnstile-gate' }),
+        el('div', { class: 'field' }, [
+          el('label', { text: 'URL Gerbang Turnstile Aktif (Anti-Spam Sender & Receiver)' }),
+          el('div', { class: 'btn-group' }, [
+            el('input', { type: 'text', value: liveGateUrl, readonly: 'readonly' }),
+            el('button', {
+              type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin',
+              onClick: () => { navigator.clipboard?.writeText(liveGateUrl); toast('URL Gerbang Turnstile disalin'); },
+            }),
+            el('a', { class: 'btn btn-outline btn-sm', href: liveGateUrl, target: '_blank', rel: 'noopener', text: 'Buka' }),
+          ]),
+        ]),
+      ]),
       el('div', { class: 'form-row' }, [
         fieldInput('Turnstile Site Key (Publik)', 'turnstile_site_key', st.turnstile_site_key || '', 'text', { placeholder: '0x4AAAAAAA...' }),
         fieldInput('Turnstile Secret Key Baru (kosong = pertahankan)', 'turnstile_secret_key', '', 'password', { placeholder: st.has_turnstile_secret === '1' ? 'Secret Turnstile sudah tersimpan aman di server' : 'Tempel Secret Key Cloudflare Turnstile...' }),
       ]),
       fieldCheck('Hapus Turnstile Secret Key tersimpan', 'clear_turnstile_secret', false),
-      el('hr', { style: 'border:none;border-top:1px solid var(--border);margin:14px 0' }),
+      el('hr', { style: 'border:none;border-top:0.5px solid var(--border);margin:14px 0' }),
       el('div', { class: 'card-head', style: 'margin-bottom:8px' }, [
-        el('h4', { text: 'Google reCAPTCHA v3 (Opsional Tambahan Backend)', style: 'margin:0' }),
+        el('h4', { text: 'Google reCAPTCHA v3 (Proteksi Semua Form & Route GET / POST Lainnya)', style: 'margin:0' }),
         pill(st.has_recaptcha_v3_secret === '1' ? 'Secret Tersimpan' : 'Belum Diisi', st.has_recaptcha_v3_secret === '1' ? 'ok' : 'info'),
       ]),
-      fieldCheck('Aktifkan Verifikasi reCAPTCHA v3 saat Login & Daftar', 'recaptcha_v3_enabled', st.recaptcha_v3_enabled === '1'),
-      el('div', { class: 'form-row' }, [
+      el('div', { class: 'btn-group' }, [
+        fieldCheck('Aktifkan reCAPTCHA v3 saat Login & Daftar', 'recaptcha_v3_enabled', st.recaptcha_v3_enabled === '1'),
+        fieldCheck('Wajibkan reCAPTCHA v3 pada SEMUA form & route GET/POST lainnya', 'recaptcha_v3_all_forms', st.recaptcha_v3_all_forms === '1'),
+        fieldCheck('Paksa juga untuk APK Native (nonaktif = APK resmi bertanda tangan lolos otomatis)', 'recaptcha_v3_require_apk', st.recaptcha_v3_require_apk === '1'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
         fieldInput('reCAPTCHA v3 Site Key', 'recaptcha_v3_site_key', st.recaptcha_v3_site_key || ''),
         fieldInput('reCAPTCHA v3 Secret Key Baru (kosong = pertahankan)', 'recaptcha_v3_secret_key', '', 'password', { placeholder: st.has_recaptcha_v3_secret === '1' ? 'Secret reCAPTCHA v3 sudah tersimpan aman' : 'Tempel Secret Key reCAPTCHA v3...' }),
+        fieldSelect('Skor Minimum reCAPTCHA v3', 'recaptcha_v3_min_score', [['0.3', '0.3 (Longgar)'], ['0.5', '0.5 (Seimbang - Default)'], ['0.7', '0.7 (Ketat)'], ['0.8', '0.8 (Sangat Ketat)']], st.recaptcha_v3_min_score || '0.5'),
       ]),
       fieldCheck('Hapus reCAPTCHA v3 Secret Key tersimpan', 'clear_recaptcha_v3_secret', false),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengaturan Autentikasi & Bot Protection' }),
     ]);
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: 'Pengaturan Login, Registrasi, Google Sign-In & Turnstile' }),
+        el('h3', { text: 'Pengaturan Login, Registrasi, Turnstile Gate & Google reCAPTCHA v3' }),
         pill(st.has_turnstile_secret === '1' ? 'Turnstile Secret Tersimpan' : 'Turnstile Belum Diset', st.has_turnstile_secret === '1' ? 'ok' : 'info'),
       ]),
       form,

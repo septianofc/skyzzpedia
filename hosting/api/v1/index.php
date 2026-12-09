@@ -21,6 +21,9 @@ require_once __DIR__ . '/../../core/OkeConnectService.php';
 require_once __DIR__ . '/../../core/DigiflazzService.php';
 require_once __DIR__ . '/../../core/FcmService.php';
 require_once __DIR__ . '/../../core/MotazrService.php';
+require_once __DIR__ . '/../../core/IpAccessControl.php';
+require_once __DIR__ . '/../../core/CaptchaChallengeStore.php';
+require_once __DIR__ . '/../../core/BotShield.php';
 require_once __DIR__ . '/controllers/AppController.php';
 require_once __DIR__ . '/controllers/AuthController.php';
 require_once __DIR__ . '/controllers/TransactionController.php';
@@ -30,6 +33,7 @@ require_once __DIR__ . '/controllers/DeeplinkController.php';
 require_once __DIR__ . '/controllers/AdminController.php';
 require_once __DIR__ . '/controllers/AdminSystemController.php';
 require_once __DIR__ . '/controllers/ClosedApiController.php';
+require_once __DIR__ . '/controllers/CaptchaController.php';
 
 $cfg = Database::config();
 Response::sendCorsHeaders($cfg['security']['cors_origins'] ?? []);
@@ -61,7 +65,7 @@ if ($method === 'GET' && ($route === '/' || $route === '/index.php')) {
         'configured' => Database::isConfigured(),
         'database_connected' => $dbTest['ok'],
         'tables_count' => $dbTest['tables'],
-        'endpoints' => ['/app/health', '/app/config', '/categories', '/products', '/daget/{code}', '/deeplinks/resolve/{alias}', '/admin/login'],
+        'endpoints' => ['/app/health', '/app/config', '/captcha/config', '/categories', '/products', '/daget/{code}', '/deeplinks/resolve/{alias}', '/admin/login'],
     ], 'Skyzz Pedia API v1 aktif');
 }
 
@@ -95,9 +99,15 @@ try {
     // Optional or Enforced X-Open-Api-Token guard for external Open API calls
     AuthMiddleware::enforceOpenApiTokenIfRequired($pdo, $route);
 
-    // 1. Dynamic App Health, Config, Custom Pages, Payment Methods, Notifications & Device/FCM Registration
+    // Google reCAPTCHA v3 protection across all non-auth GET & POST forms when enabled
+    BotShield::enforceRecaptchaAllForms($pdo, $method, $route);
+
+    // 1. Dynamic App Health, Config, Captcha, Custom Pages, Payment Methods, Notifications & Device/FCM Registration
     if ($method === 'GET'  && $route === '/app/health') AppController::health($pdo);
     if ($method === 'GET'  && $route === '/app/config') AppController::config($pdo);
+    if ($method === 'GET'  && $route === '/captcha/config') CaptchaController::config($pdo);
+    if ($method === 'POST' && $route === '/captcha/turnstile-verify') CaptchaController::verifyTurnstile($pdo);
+    if ($method === 'POST' && $route === '/captcha/recaptcha-verify') CaptchaController::verifyRecaptcha($pdo);
     if ($method === 'GET'  && $route === '/security/challenge') AppController::securityChallenge($pdo);
     if ($method === 'GET'  && preg_match('#^/pages/([a-zA-Z0-9_-]+)$#', $route, $m)) AppController::getPage($pdo, $m[1]);
     if ($method === 'GET'  && $route === '/payment-methods') AppController::paymentMethods($pdo);

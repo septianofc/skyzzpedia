@@ -1,11 +1,14 @@
 # ==============================================================================
 # Skyzz Pedia — cPanel Subdomain Apache / LiteSpeed Routing Configuration
 # Subdomain: https://app.septianfr.web.id
-# Document Root: /home/caspedia/app.septianfr.web.id/
 # ==============================================================================
 
 Options -Indexes -MultiViews
 DirectoryIndex index.php index.html
+
+ErrorDocument 403 /views/errors/403.php
+ErrorDocument 404 /views/errors/404.php
+ErrorDocument 500 /views/errors/500.php
 
 <IfModule mod_headers.c>
     Header always set X-Content-Type-Options "nosniff"
@@ -17,28 +20,60 @@ DirectoryIndex index.php index.html
     RewriteEngine On
     RewriteBase /
 
-    # Preserve Authorization, CSRF, and App Security Headers on cPanel PHP-FPM / CGI / LiteSpeed
+    # Preserve Authorization, CSRF & Custom Security Headers on cPanel PHP-FPM / CGI / LiteSpeed
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
     RewriteCond %{HTTP:X-CSRF-Token} .
     RewriteRule .* - [E=HTTP_X_CSRF_TOKEN:%{HTTP:X-CSRF-Token}]
+    RewriteCond %{HTTP:X-Request-Timestamp} .
+    RewriteRule .* - [E=HTTP_X_REQUEST_TIMESTAMP:%{HTTP:X-Request-Timestamp}]
+    RewriteCond %{HTTP:X-Request-Nonce} .
+    RewriteRule .* - [E=HTTP_X_REQUEST_NONCE:%{HTTP:X-Request-Nonce}]
+    RewriteCond %{HTTP:X-Recaptcha-Token} .
+    RewriteRule .* - [E=HTTP_X_RECAPTCHA_TOKEN:%{HTTP:X-Recaptcha-Token}]
+    RewriteCond %{HTTP:X-Turnstile-Token} .
+    RewriteRule .* - [E=HTTP_X_TURNSTILE_TOKEN:%{HTTP:X-Turnstile-Token}]
+    RewriteCond %{HTTP:X-Gate-Ticket} .
+    RewriteRule .* - [E=HTTP_X_GATE_TICKET:%{HTTP:X-Gate-Ticket}]
+    RewriteCond %{HTTP:X-Open-Api-Token} .
+    RewriteRule .* - [E=HTTP_X_OPEN_API_TOKEN:%{HTTP:X-Open-Api-Token}]
+    RewriteCond %{HTTP:X-Closed-Api-Token} .
+    RewriteRule .* - [E=HTTP_X_CLOSED_API_TOKEN:%{HTTP:X-Closed-Api-Token}]
+    RewriteCond %{HTTP:X-Device-Uuid} .
+    RewriteRule .* - [E=HTTP_X_DEVICE_UUID:%{HTTP:X-Device-Uuid}]
+    RewriteCond %{HTTP:X-Play-Integrity-Token} .
+    RewriteRule .* - [E=HTTP_X_PLAY_INTEGRITY_TOKEN:%{HTTP:X-Play-Integrity-Token}]
+    RewriteCond %{HTTP:X-Motazr-Signature} .
+    RewriteRule .* - [E=HTTP_X_MOTAZR_SIGNATURE:%{HTTP:X-Motazr-Signature}]
+    RewriteCond %{HTTP:X-Motazr-Timestamp} .
+    RewriteRule .* - [E=HTTP_X_MOTAZR_TIMESTAMP:%{HTTP:X-Motazr-Timestamp}]
+    RewriteCond %{HTTP:X-Motazr-Delivery} .
+    RewriteRule .* - [E=HTTP_X_MOTAZR_DELIVERY:%{HTTP:X-Motazr-Delivery}]
+    RewriteCond %{HTTP:X-Motazr-Event} .
+    RewriteRule .* - [E=HTTP_X_MOTAZR_EVENT:%{HTTP:X-Motazr-Event}]
 
     # Block direct web access to private directories & sensitive file extensions
-    RewriteRule ^(config|core|database|cron|storage)(/.*)?$ - [F,L]
+    RewriteRule ^(config|core|database|cron|storage|logs)(/.*)?$ - [F,L]
     RewriteRule \.(sql|env|log|bak|ini|sh|lock|md)$ - [F,L]
 
     # Android App Links Digital Asset Links (/.well-known/assetlinks.json)
     RewriteRule ^\.well-known/assetlinks\.json$ index.php?path=.well-known/assetlinks.json [QSA,L]
 
+    # Utility Web Endpoints (Zero 404)
+    RewriteRule ^sitemap\.xml$ sitemap.php [QSA,L]
+    RewriteRule ^site\.webmanifest$ manifest.webmanifest [QSA,L]
+    RewriteRule ^(health|status)$ health.php [QSA,L]
+
     # Normalize /admin (without trailing slash) -> /admin/
     RewriteRule ^admin$ /admin/ [R=301,L]
 
-    # Route ALL /api/v1/* requests to api/v1/index.php (zero 404 on cPanel/LiteSpeed)
+    # Route ALL /api/v1/* requests to api/v1/index.php
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^api/v1/?(.*)$ api/v1/index.php?route=$1 [QSA,L]
 
-    # Route App Links, Daget, Public Custom Pages & Legal Compliance Pages
+    # Route Turnstile Gate, Auth Gate, App Links, Daget, Custom Pages, Legal & Configurable Slugs
+    RewriteRule ^(turnstile-gate|auth-gate)$ turnstile-gate.php [QSA,L]
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteRule ^(open|daget|kustom|privacy-policy|kebijakan-layanan|akun)(/.*)?$ index.php?path=$1$2 [QSA,L]
+    RewriteRule ^(.+)$ index.php?path=$1 [QSA,L]
 </IfModule>

@@ -104,111 +104,20 @@ if ($path === '.well-known/assetlinks.json') {
     exit;
 }
 
-// 1b. /turnstile-widget — Embedded Interactive Cloudflare Turnstile Widget for Android WebView Login & Register
-if ($path === 'turnstile-widget') {
-    header('Content-Type: text/html; charset=utf-8');
-    header('Cache-Control: no-store, max-age=0');
-    $siteKey = trim((string)($settings['turnstile_site_key'] ?? ''));
-    $enabled = ($settings['turnstile_enabled'] ?? '0') === '1' && $siteKey !== '';
-    $purpose = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($_GET['purpose'] ?? 'login')) ?: 'login';
-    $theme = in_array(($_GET['theme'] ?? 'auto'), ['light', 'dark', 'auto'], true) ? $_GET['theme'] : 'auto';
-    $appName = $e($app['app_name'] ?? 'Skyzz Pedia');
-    $siteKeySafe = $e($siteKey);
-    $purposeSafe = $e($purpose);
-    $themeSafe = $e($theme);
-    $siteKeyJson = json_encode($siteKey, JSON_UNESCAPED_SLASHES);
-    $purposeJson = json_encode($purpose, JSON_UNESCAPED_SLASHES);
-
-    if (!$enabled) {
-        echo "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>body{margin:0;padding:8px;font-family:system-ui,sans-serif;background:transparent;color:#64748b;font-size:12px;text-align:center}</style></head><body><script>try{window.parent&&window.parent.postMessage({source:'skyzz_turnstile',event:'disabled',purpose:{$purposeJson},token:''},'*');}catch(_){}</script>Verifikasi Cloudflare Turnstile tidak aktif.</body></html>";
-        exit;
-    }
-
-    echo <<<HTML
-<!doctype html>
-<html lang="id">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-  <title>Verifikasi Keamanan — {$appName}</title>
-  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad" async defer></script>
-  <style>
-    html,body{margin:0;padding:0;background:transparent;font-family:system-ui,-apple-system,sans-serif;overflow:hidden}
-    .wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:74px;padding:4px 0;gap:6px}
-    .st{font-size:11px;color:#64748b;text-align:center}
-    .retry{display:none;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;padding:6px 12px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer}
-    @media (prefers-color-scheme:dark){.st{color:#94a3b8}.retry{background:#1e293b;color:#f8fafc;border-color:#334155}}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div id="cfBox"></div>
-    <div id="cfStatus" class="st">Memuat verifikasi Cloudflare Turnstile...</div>
-    <button id="cfRetry" type="button" class="retry" onclick="resetWidget()">Muat Ulang Verifikasi</button>
-  </div>
-  <script>
-    var widgetId = null;
-    var purpose = {$purposeJson};
-    function emit(ev, tok) {
-      var msg = { source: 'skyzz_turnstile', event: ev, purpose: purpose, token: tok || '' };
-      try { if (window.parent && window.parent !== window) window.parent.postMessage(msg, '*'); } catch (_) {}
-      try { if (window.SkyzzTurnstile && typeof window.SkyzzTurnstile.onToken === 'function') window.SkyzzTurnstile.onToken(ev, tok || ''); } catch (_) {}
-    }
-    window.addEventListener('message', function(e) {
-      if (e && e.data && e.data.source === 'skyzz_turnstile_cmd' && e.data.cmd === 'reset') {
-        resetWidget();
-      }
-    });
-    function resetWidget() {
-      var st = document.getElementById('cfStatus');
-      var rb = document.getElementById('cfRetry');
-      if (rb) rb.style.display = 'none';
-      if (st) st.textContent = 'Memuat ulang verifikasi...';
-      emit('expired', '');
-      try {
-        if (window.turnstile && widgetId !== null) window.turnstile.reset(widgetId);
-        else location.reload();
-      } catch (_) { location.reload(); }
-    }
-    function onTurnstileLoad() {
-      var st = document.getElementById('cfStatus');
-      var rb = document.getElementById('cfRetry');
-      try {
-        widgetId = window.turnstile.render('#cfBox', {
-          sitekey: {$siteKeyJson},
-          action: '{$purposeSafe}',
-          theme: '{$themeSafe}',
-          callback: function(token) {
-            if (st) st.textContent = 'Verifikasi keamanan berhasil.';
-            if (rb) rb.style.display = 'none';
-            emit('success', token);
-          },
-          'expired-callback': function() {
-            if (st) st.textContent = 'Verifikasi kedaluwarsa, silakan centang ulang.';
-            if (rb) rb.style.display = 'inline-block';
-            emit('expired', '');
-          },
-          'error-callback': function() {
-            if (st) st.textContent = 'Gagal memuat Cloudflare Turnstile. Ketuk Muat Ulang.';
-            if (rb) rb.style.display = 'inline-block';
-            emit('error', '');
-          }
-        });
-        if (st) st.textContent = '';
-      } catch (err) {
-        if (st) st.textContent = 'Widget Turnstile tidak dapat dimuat.';
-        if (rb) rb.style.display = 'inline-block';
-        emit('error', '');
-      }
-    }
-  </script>
-</body>
-</html>
-HTML;
+// 1b. /turnstile-gate, /auth-gate, /turnstile-widget, or Admin custom turnstile_gate_slug
+$customGateSlug = strtolower(preg_replace('/[^a-z0-9_-]/', '', (string)($settings['turnstile_gate_slug'] ?? 'turnstile-gate')) ?: 'turnstile-gate');
+if ($path === 'turnstile-gate' || $path === 'auth-gate' || $path === $customGateSlug) {
+    require __DIR__ . '/turnstile-gate.php';
     exit;
 }
 
-// 2. /daget/{code} — SKYZZ DAGET Web Landing + App Link Fallback
+if ($path === 'turnstile-widget') {
+    $_GET['mode'] = 'widget';
+    require __DIR__ . '/turnstile-gate.php';
+    exit;
+}
+
+// 2. /daget/{code} — SKYZZ DAGET Web Landing + App Link Fallback (iPhone Style)
 if (str_starts_with($path, 'daget/')) {
     $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', substr($path, 6)));
     $stmt = $pdo->prepare('SELECT * FROM dagets WHERE code = :c LIMIT 1');
@@ -221,19 +130,28 @@ if (str_starts_with($path, 'daget/')) {
     $expired = $daget && !empty($daget['expires_at']) && strtotime((string)$daget['expires_at']) < time();
     $intentUrl = 'intent://' . parse_url($baseUrl, PHP_URL_HOST) . '/daget/' . rawurlencode($code)
         . '#Intent;scheme=https;package=' . rawurlencode($pkg) . ';S.browser_fallback_url=' . rawurlencode($playUrl) . ';end';
-    echo "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{$title} — {$appName}</title><style>body{margin:0;background:linear-gradient(135deg,#0A2540,#1B8EF2);min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;padding:20px;color:#0A2540}.card{background:#fff;border-radius:24px;padding:28px;max-width:440px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.25)}.badge{display:inline-block;background:#EAF4FF;color:#0B4D8C;padding:6px 14px;border-radius:99px;font-weight:700;font-size:12px;margin-bottom:10px}.btn{display:block;width:100%;box-sizing:border-box;padding:14px;border-radius:14px;background:#1B8EF2;color:#fff;font-weight:800;text-decoration:none;margin-top:14px}.btn2{background:#0A2540}</style></head><body><div class=\"card\"><img src=\"/assets/img/logo.png\" alt=\"{$appName}\" style=\"width:64px;height:64px;border-radius:16px;object-fit:contain;margin-bottom:10px\"><div class=\"badge\">SKYZZ DAGET • {$e($code)}</div><h1 style=\"margin:6px 0;font-size:22px\">{$title}</h1><p style=\"color:#475569;font-size:14px\">{$desc}</p>";
+
+    $pageTitle = ($daget ? (string)$daget['title'] : 'Skyzz Daget') . ' — ' . ($app['app_name'] ?? 'Skyzz Pedia');
+    $showTopBar = true;
+    require __DIR__ . '/views/layouts/iphone-head.php';
+    echo '<main class="ios-shell"><section class="ios-card" style="text-align:center">';
+    echo "<img src=\"{$e($app['logo_url'] ?? '/assets/img/logo.png')}\" alt=\"{$appName}\" style=\"width:60px;height:60px;border-radius:15px;object-fit:contain;margin-bottom:10px;border:0.5px solid var(--ios-border)\">";
+    echo "<div><span class=\"ios-pill\">SKYZZ DAGET • {$e($code)}</span></div>";
+    echo "<h1 class=\"ios-title\">{$title}</h1><p class=\"ios-sub\">{$desc}</p>";
     if ($daget) {
         $statusText = (!$daget['is_active'] || $expired || $slots <= 0)
             ? 'Kuota habis atau sudah kedaluwarsa'
             : ('Sisa kuota: ' . $slots . ' dari ' . (int)$daget['max_recipients'] . ' penerima');
-        echo "<p style=\"font-weight:700;color:#0B4D8C\">{$e($statusText)}</p>";
-        echo "<a class=\"btn\" href=\"{$e($intentUrl)}\">Buka &amp; Klaim di Aplikasi {$appName}</a>";
+        echo "<div class=\"ios-alert " . ((!$daget['is_active'] || $expired || $slots <= 0) ? 'ios-alert-warn' : 'ios-alert-ok') . "\" style=\"margin-bottom:16px;text-align:center\">{$e($statusText)}</div>";
+        echo "<a class=\"ios-btn\" href=\"{$e($intentUrl)}\">Buka &amp; Klaim di Aplikasi {$appName}</a>";
     }
-    echo "<a class=\"btn btn2\" href=\"{$e($playUrl)}\">Unduh {$appName} di Google Play</a></div></body></html>";
+    echo "<a class=\"ios-btn ios-btn-secondary\" href=\"{$e($playUrl)}\">Unduh {$appName} di Google Play</a>";
+    echo '</section></main>';
+    require __DIR__ . '/views/layouts/iphone-footer.php';
     exit;
 }
 
-// 3. /open/{...} — Verified Android App Link Landing & Dynamic Link Fallback
+// 3. /open/{...} — Verified Android App Link Landing & Dynamic Link Fallback (iPhone Style)
 if (str_starts_with($path, 'open/') || $path === 'open') {
     $sub = trim(substr($path, 4), '/');
     $label = 'Buka Konten di ' . $app['app_name'];
@@ -250,11 +168,23 @@ if (str_starts_with($path, 'open/') || $path === 'open') {
     $appName = $e($app['app_name']);
     $intentUrl = 'intent://' . parse_url($baseUrl, PHP_URL_HOST) . '/open/' . ltrim($sub, '/')
         . '#Intent;scheme=https;package=' . rawurlencode($pkg) . ';S.browser_fallback_url=' . rawurlencode($playUrl) . ';end';
-    echo "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{$e($label)} — {$appName}</title><style>body{margin:0;background:linear-gradient(135deg,#0A2540,#1B8EF2);min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;padding:20px}.card{background:#fff;border-radius:24px;padding:28px;max-width:440px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.25)}.btn{display:block;width:100%;box-sizing:border-box;padding:14px;border-radius:14px;background:#1B8EF2;color:#fff;font-weight:800;text-decoration:none;margin-top:14px}.btn2{background:#0A2540}</style></head><body><div class=\"card\"><img src=\"/assets/img/logo.png\" alt=\"{$appName}\" style=\"width:64px;height:64px;object-fit:contain;margin-bottom:10px\"><h1 style=\"margin:6px 0;font-size:21px;color:#0A2540\">{$e($label)}</h1><p style=\"color:#475569;font-size:14px\">Tautan resmi Android App Links Skyzz Pedia. Jika aplikasi sudah terpasang, tekan tombol di bawah untuk langsung membuka halaman tujuan.</p><a class=\"btn\" href=\"{$e($intentUrl)}\">Buka di Aplikasi {$appName}</a><a class=\"btn btn2\" href=\"{$e($playUrl)}\">Pasang dari Google Play Store</a></div></body></html>";
+
+    $pageTitle = $label . ' — ' . ($app['app_name'] ?? 'Skyzz Pedia');
+    $showTopBar = true;
+    require __DIR__ . '/views/layouts/iphone-head.php';
+    echo '<main class="ios-shell"><section class="ios-card" style="text-align:center">';
+    echo "<img src=\"{$e($app['logo_url'] ?? '/assets/img/logo.png')}\" alt=\"{$appName}\" style=\"width:60px;height:60px;border-radius:15px;object-fit:contain;margin-bottom:10px;border:0.5px solid var(--ios-border)\">";
+    echo '<div><span class="ios-pill">Verified App Link</span></div>';
+    echo "<h1 class=\"ios-title\">{$e($label)}</h1>";
+    echo '<p class="ios-sub">Tautan resmi Android App Links Skyzz Pedia. Ketuk tombol di bawah untuk langsung membuka halaman tujuan di aplikasi.</p>';
+    echo "<a class=\"ios-btn\" href=\"{$e($intentUrl)}\">Buka di Aplikasi {$appName}</a>";
+    echo "<a class=\"ios-btn ios-btn-secondary\" href=\"{$e($playUrl)}\">Pasang dari Google Play Store</a>";
+    echo '</section></main>';
+    require __DIR__ . '/views/layouts/iphone-footer.php';
     exit;
 }
 
-// 4. /akun/account-deletion — Automatic Verified Google Play Web Account Deletion
+// 4. /akun/account-deletion — Automatic Verified Google Play Web Account Deletion (iPhone Style)
 if ($path === 'akun/account-deletion') {
     $done = false;
     $errorMsg = '';
@@ -299,16 +229,29 @@ if ($path === 'akun/account-deletion') {
         }
     }
     $appName = $e($app['app_name']);
-    echo "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Penghapusan Akun Otomatis — {$appName}</title><style>body{margin:0;background:#F4F8FC;font-family:system-ui,-apple-system,sans-serif;color:#0A2540;padding:24px}.card{max-width:560px;margin:24px auto;background:#fff;border-radius:18px;padding:28px;box-shadow:0 12px 30px rgba(10,37,64,.08)}h1{margin-top:0;color:#0A2540;font-size:22px}label{display:block;font-weight:600;margin:14px 0 6px}input[type=email],input[type=password],textarea{width:100%;box-sizing:border-box;padding:12px;border:1px solid #CBD5E1;border-radius:10px;font:inherit}button{margin-top:16px;width:100%;padding:13px;border:none;border-radius:10px;background:#DC2626;color:#fff;font-weight:700;cursor:pointer}.ok{background:#ECFDF5;border:1px solid #10B981;color:#065F46;padding:14px;border-radius:10px}.err{background:#FEF2F2;border:1px solid #EF4444;color:#991B1B;padding:12px;border-radius:10px;margin-bottom:12px}.warn{background:#FFF7ED;border:1px solid #FDBA74;color:#9A3412;padding:12px;border-radius:10px;font-size:13px}</style></head><body><div class=\"card\"><img src=\"/assets/img/logo.png\" alt=\"{$appName}\" style=\"height:52px;margin-bottom:12px\"><h1>Penghapusan Akun Permanen {$appName}</h1><div class=\"warn\"><strong>Dampak penghapusan otomatis:</strong> Semua sesi login langsung dicabut, data pribadi (nama, email, HP, foto, PIN, perangkat &amp; token FCM) segera dihapus, dan akun tidak dapat digunakan kembali. Catatan mutasi keuangan yang wajib disimpan secara hukum dianonimkan sesuai kebijakan privasi.</div>";
+    $pageTitle = 'Penghapusan Akun Otomatis — ' . ($app['app_name'] ?? 'Skyzz Pedia');
+    $showTopBar = true;
+    require __DIR__ . '/views/layouts/iphone-head.php';
+    echo '<main class="ios-shell"><section class="ios-card">';
+    echo '<div><span class="ios-pill ios-pill-err">Account Deletion</span></div>';
+    echo "<h1 class=\"ios-title\">Penghapusan Akun {$appName}</h1>";
+    echo '<div class="ios-alert ios-alert-warn" style="margin-bottom:16px"><strong>Dampak penghapusan otomatis:</strong> Semua sesi login langsung dicabut, data pribadi (nama, email, HP, foto, PIN, perangkat &amp; token FCM) segera dihapus permanen, dan catatan keuangan yang wajib disimpan dianonimkan sesuai kebijakan privasi.</div>';
     if ($done) {
-        echo '<div class="ok" style="margin-top:16px">Akun Skyzz Pedia Anda telah <strong>dihapus secara permanen</strong> dan seluruh sesi perangkat telah dicabut.</div>';
+        echo '<div class="ios-alert ios-alert-ok">Akun Skyzz Pedia Anda telah <strong>dihapus secara permanen</strong> dan seluruh sesi perangkat telah dicabut.</div>';
     } else {
         if ($errorMsg !== '') {
-            echo '<div class="err" style="margin-top:14px">' . $e($errorMsg) . '</div>';
+            echo '<div class="ios-alert ios-alert-err" style="margin-bottom:14px">' . $e($errorMsg) . '</div>';
         }
-        echo '<form method="post"><label>Email Akun Terdaftar</label><input type="email" name="email" required placeholder="nama@email.com"><label>Konfirmasi Kata Sandi Akun</label><input type="password" name="password" required placeholder="Masukkan kata sandi Anda"><label>Alasan Penghapusan (Opsional)</label><textarea name="reason" rows="3" placeholder="Tuliskan alasan Anda"></textarea><label style="display:flex;align-items:center;gap:8px;font-weight:500"><input type="checkbox" name="confirm_delete" required> Saya memahami akun akan dihapus permanen secara otomatis.</label><button type="submit">Hapus Akun Saya Secara Permanen</button></form>';
+        echo '<form method="post">';
+        echo '<div class="ios-field"><label>Email Akun Terdaftar</label><input class="ios-input" type="email" name="email" required placeholder="nama@email.com"></div>';
+        echo '<div class="ios-field"><label>Konfirmasi Kata Sandi Akun</label><input class="ios-input" type="password" name="password" required placeholder="Masukkan kata sandi Anda"></div>';
+        echo '<div class="ios-field"><label>Alasan Penghapusan (Opsional)</label><textarea class="ios-input" name="reason" rows="3" placeholder="Tuliskan alasan Anda" style="min-height:86px;resize:vertical"></textarea></div>';
+        echo '<label style="display:flex;align-items:flex-start;gap:10px;font-size:13px;color:var(--ios-muted);margin:10px 0 16px;text-align:left"><input type="checkbox" name="confirm_delete" required style="margin-top:3px"> Saya memahami akun akan dihapus permanen secara otomatis dan tidak dapat dipulihkan.</label>';
+        echo '<button type="submit" class="ios-btn ios-btn-danger">Hapus Akun Saya Secara Permanen</button>';
+        echo '</form>';
     }
-    echo '</div></body></html>';
+    echo '</section></main>';
+    require __DIR__ . '/views/layouts/iphone-footer.php';
     exit;
 }
 
@@ -319,16 +262,27 @@ $stmt = $pdo->prepare('SELECT * FROM custom_pages WHERE page_id = :pid AND enabl
 $stmt->execute([':pid' => $pageSlug]);
 $page = $stmt->fetch();
 if (!$page) {
-    http_response_code(404);
-    echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>404 — Skyzz Pedia</title></head><body style="font-family:system-ui;text-align:center;padding:48px;background:#F4F8FC;color:#0A2540"><h2>Halaman tidak ditemukan (404)</h2><p><a href="/admin/" style="color:#1B8EF2;font-weight:700">Buka Dashboard Admin</a></p></body></html>';
+    require __DIR__ . '/views/errors/404.php';
     exit;
 }
 if ((int)$page['requires_login'] === 1) {
-    http_response_code(403);
-    echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Akses Terbatas</title></head><body style="font-family:system-ui;text-align:center;padding:48px"><h2>Halaman ini memerlukan login di aplikasi Skyzz Pedia.</h2></body></html>';
+    require __DIR__ . '/views/errors/403.php';
     exit;
 }
 
-$rendered = ShortcodeEngine::render((string)$page['unified_code'], $app, null);
+$rawTemplate = (string)$page['unified_code'];
+$rawFooter = trim((string)($page['footer_html'] ?? ''));
+if ($rawFooter === '') {
+    $rawFooter = trim((string)($settings['custom_page_default_footer'] ?? ''));
+}
+$renderedFooter = $rawFooter !== '' ? ShortcodeEngine::render($rawFooter, $app, null) : '';
+$extraVars = $renderedFooter !== '' ? ['footer_custom' => $renderedFooter] : [];
+$rendered = ShortcodeEngine::render($rawTemplate, $app, null, $extraVars);
+if ($renderedFooter !== '' && !str_contains($rawTemplate, '{{footer_custom}}')) {
+    $rendered .= '<footer class="skyzz-custom-footer">' . $renderedFooter . '</footer>';
+}
+
 $title = $e($page['name']);
-echo "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{$title}</title></head><body>{$rendered}</body></html>";
+$cssVer = @filemtime(__DIR__ . '/assets/css/ios-ui.css') ?: 1;
+echo "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>{$title}</title><link rel=\"stylesheet\" href=\"/assets/css/ios-ui.css?v={$cssVer}\"></head><body>{$rendered}</body></html>";
+

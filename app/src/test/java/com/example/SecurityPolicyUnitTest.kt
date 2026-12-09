@@ -310,15 +310,34 @@ class SecurityPolicyUnitTest {
         val flags = com.example.core.FeatureFlags()
         assertFalse(flags.turnstileEnabled)
         assertEquals("", flags.turnstileSiteKey)
+        assertEquals("turnstile-gate", flags.turnstileGateSlug)
+        assertTrue(flags.turnstileGateStrict)
+        assertFalse(flags.recaptchaV3Enabled)
+        assertEquals("", flags.recaptchaV3SiteKey)
+        assertFalse(flags.recaptchaV3AllForms)
+        assertEquals(0.5, flags.recaptchaV3MinScore, 0.001)
         assertFalse(flags.strictRegisterPlayIntegrity)
 
         val enabled = com.example.core.FeatureFlags(
             turnstileEnabled = true,
             turnstileSiteKey = "0x4AAAAAAA_test_key",
+            turnstileGateSlug = "gerbang-aman",
+            turnstileGateUrl = "https://app.septianfr.web.id/gerbang-aman",
+            turnstileGateStrict = true,
+            recaptchaV3Enabled = true,
+            recaptchaV3SiteKey = "6LcTestSiteKey",
+            recaptchaV3AllForms = true,
+            recaptchaV3MinScore = 0.7,
             strictRegisterPlayIntegrity = true
         )
         assertTrue(enabled.turnstileEnabled)
         assertEquals("0x4AAAAAAA_test_key", enabled.turnstileSiteKey)
+        assertEquals("gerbang-aman", enabled.turnstileGateSlug)
+        assertEquals("https://app.septianfr.web.id/gerbang-aman", enabled.turnstileGateUrl)
+        assertTrue(enabled.recaptchaV3Enabled)
+        assertEquals("6LcTestSiteKey", enabled.recaptchaV3SiteKey)
+        assertTrue(enabled.recaptchaV3AllForms)
+        assertEquals(0.7, enabled.recaptchaV3MinScore, 0.001)
         assertTrue(enabled.strictRegisterPlayIntegrity)
     }
 
@@ -341,11 +360,15 @@ class SecurityPolicyUnitTest {
     fun webView_isAllowedTurnstileSubframeUrlEnforcesHttpsAndTrustedHosts() {
         assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2", "app.septianfr.web.id"))
         assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://widget.challenges.cloudflare.com/turnstile", "app.septianfr.web.id"))
-        assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://app.septianfr.web.id/turnstile-widget?purpose=login", "app.septianfr.web.id"))
+        assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://app.septianfr.web.id/turnstile-gate?mode=widget&purpose=login", "app.septianfr.web.id"))
+        assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://www.google.com/recaptcha/api2/anchor?k=test", "app.septianfr.web.id"))
+        assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://www.gstatic.com/recaptcha/releases/v1/recaptcha.js", "app.septianfr.web.id"))
+        assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://www.recaptcha.net/recaptcha/api2/bframe", "app.septianfr.web.id"))
 
         assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("http://challenges.cloudflare.com/turnstile", "app.septianfr.web.id"))
-        assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("http://app.septianfr.web.id/turnstile-widget", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("http://app.septianfr.web.id/turnstile-gate", "app.septianfr.web.id"))
         assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://evil-challenges.cloudflare.com.attacker.test/", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://google.com.attacker.test/recaptcha", "app.septianfr.web.id"))
         assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("javascript:alert(1)", "app.septianfr.web.id"))
         assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl(null, "app.septianfr.web.id"))
     }

@@ -31,26 +31,23 @@ class AuthController
             );
         }
 
-        $turnstileActive = ($settings['turnstile_enabled'] ?? '0') === '1'
-            && trim((string)($settings['turnstile_site_key'] ?? '')) !== ''
-            && ($settings['has_turnstile_secret'] ?? '0') === '1';
-        if ($turnstileActive) {
-            $cfToken = trim((string)($b['cf_turnstile_response'] ?? $b['turnstile_token'] ?? ''));
-            $cfCheck = Security::verifyCloudflareTurnstile($pdo, $cfToken);
-            if (empty($cfCheck['ok'])) {
-                Response::error($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile wajib diselesaikan.', 'TURNSTILE_FAILED', 422);
-            }
-        }
+        self::enforceAuthCaptchas($pdo, $b, $settings, 'register');
 
-        $recaptchaActive = ($settings['recaptcha_v3_enabled'] ?? '0') === '1'
-            && trim((string)($settings['recaptcha_v3_site_key'] ?? '')) !== ''
-            && ($settings['has_recaptcha_v3_secret'] ?? '0') === '1';
-        if ($recaptchaActive) {
-            $rcToken = trim((string)($b['recaptcha_v3_token'] ?? $b['g_recaptcha_response'] ?? ''));
-            $rcCheck = Security::verifyRecaptchaV3($pdo, $rcToken, 'register', 0.5);
-            if (empty($rcCheck['ok'])) {
-                Response::error($rcCheck['reason'] ?: 'Verifikasi reCAPTCHA v3 gagal.', 'RECAPTCHA_FAILED', 422);
-            }
+        $res = self::executeRegister($pdo, $b, $app);
+        if (empty($res['ok'])) {
+            Response::error($res['message'], $res['code'], (int)($res['http_status'] ?? 400), $res['details'] ?? null);
+        }
+        Response::ok($res['data'], $res['message'], (int)($res['http_status'] ?? 201));
+    }
+
+    /**
+     * Core registration logic shared by /api/v1/auth/register and single-file /turnstile-gate.php.
+     */
+    public static function executeRegister(PDO $pdo, array $b, array $app): array
+    {
+        $settings = $app['settings'] ?? [];
+        if (($settings['registration_enabled'] ?? '1') !== '1') {
+            return ['ok' => false, 'http_status' => 403, 'code' => 'REGISTRATION_DISABLED', 'message' => 'Registrasi akun baru sedang ditutup sementara oleh admin'];
         }
 
         $fullName = trim((string)($b['full_name'] ?? ''));
@@ -60,22 +57,22 @@ class AuthController
         $referralInput = strtoupper(trim((string)($b['referral_code'] ?? '')));
 
         if (mb_strlen($fullName) < 3) {
-            Response::error('Nama lengkap minimal 3 karakter', 'INVALID_NAME', 422);
+            return ['ok' => false, 'http_status' => 422, 'code' => 'INVALID_NAME', 'message' => 'Nama lengkap minimal 3 karakter'];
         }
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            Response::error('Format alamat email tidak valid', 'INVALID_EMAIL', 422);
+            return ['ok' => false, 'http_status' => 422, 'code' => 'INVALID_EMAIL', 'message' => 'Format alamat email tidak valid'];
         }
         if (strlen($password) < 6) {
-            Response::error('Password minimal 6 karakter', 'WEAK_PASSWORD', 422);
+            return ['ok' => false, 'http_status' => 422, 'code' => 'WEAK_PASSWORD', 'message' => 'Password minimal 6 karakter'];
         }
         if ($phone !== '' && strlen($phone) < 9) {
-            Response::error('Nomor telepon tidak valid', 'INVALID_PHONE', 422);
+            return ['ok' => false, 'http_status' => 422, 'code' => 'INVALID_PHONE', 'message' => 'Nomor telepon tidak valid'];
         }
 
         $dup = $pdo->prepare('SELECT id FROM users WHERE email = :e OR (:p <> "" AND phone = :p2) LIMIT 1');
         $dup->execute([':e' => $email, ':p' => $phone, ':p2' => $phone]);
         if ($dup->fetch()) {
-            Response::error('Email atau nomor telepon sudah terdaftar', 'USER_EXISTS', 409);
+            return ['ok' => false, 'http_status' => 409, 'code' => 'USER_EXISTS', 'message' => 'Email atau nomor telepon sudah terdaftar'];
         }
 
         $referrerId = null;
@@ -115,15 +112,25 @@ class AuthController
         } catch (Throwable $e) {
             $pdo->rollBack();
             Security::logError($pdo, 'auth_register', $e->getMessage());
-            Response::error('Gagal mendaftarkan akun', 'REGISTER_FAILED', 500);
+            return ['ok' => false, 'http_status' => 500, 'code' => 'REGISTER_FAILED', 'message' => 'Gagal mendaftarkan akun'];
         }
 
         if ($status === 'pending_moderation') {
-            Response::ok(['pending_moderation' => true], 'Pendaftaran berhasil dan menunggu persetujuan admin', 201);
+            return [
+                'ok' => true,
+                'http_status' => 201,
+                'message' => 'Pendaftaran berhasil dan menunggu persetujuan admin',
+                'data' => ['pending_moderation' => true],
+            ];
         }
 
         $session = self::issueSession($pdo, $userId, $b);
-        Response::ok($session, 'Registrasi akun Skyzz Pedia berhasil', 201);
+        return [
+            'ok' => true,
+            'http_status' => 201,
+            'message' => 'Registrasi akun Skyzz Pedia berhasil',
+            'data' => $session,
+        ];
     }
 
     /** POST /api/v1/auth/login */
@@ -137,33 +144,25 @@ class AuthController
 
         $b = Response::jsonBody();
         $settings = $app['settings'] ?? [];
-        $turnstileActive = ($settings['turnstile_enabled'] ?? '0') === '1'
-            && trim((string)($settings['turnstile_site_key'] ?? '')) !== ''
-            && ($settings['has_turnstile_secret'] ?? '0') === '1';
-        if ($turnstileActive) {
-            $cfToken = trim((string)($b['cf_turnstile_response'] ?? $b['turnstile_token'] ?? ''));
-            $cfCheck = Security::verifyCloudflareTurnstile($pdo, $cfToken);
-            if (empty($cfCheck['ok'])) {
-                Response::error($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile wajib diselesaikan.', 'TURNSTILE_FAILED', 422);
-            }
-        }
+        self::enforceAuthCaptchas($pdo, $b, $settings, 'login');
 
-        $recaptchaActive = ($settings['recaptcha_v3_enabled'] ?? '0') === '1'
-            && trim((string)($settings['recaptcha_v3_site_key'] ?? '')) !== ''
-            && ($settings['has_recaptcha_v3_secret'] ?? '0') === '1';
-        if ($recaptchaActive) {
-            $rcToken = trim((string)($b['recaptcha_v3_token'] ?? $b['g_recaptcha_response'] ?? ''));
-            $rcCheck = Security::verifyRecaptchaV3($pdo, $rcToken, 'login', 0.5);
-            if (empty($rcCheck['ok'])) {
-                Response::error($rcCheck['reason'] ?: 'Verifikasi reCAPTCHA v3 gagal.', 'RECAPTCHA_FAILED', 422);
-            }
+        $res = self::executeLogin($pdo, $b, $app);
+        if (empty($res['ok'])) {
+            Response::error($res['message'], $res['code'], (int)($res['http_status'] ?? 401), $res['details'] ?? null);
         }
+        Response::ok($res['data'], $res['message'], (int)($res['http_status'] ?? 200));
+    }
 
+    /**
+     * Core login logic shared by /api/v1/auth/login and single-file /turnstile-gate.php.
+     */
+    public static function executeLogin(PDO $pdo, array $b, array $app): array
+    {
         $identity = strtolower(trim((string)($b['identifier'] ?? $b['email'] ?? $b['identity'] ?? '')));
         $password = (string)($b['password'] ?? '');
 
         if ($identity === '' || $password === '') {
-            Response::error('Email/HP dan password wajib diisi', 'MISSING_CREDENTIALS', 422);
+            return ['ok' => false, 'http_status' => 422, 'code' => 'MISSING_CREDENTIALS', 'message' => 'Email/HP dan password wajib diisi'];
         }
 
         $phoneClean = preg_replace('/[^0-9]/', '', $identity);
@@ -172,31 +171,103 @@ class AuthController
         $user = $stmt->fetch();
 
         if (!$user || !Security::verifyPassword($password, $user['password_hash'])) {
-            Response::error('Email/nomor HP atau password salah', 'INVALID_CREDENTIALS', 401);
+            return ['ok' => false, 'http_status' => 401, 'code' => 'INVALID_CREDENTIALS', 'message' => 'Email/nomor HP atau password salah'];
         }
         if ($user['status'] === 'pending_moderation') {
-            Response::error('Akun Anda masih menunggu moderasi admin', 'ACCOUNT_PENDING', 403);
+            return ['ok' => false, 'http_status' => 403, 'code' => 'ACCOUNT_PENDING', 'message' => 'Akun Anda masih menunggu moderasi admin'];
         }
         if ($user['status'] === 'deleted') {
-            Response::error('Akun ini telah dihapus permanen dan tidak dapat digunakan kembali', 'ACCOUNT_DELETED', 403);
+            return ['ok' => false, 'http_status' => 403, 'code' => 'ACCOUNT_DELETED', 'message' => 'Akun ini telah dihapus permanen dan tidak dapat digunakan kembali'];
         }
         if ($user['status'] === 'suspended') {
-            Response::error('Akun Anda sedang dinonaktifkan oleh administrator', 'ACCOUNT_SUSPENDED', 403, [
-                'account_status' => [
-                    'status' => 'suspended',
-                    'email' => $user['email'],
-                    'reason' => $user['suspension_reason'] ?: 'Pelanggaran ketentuan layanan Skyzz Pedia',
-                    'suspension_type' => $user['suspension_type'] ?: 'temporary',
-                    'suspended_at' => $user['suspended_at'] ?: $user['updated_at'],
-                    'can_appeal' => true,
-                    'support_whatsapp' => $app['admin_whatsapp'] ?? '',
-                    'support_email' => $app['admin_email'] ?? '',
+            return [
+                'ok' => false,
+                'http_status' => 403,
+                'code' => 'ACCOUNT_SUSPENDED',
+                'message' => 'Akun Anda sedang dinonaktifkan oleh administrator',
+                'details' => [
+                    'account_status' => [
+                        'status' => 'suspended',
+                        'email' => $user['email'],
+                        'reason' => $user['suspension_reason'] ?: 'Pelanggaran ketentuan layanan Skyzz Pedia',
+                        'suspension_type' => $user['suspension_type'] ?: 'temporary',
+                        'suspended_at' => $user['suspended_at'] ?: $user['updated_at'],
+                        'can_appeal' => true,
+                        'support_whatsapp' => $app['admin_whatsapp'] ?? '',
+                        'support_email' => $app['admin_email'] ?? '',
+                    ],
                 ],
-            ]);
+            ];
         }
 
         $session = self::issueSession($pdo, (int)$user['id'], $b);
-        Response::ok($session, 'Login berhasil');
+        return [
+            'ok' => true,
+            'http_status' => 200,
+            'message' => 'Login berhasil',
+            'data' => $session,
+        ];
+    }
+
+    /**
+     * Enforces Cloudflare Turnstile Gate URL single-use ticket (logging VPS direct-auth spam attempts)
+     * plus optional Google reCAPTCHA v3 verification on login/register endpoints.
+     */
+    private static function enforceAuthCaptchas(PDO $pdo, array $b, array $settings, string $purpose): void
+    {
+        $turnstileActive = ($settings['turnstile_enabled'] ?? '0') === '1'
+            && trim((string)($settings['turnstile_site_key'] ?? '')) !== ''
+            && ($settings['has_turnstile_secret'] ?? '0') === '1';
+        $strictGate = ($settings['turnstile_gate_strict'] ?? '1') === '1';
+
+        if ($turnstileActive) {
+            $gateTicket = trim((string)($b['gate_ticket'] ?? AuthMiddleware::getHeader('X-Gate-Ticket')));
+            if ($gateTicket !== '' && class_exists('CaptchaChallengeStore')) {
+                $check = CaptchaChallengeStore::consumeGateTicket($pdo, $gateTicket, $purpose, Security::clientIp());
+                if (empty($check['ok'])) {
+                    Security::logSecurityEvent($pdo, null, AuthMiddleware::getHeader('X-Device-Uuid'), 'spam_invalid_gate_ticket', 'block', [
+                        'purpose' => $purpose,
+                        'reason' => $check['reason'] ?? '',
+                        'user_agent' => mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 160),
+                    ]);
+                    Response::error($check['reason'] ?: 'Tiket Gerbang Turnstile tidak valid.', 'TURNSTILE_TICKET_INVALID', 403);
+                }
+            } elseif ($strictGate && class_exists('CaptchaChallengeStore')) {
+                Security::logSecurityEvent($pdo, null, AuthMiddleware::getHeader('X-Device-Uuid'), 'spam_direct_auth_blocked', 'block', [
+                    'purpose' => $purpose,
+                    'endpoint' => '/api/v1/auth/' . $purpose,
+                    'user_agent' => mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 160),
+                ]);
+                Response::error(
+                    'Akses ditolak: ' . ($purpose === 'register' ? 'pendaftaran' : 'login') . ' wajib melalui URL Gerbang Cloudflare Turnstile resmi.',
+                    'TURNSTILE_GATE_REQUIRED',
+                    403
+                );
+            } else {
+                $cfToken = trim((string)($b['cf_turnstile_response'] ?? $b['turnstile_token'] ?? AuthMiddleware::getHeader('X-Turnstile-Token')));
+                $cfCheck = Security::verifyCloudflareTurnstile($pdo, $cfToken);
+                if (empty($cfCheck['ok'])) {
+                    Response::error($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile wajib diselesaikan.', 'TURNSTILE_FAILED', 422);
+                }
+            }
+        }
+
+        $recaptchaActive = ($settings['recaptcha_v3_enabled'] ?? '0') === '1'
+            && trim((string)($settings['recaptcha_v3_site_key'] ?? '')) !== ''
+            && ($settings['has_recaptcha_v3_secret'] ?? '0') === '1';
+        if ($recaptchaActive) {
+            $passToken = AuthMiddleware::getHeader('X-Recaptcha-Pass');
+            if ($passToken !== '' && class_exists('CaptchaChallengeStore') && CaptchaChallengeStore::verifyRecaptchaPass($passToken, Security::clientIp())) {
+                return;
+            }
+            $rcToken = trim((string)($b['recaptcha_v3_token'] ?? $b['g_recaptcha_response'] ?? AuthMiddleware::getHeader('X-Recaptcha-Token')));
+            $minScoreRaw = trim((string)($settings['recaptcha_v3_min_score'] ?? '0.5'));
+            $minScore = is_numeric($minScoreRaw) ? max(0.1, min(0.9, (float)$minScoreRaw)) : 0.5;
+            $rcCheck = Security::verifyRecaptchaV3($pdo, $rcToken, $purpose, $minScore);
+            if (empty($rcCheck['ok'])) {
+                Response::error($rcCheck['reason'] ?: 'Verifikasi reCAPTCHA v3 gagal.', 'RECAPTCHA_FAILED', 422);
+            }
+        }
     }
 
     /** POST /api/v1/auth/google — Verifies Google ID Token via Google tokeninfo endpoint */
