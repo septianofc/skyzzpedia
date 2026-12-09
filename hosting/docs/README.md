@@ -21,7 +21,7 @@
 4. Buka installer otomatis di browser:
    **`https://app.septianfr.web.id/install.php`**
    - Installer akan mengecek environment PHP, menulis `config/config.php` dengan secret 64-karakter acak, mengimpor `database/schema.sql`, membuat akun Super Admin, dan langsung mengunci installer (`.installed.lock`).
-   - **Upgrade Instalasi Lama:** Jika database sudah pernah dipasang sebelumnya, jalankan file migrasi SQL **`database/migrations/2026_12_upgrade.sql`** melalui phpMyAdmin (aman & idempoten).
+   - **Upgrade Instalasi Lama:** Jika database sudah pernah dipasang sebelumnya, jalankan file migrasi SQL **`database/migrations/2026_12_upgrade.sql`** (atau khusus tambahan MotaZR: **`database/migrations/motazr_direct_payment.sql`**) melalui phpMyAdmin (kompatibel MySQL 5.7/8.0 & MariaDB, aman & idempoten).
 5. *(Opsional keamanan tambahan)* Hapus file `install.php` setelah selesai.
 6. Login ke Admin Panel di **`https://app.septianfr.web.id/admin/`**.
    - Jika memakai import manual `schema.sql` tanpa installer, kredensial default adalah username `admin` dan password `SkyzzAdmin2026!` *(segera ganti melalui menu Admin & Hak Akses)*.

@@ -84,6 +84,7 @@ class PaymentController
     /** POST /api/v1/payments/motazr */
     public static function createMotazrPayment(PDO $pdo): never
     {
+        MotazrService::ensureSchema($pdo);
         Security::enforceRateLimit($pdo, 'create_motazr_payment', 20);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
@@ -95,112 +96,145 @@ class PaymentController
             Response::error('Pembayaran Otomatis MotaZR Direct Payment sedang nonaktif atau belum dikonfigurasi.', 'MOTAZR_DISABLED', 503);
         }
 
-        // Guard: Forbid creating another payment if a pending payment/topup exists
-        self::assertNoPendingPayment($pdo, (int)$user['id']);
-
-        $b = Response::jsonBody();
-        $amount = (int)($b['amount'] ?? 0);
-        if ($amount < $cfg['min_amount'] || $amount > $cfg['max_amount']) {
-            Response::error(
-                'Nominal top up MotaZR harus antara Rp ' . number_format($cfg['min_amount'], 0, ',', '.') .
-                ' sampai Rp ' . number_format($cfg['max_amount'], 0, ',', '.'),
-                'INVALID_TOPUP_AMOUNT',
-                422
-            );
+        // Lock per user to eliminate concurrent pending-payment race conditions
+        $lockName = 'mtz_create_' . (int)$user['id'];
+        $lockStmt = $pdo->prepare('SELECT GET_LOCK(:lk, 5)');
+        $lockStmt->execute([':lk' => $lockName]);
+        if ((int)$lockStmt->fetchColumn() !== 1) {
+            Response::error('Permintaan pembayaran sedang diproses. Silakan tunggu beberapa detik.', 'PAYMENT_LOCK_BUSY', 429);
         }
 
-        $clientRef = Security::generateRefId('MTZ');
-        $topupCode = Security::generateRefId('TOP');
-        $expiryMin = max(5, (int)$cfg['expiry_minutes']);
-        $linkedRef = trim((string)($b['linked_transaction_ref'] ?? ''));
+        try {
+            $b = Response::jsonBody();
+            $idempotencyKey = trim((string)(AuthMiddleware::getHeader('X-Idempotency-Key') ?: ($b['idempotency_key'] ?? '')));
+            $amount = (int)($b['amount'] ?? 0);
 
-        // Reserve topup row first (processing_mode = 'auto')
-        $pdo->prepare(
-            'INSERT INTO topups (topup_code, user_id, payment_method_code, processing_mode, amount, admin_fee, unique_code, total_pay, linked_transaction_ref, status, expires_at)
-             VALUES (:tc, :uid, "motazr", "auto", :amt, 0, 0, :tot, :lref, "pending", DATE_ADD(NOW(), INTERVAL :emin MINUTE))'
-        )->execute([
-            ':tc' => $topupCode,
-            ':uid' => $user['id'],
-            ':amt' => $amount,
-            ':tot' => $amount,
-            ':lref' => $linkedRef !== '' ? $linkedRef : null,
-            ':emin' => $expiryMin,
-        ]);
-        $topupId = (int)$pdo->lastInsertId();
+            if ($idempotencyKey !== '') {
+                $idemRef = 'MTZ' . strtoupper(substr(hash('sha256', $user['id'] . '|' . $idempotencyKey), 0, 18));
+                $exInv = self::fetchInvoiceRowByUuid($pdo, $idemRef, (int)$user['id']);
+                if ($exInv) {
+                    Response::ok([
+                        'invoice' => $exInv,
+                        'topup_code' => $exInv['topup_code'] ?? '',
+                        'payment_url' => $exInv['payment_url'] ?? '',
+                        'unique_code' => (int)($exInv['unique_code'] ?? 0),
+                        'total' => (int)($exInv['total'] ?? 0),
+                        'idempotent' => true,
+                    ], 'Invoice MotaZR yang sama dikembalikan (idempotent).');
+                }
+            }
 
-        $payload = [
-            'client_ref' => $clientRef,
-            'amount' => $amount,
-            'customer_ref' => 'USR-' . $user['id'],
-            'customer_email' => (string)$user['email'],
-            'customer_phone' => trim((string)($user['phone'] ?? '')) ?: '08000000000',
-        ];
-        $res = MotazrService::createPayment($cfg, $payload);
+            // Guard: Forbid creating another payment if a pending payment/topup exists
+            self::assertNoPendingPayment($pdo, (int)$user['id']);
 
-        if (!$res['ok']) {
-            // Do not leave a blocked pending topup if gateway call failed
-            $pdo->prepare('UPDATE topups SET status = "rejected", admin_note = :note WHERE id = :tid')
-                ->execute([':note' => mb_substr((string)$res['message'], 0, 240), ':tid' => $topupId]);
-            $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, "pending", "rejected", :n, "motazr")')
-                ->execute([':tid' => $topupId, ':n' => 'Gagal buat invoice MotaZR: ' . mb_substr((string)$res['message'], 0, 180)]);
-            Response::error($res['message'] ?: 'Gagal membuat pembayaran di gateway MotaZR.', 'MOTAZR_CREATE_FAILED', 502);
+            if ($amount < $cfg['min_amount'] || $amount > $cfg['max_amount']) {
+                Response::error(
+                    'Nominal top up MotaZR harus antara Rp ' . number_format($cfg['min_amount'], 0, ',', '.') .
+                    ' sampai Rp ' . number_format($cfg['max_amount'], 0, ',', '.'),
+                    'INVALID_TOPUP_AMOUNT',
+                    422
+                );
+            }
+
+            $clientRef = isset($idemRef) ? $idemRef : Security::generateRefId('MTZ');
+            $topupCode = Security::generateRefId('TOP');
+            $expiryMin = max(5, (int)$cfg['expiry_minutes']);
+            $linkedRef = trim((string)($b['linked_transaction_ref'] ?? ''));
+
+            $payload = [
+                'client_ref' => $clientRef,
+                'amount' => $amount,
+                'customer_ref' => 'USR-' . $user['id'],
+                'customer_email' => (string)$user['email'],
+                'customer_phone' => trim((string)($user['phone'] ?? '')) ?: '08000000000',
+            ];
+            $res = MotazrService::createPayment($cfg, $payload, $idempotencyKey ?: $clientRef);
+
+            if (!$res['ok']) {
+                Security::logError($pdo, 'motazr_create', (string)($res['message'] ?? 'Gateway error'), [
+                    'user_id' => (int)$user['id'],
+                    'client_ref' => $clientRef,
+                    'http_code' => $res['http_code'] ?? 0,
+                ]);
+                Response::error($res['message'] ?: 'Gagal membuat pembayaran di gateway MotaZR.', 'MOTAZR_CREATE_FAILED', 502);
+            }
+
+            $p = $res['payment'];
+            $uuid = $p['uuid'] !== '' ? $p['uuid'] : $clientRef;
+            $uniqueCode = max(0, (int)$p['unique_code']);
+            $totalPay = (int)$p['total'] > 0 ? (int)$p['total'] : ($amount + $uniqueCode);
+            $expiresAtSql = self::parseIsoToMysqlDatetime($p['expired_at']) ?: date('Y-m-d H:i:s', time() + ($expiryMin * 60));
+
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare(
+                    'INSERT INTO topups (topup_code, user_id, payment_method_code, processing_mode, amount, admin_fee, unique_code, total_pay, linked_transaction_ref, payment_reference, status, expires_at)
+                     VALUES (:tc, :uid, "motazr", "auto", :amt, 0, :uc, :tot, :lref, :pref, "pending", :exp)'
+                )->execute([
+                    ':tc' => $topupCode,
+                    ':uid' => $user['id'],
+                    ':amt' => $amount,
+                    ':uc' => $uniqueCode,
+                    ':tot' => $totalPay,
+                    ':lref' => $linkedRef !== '' ? $linkedRef : null,
+                    ':pref' => mb_substr($uuid, 0, 100),
+                    ':exp' => $expiresAtSql,
+                ]);
+                $topupId = (int)$pdo->lastInsertId();
+
+                $pdo->prepare(
+                    'INSERT INTO payment_invoices
+                        (uuid, client_ref, topup_id, user_id, gateway, amount, unique_code, total, duplicate_flag, payment_url, status, expires_at, raw_response)
+                     VALUES
+                        (:uuid, :cref, :tid, :uid, "motazr", :amt, :uc, :tot, :dup, :url, "pending", :exp, :raw)'
+                )->execute([
+                    ':uuid' => mb_substr($uuid, 0, 100),
+                    ':cref' => $clientRef,
+                    ':tid' => $topupId,
+                    ':uid' => $user['id'],
+                    ':amt' => $amount,
+                    ':uc' => $uniqueCode,
+                    ':tot' => $totalPay,
+                    ':dup' => !empty($p['duplicate']) ? 1 : 0,
+                    ':url' => $p['url'],
+                    ':exp' => $expiresAtSql,
+                    ':raw' => mb_substr((string)$res['raw'], 0, 12000),
+                ]);
+
+                $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, NULL, "pending", :n, :a)')
+                    ->execute([
+                        ':tid' => $topupId,
+                        ':n' => 'Invoice MotaZR dibuat (' . $uuid . ') • Total bayar Rp ' . number_format($totalPay, 0, ',', '.'),
+                        ':a' => 'user:' . $user['id'],
+                    ]);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $e;
+            }
+
+            $created = self::fetchInvoiceRowByUuid($pdo, $uuid);
+            Response::ok([
+                'invoice' => $created,
+                'topup_code' => $topupCode,
+                'payment_url' => $p['url'],
+                'unique_code' => $uniqueCode,
+                'total' => $totalPay,
+            ], 'Invoice MotaZR berhasil dibuat. Bayar sesuai total hingga digit kode unik.', 201);
+        } finally {
+            try {
+                $pdo->prepare('SELECT RELEASE_LOCK(:lk)')->execute([':lk' => $lockName]);
+            } catch (Throwable) {
+            }
         }
-
-        $p = $res['payment'];
-        $uuid = $p['uuid'] !== '' ? $p['uuid'] : $clientRef;
-        $uniqueCode = max(0, (int)$p['unique_code']);
-        $totalPay = (int)$p['total'] > 0 ? (int)$p['total'] : ($amount + $uniqueCode);
-        $expiresAtSql = self::parseIsoToMysqlDatetime($p['expired_at']) ?: date('Y-m-d H:i:s', time() + ($expiryMin * 60));
-
-        $pdo->prepare(
-            'INSERT INTO payment_invoices
-                (uuid, client_ref, topup_id, user_id, gateway, amount, unique_code, total, duplicate_flag, payment_url, status, expires_at, raw_response)
-             VALUES
-                (:uuid, :cref, :tid, :uid, "motazr", :amt, :uc, :tot, :dup, :url, "pending", :exp, :raw)'
-        )->execute([
-            ':uuid' => mb_substr($uuid, 0, 100),
-            ':cref' => $clientRef,
-            ':tid' => $topupId,
-            ':uid' => $user['id'],
-            ':amt' => $amount,
-            ':uc' => $uniqueCode,
-            ':tot' => $totalPay,
-            ':dup' => !empty($p['duplicate']) ? 1 : 0,
-            ':url' => $p['url'],
-            ':exp' => $expiresAtSql,
-            ':raw' => mb_substr((string)$res['raw'], 0, 12000),
-        ]);
-        $invId = (int)$pdo->lastInsertId();
-
-        $pdo->prepare(
-            'UPDATE topups SET unique_code = :uc, total_pay = :tot, payment_reference = :pref, expires_at = :exp WHERE id = :tid'
-        )->execute([
-            ':uc' => $uniqueCode,
-            ':tot' => $totalPay,
-            ':pref' => mb_substr($uuid, 0, 100),
-            ':exp' => $expiresAtSql,
-            ':tid' => $topupId,
-        ]);
-        $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, NULL, "pending", :n, :a)')
-            ->execute([
-                ':tid' => $topupId,
-                ':n' => 'Invoice MotaZR dibuat (' . $uuid . ') • Total bayar Rp ' . number_format($totalPay, 0, ',', '.'),
-                ':a' => 'user:' . $user['id'],
-            ]);
-
-        $created = self::fetchInvoiceRowByUuid($pdo, $uuid);
-        Response::ok([
-            'invoice' => $created,
-            'topup_code' => $topupCode,
-            'payment_url' => $p['url'],
-            'unique_code' => $uniqueCode,
-            'total' => $totalPay,
-        ], 'Invoice MotaZR berhasil dibuat. Bayar sesuai total hingga digit kode unik.', 201);
     }
 
     /** GET /api/v1/payments */
     public static function listPayments(PDO $pdo): never
     {
+        MotazrService::ensureSchema($pdo);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'wallet', (int)$user['session_id']);
@@ -244,6 +278,7 @@ class PaymentController
     /** GET /api/v1/payments/{uuid} or /api/v1/payments/{uuid}/status */
     public static function getPaymentStatus(PDO $pdo, string $uuid, bool $forcePoll = true): never
     {
+        MotazrService::ensureSchema($pdo);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'wallet', (int)$user['session_id']);
@@ -285,10 +320,43 @@ class PaymentController
     /** POST /api/v1/payments/{uuid}/cancel */
     public static function cancelPayment(PDO $pdo, string $uuid): never
     {
+        MotazrService::ensureSchema($pdo);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'topup', (int)$user['session_id']);
+
+        $invPre = self::fetchInvoiceRowByUuid($pdo, $uuid, (int)$user['id']);
+        if (!$invPre) {
+            Response::error('Invoice pembayaran tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
+        }
+        if (($invPre['status'] ?? '') !== 'pending') {
+            Response::error('Hanya pembayaran berstatus pending yang dapat dibatalkan.', 'INVALID_PAYMENT_STATE', 409);
+        }
+
+        // Verify remote status & attempt gateway cancellation BEFORE modifying local pending record
+        $cfg = MotazrService::getConfig($pdo);
+        if ($cfg['api_key'] !== '' && !empty($invPre['uuid'])) {
+            $statusRes = MotazrService::getPaymentStatus($cfg, (string)$invPre['uuid']);
+            if ($statusRes['ok'] && !empty($statusRes['payment']) && ($statusRes['payment']['status'] ?? '') === 'paid') {
+                self::reconcileMotazrInvoice($pdo, (string)$invPre['uuid'], (string)$invPre['client_ref'], $statusRes['payment'], (string)$statusRes['raw'], 'cancel_precheck_paid');
+                $paidInv = self::fetchInvoiceRowByUuid($pdo, $uuid, (int)$user['id']);
+                Response::error(
+                    'Pembayaran sudah diterima oleh gateway dan saldo telah dikreditkan secara otomatis.',
+                    'PAYMENT_ALREADY_PAID',
+                    409,
+                    ['invoice' => $paidInv]
+                );
+            }
+            $cancelRes = MotazrService::cancelPayment($cfg, (string)$invPre['uuid']);
+            if (!$cancelRes['ok'] && empty($cancelRes['not_supported_remotely'])) {
+                Response::error(
+                    $cancelRes['message'] ?: 'Gagal membatalkan tagihan di gateway MotaZR. Coba periksa status atau ulangi sesaat lagi.',
+                    'MOTAZR_CANCEL_FAILED',
+                    502
+                );
+            }
+        }
 
         $pdo->beginTransaction();
         try {
@@ -328,6 +396,7 @@ class PaymentController
     /** POST /api/v1/callbacks/motazr */
     public static function handleWebhook(PDO $pdo): never
     {
+        MotazrService::ensureSchema($pdo);
         $rawBody = file_get_contents('php://input') ?: '';
         $event = AuthMiddleware::getHeader('X-Motazr-Event');
         $delivery = AuthMiddleware::getHeader('X-Motazr-Delivery');
@@ -382,6 +451,24 @@ class PaymentController
                 'reason' => $sigCheck['reason'],
             ]);
             Response::error('Signature webhook MotaZR tidak valid.', 'INVALID_WEBHOOK_SIGNATURE', 401);
+        }
+
+        if ($delivery !== '') {
+            try {
+                $dupStmt = $pdo->prepare(
+                    'SELECT id FROM payment_webhook_logs
+                     WHERE gateway = "motazr" AND delivery_id = :del AND signature_valid = 1
+                       AND process_status IN ("paid_credited", "already_paid", "expired", "cancelled", "processed_test")
+                       AND id <> :cur
+                     LIMIT 1'
+                );
+                $dupStmt->execute([':del' => mb_substr($delivery, 0, 120), ':cur' => $logId]);
+                if ($dupStmt->fetchColumn()) {
+                    self::updateWebhookLogStatus($pdo, $logId, 'duplicate_delivery', null);
+                    Response::ok(['duplicate_delivery' => true, 'delivery_id' => $delivery], 'Webhook delivery sudah diproses sebelumnya');
+                }
+            } catch (Throwable) {
+            }
         }
 
         if (strtolower($event) === 'test') {
@@ -445,6 +532,10 @@ class PaymentController
                 return ['ok' => false, 'http_code' => 404, 'status' => 'invoice_not_found', 'error' => 'Invoice tidak ditemukan di database'];
             }
 
+            if ($uuid !== '' && !hash_equals((string)$inv['uuid'], $uuid)) {
+                $pdo->rollBack();
+                return ['ok' => false, 'http_code' => 409, 'status' => 'uuid_mismatch', 'error' => 'uuid tidak sesuai dengan invoice'];
+            }
             if ($clientRef !== '' && !hash_equals((string)$inv['client_ref'], $clientRef)) {
                 $pdo->rollBack();
                 return ['ok' => false, 'http_code' => 409, 'status' => 'client_ref_mismatch', 'error' => 'client_ref tidak sesuai dengan invoice'];
@@ -459,15 +550,21 @@ class PaymentController
             }
 
             if ($remoteStatus === 'paid') {
-                // Verify paid amount covers base deposit amount
+                $remoteAmount = (int)($remotePayment['amount'] ?? 0);
                 $remoteTotal = (int)($remotePayment['total'] ?? 0);
+                if ($remoteAmount > 0 && $remoteAmount !== (int)$inv['amount']) {
+                    $pdo->rollBack();
+                    return ['ok' => false, 'http_code' => 422, 'status' => 'amount_mismatch', 'error' => 'Nominal pokok amount gateway tidak sesuai invoice'];
+                }
                 if ($remoteTotal > 0 && $remoteTotal < (int)$inv['amount']) {
                     $pdo->rollBack();
-                    return ['ok' => false, 'http_code' => 422, 'status' => 'amount_mismatch', 'error' => 'Nominal bayar kurang dari nilai tagihan'];
+                    return ['ok' => false, 'http_code' => 422, 'status' => 'total_mismatch', 'error' => 'Nominal total bayar kurang dari nilai tagihan'];
+                }
+                if ((int)$inv['total'] > 0 && $remoteTotal > 0 && $remoteTotal < (int)$inv['total']) {
+                    $pdo->rollBack();
+                    return ['ok' => false, 'http_code' => 422, 'status' => 'total_underpaid', 'error' => 'Total bayar tidak sesuai total invoice termasuk kode unik'];
                 }
                 if ($currentStatus === 'cancelled') {
-                    // Reject late credit automatically? No: if gateway accepted payment cleanly, flag manual review OR credit cleanly.
-                    // Never auto-credit silently if user already cancelled unless verified — log warning for admin.
                     $pdo->rollBack();
                     return ['ok' => false, 'http_code' => 409, 'status' => 'cancelled_invoice_paid', 'error' => 'Invoice telah dibatalkan sebelumnya; butuh rekonsiliasi admin'];
                 }
@@ -542,6 +639,18 @@ class PaymentController
                 }
                 $pdo->commit();
                 return ['ok' => true, 'http_code' => 200, 'status' => 'cancelled', 'error' => null];
+            }
+
+            if ($remoteStatus === 'pending' && $currentStatus === 'pending' && !empty($remotePayment['expired_at'])) {
+                $remoteExpSql = self::parseIsoToMysqlDatetime((string)$remotePayment['expired_at']);
+                if ($remoteExpSql !== null) {
+                    $pdo->prepare('UPDATE payment_invoices SET expires_at = :exp, raw_response = :raw WHERE id = :id')
+                        ->execute([':exp' => $remoteExpSql, ':raw' => mb_substr($rawResponse, 0, 12000), ':id' => $inv['id']]);
+                    if (!empty($inv['topup_id'])) {
+                        $pdo->prepare('UPDATE topups SET expires_at = :exp WHERE id = :tid AND status = "pending"')
+                            ->execute([':exp' => $remoteExpSql, ':tid' => $inv['topup_id']]);
+                    }
+                }
             }
 
             $pdo->commit();

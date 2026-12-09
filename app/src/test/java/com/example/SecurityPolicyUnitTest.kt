@@ -304,4 +304,49 @@ class SecurityPolicyUnitTest {
         )
         assertEquals("emerald", dg.customStyle)
     }
+
+    @Test
+    fun featureFlags_turnstileAndStrictPlayIntegrityDefaults() {
+        val flags = com.example.core.FeatureFlags()
+        assertFalse(flags.turnstileEnabled)
+        assertEquals("", flags.turnstileSiteKey)
+        assertFalse(flags.strictRegisterPlayIntegrity)
+
+        val enabled = com.example.core.FeatureFlags(
+            turnstileEnabled = true,
+            turnstileSiteKey = "0x4AAAAAAA_test_key",
+            strictRegisterPlayIntegrity = true
+        )
+        assertTrue(enabled.turnstileEnabled)
+        assertEquals("0x4AAAAAAA_test_key", enabled.turnstileSiteKey)
+        assertTrue(enabled.strictRegisterPlayIntegrity)
+    }
+
+    @Test
+    fun skyzzEngine_deriveDeviceUuidFromAndroidIdIsDeterministicAndRejectsLegacyStub() {
+        assertEquals(null, com.example.core.SkyzzEngine.deriveDeviceUuidFromAndroidId(null))
+        assertEquals(null, com.example.core.SkyzzEngine.deriveDeviceUuidFromAndroidId("   "))
+        assertEquals(null, com.example.core.SkyzzEngine.deriveDeviceUuidFromAndroidId("9774d56d682e549c"))
+
+        val idA1 = com.example.core.SkyzzEngine.deriveDeviceUuidFromAndroidId("a1b2c3d4e5f60708", "com.skyzzpediapay.app.id")
+        val idA2 = com.example.core.SkyzzEngine.deriveDeviceUuidFromAndroidId("a1b2c3d4e5f60708", "com.skyzzpediapay.app.id")
+        val idB = com.example.core.SkyzzEngine.deriveDeviceUuidFromAndroidId("ffffffff11112222", "com.skyzzpediapay.app.id")
+
+        assertTrue(idA1 != null && idA1.startsWith("AND-") && idA1.length == 20)
+        assertEquals(idA1, idA2)
+        assertNotEquals(idA1, idB)
+    }
+
+    @Test
+    fun webView_isAllowedTurnstileSubframeUrlEnforcesHttpsAndTrustedHosts() {
+        assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2", "app.septianfr.web.id"))
+        assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://widget.challenges.cloudflare.com/turnstile", "app.septianfr.web.id"))
+        assertTrue(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://app.septianfr.web.id/turnstile-widget?purpose=login", "app.septianfr.web.id"))
+
+        assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("http://challenges.cloudflare.com/turnstile", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("http://app.septianfr.web.id/turnstile-widget", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("https://evil-challenges.cloudflare.com.attacker.test/", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("javascript:alert(1)", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl(null, "app.septianfr.web.id"))
+    }
 }

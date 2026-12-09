@@ -98,7 +98,8 @@ class PlayIntegrityVerifier
                         $headers,
                         $expectedShaRaw,
                         $saJsonRaw,
-                        $isStrictChallengeAction
+                        $isStrictChallengeAction,
+                        $settings
                     );
                     self::$inRequestCache[$cacheKey] = $remote;
                 }
@@ -122,7 +123,8 @@ class PlayIntegrityVerifier
                 $headers,
                 $expectedShaRaw,
                 $saJsonRaw,
-                $isStrictChallengeAction
+                $isStrictChallengeAction,
+                $settings
             );
             $verdictStatus = $remote['verdict'];
             foreach ($remote['signals'] as $sigKey => $active) {
@@ -155,7 +157,8 @@ class PlayIntegrityVerifier
         array $headers,
         string $expectedShaRaw,
         string $saJsonRaw,
-        bool $isStrictChallengeAction
+        bool $isStrictChallengeAction,
+        array $settings = []
     ): array {
         if (!function_exists('curl_init') || !function_exists('openssl_sign')) {
             return ['verdict' => 'unavailable', 'signals' => ['play_integrity_unavailable' => true]];
@@ -268,6 +271,11 @@ class PlayIntegrityVerifier
             $cleanPath = '/' . $rawRoute;
             $devUuid = trim((string)($headers['device_uuid'] ?? ''));
             $expectedHash = strtolower(hash('sha256', $method . '|' . $cleanPath . '|' . $devUuid . '|' . $challenge));
+            $strictHashRequired = ($settings['strict_register_play_integrity'] ?? '0') === '1';
+            if ($strictHashRequired && $payloadReqHash === '') {
+                $signals['play_integrity_invalid'] = true;
+                return ['verdict' => 'invalid', 'signals' => $signals];
+            }
             if ($payloadReqHash !== '' && !hash_equals($expectedHash, $payloadReqHash)) {
                 $signals['play_integrity_invalid'] = true;
                 return ['verdict' => 'invalid', 'signals' => $signals];

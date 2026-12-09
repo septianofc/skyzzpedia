@@ -8,6 +8,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import com.example.BuildConfig
 import com.example.security.PlayIntegrityModule
 import com.example.security.ShieldVault
@@ -127,6 +128,9 @@ data class FeatureFlags(
     val pinTrxEnabled: Boolean = true,
     val biometricEnabled: Boolean = true,
     val firebaseEnabled: Boolean = false,
+    val turnstileEnabled: Boolean = false,
+    val turnstileSiteKey: String = "",
+    val strictRegisterPlayIntegrity: Boolean = false,
     val defaultTopupMode: String = "manual",
     val defaultTransactionMode: String = "manual",
     val homePageId: String = "beranda"
@@ -271,7 +275,17 @@ class SkyzzEngine(private val context: Context) {
     }
 
     fun getDeviceUuid(): String {
+        val androidId = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull()
+        val deterministic = deriveDeviceUuidFromAndroidId(androidId, BuildConfig.APPLICATION_ID)
         val existing = prefs.getString("device_uuid", null)
+        if (deterministic != null) {
+            if (existing != deterministic) {
+                prefs.edit().putString("device_uuid", deterministic).apply()
+            }
+            return deterministic
+        }
         if (!existing.isNullOrBlank()) return existing
         val fresh = "AND-" + UUID.randomUUID().toString().replace("-", "").take(16).uppercase()
         prefs.edit().putString("device_uuid", fresh).apply()
@@ -1307,6 +1321,9 @@ class SkyzzEngine(private val context: Context) {
                 pinTrxEnabled = featObj.optBoolean("pin_trx_enabled", true),
                 biometricEnabled = featObj.optBoolean("biometric_enabled", true),
                 firebaseEnabled = featObj.optBoolean("firebase_enabled", false),
+                turnstileEnabled = featObj.optBoolean("turnstile_enabled", false),
+                turnstileSiteKey = featObj.optString("turnstile_site_key", ""),
+                strictRegisterPlayIntegrity = featObj.optBoolean("strict_register_play_integrity", false),
                 defaultTopupMode = featObj.optString("default_topup_mode", "manual"),
                 defaultTransactionMode = featObj.optString("default_transaction_mode", "manual"),
                 homePageId = featObj.optString("home_page_id", "beranda")
@@ -1907,6 +1924,20 @@ class SkyzzEngine(private val context: Context) {
     }
 
     companion object {
+        internal fun deriveDeviceUuidFromAndroidId(
+            androidId: String?,
+            packageSalt: String = "com.skyzzpediapay.app.id"
+        ): String? {
+            val clean = androidId?.trim().orEmpty()
+            if (clean.isBlank() || clean.equals("9774d56d682e549c", ignoreCase = true)) {
+                return null
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("skyzz_dev_v2:$packageSalt:$clean".toByteArray(Charsets.UTF_8))
+            val hex = digest.joinToString("") { "%02x".format(it) }
+            return "AND-" + hex.take(16).uppercase()
+        }
+
         internal fun parseMotazrInvoice(o: JSONObject): MotazrInvoice {
             val dup = o.optInt("duplicate_flag", 0) == 1 ||
                 o.optBoolean("duplicate_flag", false) ||

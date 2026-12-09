@@ -17,7 +17,41 @@ class AuthController
         if (($settings['registration_enabled'] ?? '1') !== '1') {
             Response::error('Registrasi akun baru sedang ditutup sementara oleh admin', 'REGISTRATION_DISABLED', 403);
         }
-        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'register');
+        $risk = Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'register');
+
+        $piConfigured = (int)($settings['play_integrity_project_number'] ?? 0) > 0 && ($settings['has_play_integrity_sa'] ?? '0') === '1';
+        if (($settings['strict_register_play_integrity'] ?? '0') === '1' && $piConfigured && ($risk['integrity_verdict'] ?? '') !== 'passed') {
+            Security::logSecurityEvent($pdo, null, AuthMiddleware::getHeader('X-Device-Uuid'), 'register_strict_integrity_rejected', 'block', [
+                'integrity_verdict' => $risk['integrity_verdict'] ?? 'unknown',
+            ]);
+            Response::error(
+                'Pendaftaran memerlukan verifikasi Google Play Integrity yang valid dari aplikasi resmi.',
+                'STRICT_INTEGRITY_REQUIRED',
+                403
+            );
+        }
+
+        $turnstileActive = ($settings['turnstile_enabled'] ?? '0') === '1'
+            && trim((string)($settings['turnstile_site_key'] ?? '')) !== ''
+            && ($settings['has_turnstile_secret'] ?? '0') === '1';
+        if ($turnstileActive) {
+            $cfToken = trim((string)($b['cf_turnstile_response'] ?? $b['turnstile_token'] ?? ''));
+            $cfCheck = Security::verifyCloudflareTurnstile($pdo, $cfToken);
+            if (empty($cfCheck['ok'])) {
+                Response::error($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile wajib diselesaikan.', 'TURNSTILE_FAILED', 422);
+            }
+        }
+
+        $recaptchaActive = ($settings['recaptcha_v3_enabled'] ?? '0') === '1'
+            && trim((string)($settings['recaptcha_v3_site_key'] ?? '')) !== ''
+            && ($settings['has_recaptcha_v3_secret'] ?? '0') === '1';
+        if ($recaptchaActive) {
+            $rcToken = trim((string)($b['recaptcha_v3_token'] ?? $b['g_recaptcha_response'] ?? ''));
+            $rcCheck = Security::verifyRecaptchaV3($pdo, $rcToken, 'register', 0.5);
+            if (empty($rcCheck['ok'])) {
+                Response::error($rcCheck['reason'] ?: 'Verifikasi reCAPTCHA v3 gagal.', 'RECAPTCHA_FAILED', 422);
+            }
+        }
 
         $fullName = trim((string)($b['full_name'] ?? ''));
         $email = strtolower(trim((string)($b['email'] ?? '')));
@@ -102,6 +136,29 @@ class AuthController
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'login');
 
         $b = Response::jsonBody();
+        $settings = $app['settings'] ?? [];
+        $turnstileActive = ($settings['turnstile_enabled'] ?? '0') === '1'
+            && trim((string)($settings['turnstile_site_key'] ?? '')) !== ''
+            && ($settings['has_turnstile_secret'] ?? '0') === '1';
+        if ($turnstileActive) {
+            $cfToken = trim((string)($b['cf_turnstile_response'] ?? $b['turnstile_token'] ?? ''));
+            $cfCheck = Security::verifyCloudflareTurnstile($pdo, $cfToken);
+            if (empty($cfCheck['ok'])) {
+                Response::error($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile wajib diselesaikan.', 'TURNSTILE_FAILED', 422);
+            }
+        }
+
+        $recaptchaActive = ($settings['recaptcha_v3_enabled'] ?? '0') === '1'
+            && trim((string)($settings['recaptcha_v3_site_key'] ?? '')) !== ''
+            && ($settings['has_recaptcha_v3_secret'] ?? '0') === '1';
+        if ($recaptchaActive) {
+            $rcToken = trim((string)($b['recaptcha_v3_token'] ?? $b['g_recaptcha_response'] ?? ''));
+            $rcCheck = Security::verifyRecaptchaV3($pdo, $rcToken, 'login', 0.5);
+            if (empty($rcCheck['ok'])) {
+                Response::error($rcCheck['reason'] ?: 'Verifikasi reCAPTCHA v3 gagal.', 'RECAPTCHA_FAILED', 422);
+            }
+        }
+
         $identity = strtolower(trim((string)($b['identifier'] ?? $b['email'] ?? $b['identity'] ?? '')));
         $password = (string)($b['password'] ?? '');
 

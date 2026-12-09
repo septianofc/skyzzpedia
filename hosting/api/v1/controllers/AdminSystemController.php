@@ -192,22 +192,29 @@ class AdminSystemController
         if (!empty($b['settings']) && is_array($b['settings'])) {
             $group = preg_replace('/[^a-z0-9_]/', '', (string)($b['setting_group'] ?? 'general')) ?: 'general';
             $settingsIn = $b['settings'];
+            if ($group === 'payment' || array_key_exists('motazr_enabled', $settingsIn) || array_key_exists('motazr_api_key', $settingsIn)) {
+                MotazrService::ensureSchema($pdo);
+            }
             $secretClearMap = [
                 'play_integrity_service_account_json' => 'clear_play_integrity_sa',
                 'fcm_service_account_json' => 'clear_fcm_sa',
                 'payment_gateway_webhook_secret' => 'clear_payment_gateway_secret',
                 'motazr_api_key' => 'clear_motazr_api_key',
                 'motazr_webhook_secret' => 'clear_motazr_webhook_secret',
+                'turnstile_secret_key' => 'clear_turnstile_secret',
+                'recaptcha_v3_secret_key' => 'clear_recaptcha_v3_secret',
             ];
             $skipKeys = [
                 'clear_play_integrity_sa', 'clear_fcm_sa', 'clear_payment_gateway_secret',
                 'clear_motazr_api_key', 'clear_motazr_webhook_secret',
+                'clear_turnstile_secret', 'clear_recaptcha_v3_secret',
                 'has_play_integrity_sa', 'has_fcm_sa', 'has_payment_gateway_secret',
                 'has_motazr_api_key', 'has_motazr_webhook_secret', 'motazr_callback_url',
+                'has_turnstile_secret', 'has_recaptcha_v3_secret',
             ];
             $stmt = $pdo->prepare(
                 'INSERT INTO app_settings (setting_key, setting_value, setting_group) VALUES (:k, :v, :g)
-                 ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
+                 ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), setting_group = VALUES(setting_group)'
             );
             foreach ($settingsIn as $k => $v) {
                 $safeKey = preg_replace('/[^a-zA-Z0-9_]/', '', (string)$k);
@@ -216,7 +223,11 @@ class AdminSystemController
                 }
                 $valStr = is_bool($v) ? ($v ? '1' : '0') : (string)$v;
                 if ($safeKey === 'motazr_api_url' && trim($valStr) !== '') {
-                    $valStr = MotazrService::assertSafeMotazrUrl($valStr);
+                    try {
+                        $valStr = MotazrService::assertSafeMotazrUrl($valStr);
+                    } catch (RuntimeException $e) {
+                        Response::error($e->getMessage(), 'INVALID_MOTAZR_URL', 422);
+                    }
                 }
                 if (isset($secretClearMap[$safeKey])) {
                     $clearFlag = $settingsIn[$secretClearMap[$safeKey]] ?? '0';
@@ -237,7 +248,7 @@ class AdminSystemController
                 $stmt->execute([':k' => $safeKey, ':v' => $valStr, ':g' => $group]);
             }
 
-            if (array_key_exists('motazr_enabled', $settingsIn) || array_key_exists('motazr_min_amount', $settingsIn) || array_key_exists('motazr_max_amount', $settingsIn)) {
+            if (array_key_exists('motazr_enabled', $settingsIn) || array_key_exists('motazr_min_amount', $settingsIn) || array_key_exists('motazr_max_amount', $settingsIn) || array_key_exists('motazr_api_key', $settingsIn)) {
                 $mCfg = MotazrService::getConfig($pdo);
                 self::syncMotazrPaymentMethod($pdo, $mCfg);
             }
@@ -800,6 +811,7 @@ class AdminSystemController
     private static function syncMotazrPaymentMethod(PDO $pdo, array $cfg): void
     {
         try {
+            MotazrService::ensureSchema($pdo);
             $enabled = (!empty($cfg['enabled']) && trim((string)($cfg['api_key'] ?? '')) !== '') ? 1 : 0;
             $min = max(1000, (int)($cfg['min_amount'] ?? 10000));
             $max = max($min, (int)($cfg['max_amount'] ?? 5000000));

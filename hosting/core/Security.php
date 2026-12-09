@@ -53,14 +53,81 @@ class Security
         return $prefix . date('ymdHis') . strtoupper(bin2hex(random_bytes(3)));
     }
 
+    /** Official Cloudflare IPv4 & IPv6 CIDR ranges (https://www.cloudflare.com/ips/) */
+    private const CLOUDFLARE_IPV4_CIDRS = [
+        '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22',
+        '141.101.64.0/18', '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20',
+        '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+        '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+    ];
+
+    private const CLOUDFLARE_IPV6_CIDRS = [
+        '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32',
+        '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+    ];
+
+    public static function isCloudflareIp(string $ip): bool
+    {
+        $clean = trim($ip);
+        if ($clean === '') {
+            return false;
+        }
+        if (filter_var($clean, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $ipLong = ip2long($clean);
+            if ($ipLong === false) {
+                return false;
+            }
+            foreach (self::CLOUDFLARE_IPV4_CIDRS as $cidr) {
+                [$net, $bitsStr] = explode('/', $cidr, 2);
+                $netLong = ip2long($net);
+                $bits = (int)$bitsStr;
+                if ($netLong === false) {
+                    continue;
+                }
+                $mask = $bits === 0 ? 0 : (-1 << (32 - $bits));
+                if (($ipLong & $mask) === ($netLong & $mask)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (filter_var($clean, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            $ipBin = @inet_pton($clean);
+            if ($ipBin === false) {
+                return false;
+            }
+            foreach (self::CLOUDFLARE_IPV6_CIDRS as $cidr) {
+                [$net, $bitsStr] = explode('/', $cidr, 2);
+                $netBin = @inet_pton($net);
+                $bits = (int)$bitsStr;
+                if ($netBin === false) {
+                    continue;
+                }
+                $bytes = intdiv($bits, 8);
+                $remBits = $bits % 8;
+                if ($bytes > 0 && substr($ipBin, 0, $bytes) !== substr($netBin, 0, $bytes)) {
+                    continue;
+                }
+                if ($remBits > 0) {
+                    $mask = (0xFF << (8 - $remBits)) & 0xFF;
+                    if ((ord($ipBin[$bytes]) & $mask) !== (ord($netBin[$bytes]) & $mask)) {
+                        continue;
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static function clientIp(): string
     {
+        $remote = trim((string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'));
         $cfIp = trim((string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
-        if ($cfIp !== '' && filter_var($cfIp, FILTER_VALIDATE_IP)) {
+        if ($cfIp !== '' && filter_var($cfIp, FILTER_VALIDATE_IP) && (self::isCloudflareIp($remote) || $remote === '127.0.0.1' || $remote === '::1')) {
             return $cfIp;
         }
-        $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
-        return filter_var($ip, FILTER_VALIDATE_IP) ? $ip : '0.0.0.0';
+        return filter_var($remote, FILTER_VALIDATE_IP) ? $remote : '0.0.0.0';
     }
 
     public static function enforceRateLimit(PDO $pdo, string $scope, int $maxPerMinute = 120): void
@@ -82,8 +149,8 @@ class Security
     }
 
     /**
-     * Timestamp + single-use nonce anti-replay guard.
-     * Enforces mandatory replay headers on sensitive POST/DELETE calls when strict_anti_replay = '1'.
+     * Timestamp + atomic single-use nonce anti-replay guard.
+     * Uses primary-key INSERT atomicity so concurrent replays fail deterministically with 409 REPLAY_DETECTED.
      */
     public static function verifyAntiReplay(PDO $pdo, bool $requireOnSensitive = false): void
     {
@@ -118,15 +185,123 @@ class Security
         }
         $bucket = 'nonce:' . $cleanNonce;
         try {
-            $check = $pdo->prepare('SELECT hit_count FROM rate_limits WHERE bucket_key = :k LIMIT 1');
-            $check->execute([':k' => $bucket]);
-            if ($check->fetchColumn()) {
+            $stmt = $pdo->prepare('INSERT INTO rate_limits (bucket_key, hit_count, window_start) VALUES (:k, 1, NOW())');
+            $stmt->execute([':k' => $bucket]);
+            if (random_int(1, 100) === 1) {
+                $pdo->exec("DELETE FROM rate_limits WHERE bucket_key LIKE 'nonce:%' AND window_start < DATE_SUB(NOW(), INTERVAL 15 MINUTE)");
+            }
+        } catch (PDOException $e) {
+            $sqlState = (string)$e->getCode();
+            $drvErr = (int)($e->errorInfo[1] ?? 0);
+            if ($sqlState === '23000' || $drvErr === 1062) {
                 Response::error('Permintaan duplikat terdeteksi (anti-replay).', 'REPLAY_DETECTED', 409);
             }
-            $pdo->prepare('INSERT INTO rate_limits (bucket_key, hit_count, window_start) VALUES (:k, 1, NOW())')
-                ->execute([':k' => $bucket]);
         } catch (Throwable) {
         }
+    }
+
+    /**
+     * Server-side Cloudflare Turnstile siteverify check.
+     */
+    public static function verifyCloudflareTurnstile(PDO $pdo, string $token, ?string $remoteIp = null): array
+    {
+        $cleanToken = trim($token);
+        if ($cleanToken === '') {
+            return ['ok' => false, 'reason' => 'Token Cloudflare Turnstile kosong.'];
+        }
+        $secret = class_exists('AuthMiddleware') ? AuthMiddleware::getSettingRaw($pdo, 'turnstile_secret_key') : '';
+        if ($secret === '') {
+            return ['ok' => false, 'reason' => 'Secret Key Cloudflare Turnstile belum dikonfigurasi di server.'];
+        }
+        if (!function_exists('curl_init')) {
+            return ['ok' => false, 'reason' => 'Ekstensi cURL tidak tersedia untuk verifikasi Turnstile.'];
+        }
+
+        $post = [
+            'secret' => $secret,
+            'response' => $cleanToken,
+        ];
+        $ip = $remoteIp ?: self::clientIp();
+        if ($ip !== '' && $ip !== '0.0.0.0') {
+            $post['remoteip'] = $ip;
+        }
+
+        $ch = curl_init('https://challenges.cloudflare.com/turnstile/v0/siteverify');
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 8,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_POSTFIELDS => http_build_query($post),
+        ]);
+        $raw = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if ($code !== 200 || !is_array($decoded) || empty($decoded['success'])) {
+            $errs = is_array($decoded['error-codes'] ?? null) ? implode(',', $decoded['error-codes']) : 'verify_failed';
+            return ['ok' => false, 'reason' => 'Verifikasi Cloudflare Turnstile gagal (' . $errs . ').'];
+        }
+
+        $hostname = strtolower(trim((string)($decoded['hostname'] ?? '')));
+        $expectedHost = strtolower((string)(parse_url((string)(Database::config()['base_url'] ?? 'https://app.septianfr.web.id'), PHP_URL_HOST) ?: 'app.septianfr.web.id'));
+        if ($hostname !== '' && $expectedHost !== '' && !hash_equals($expectedHost, $hostname) && $hostname !== 'example.com') {
+            return ['ok' => false, 'reason' => 'Hostname Turnstile tidak cocok dengan domain resmi.'];
+        }
+        return ['ok' => true, 'hostname' => $hostname];
+    }
+
+    /**
+     * Optional Google reCAPTCHA v3 server-side siteverify check.
+     */
+    public static function verifyRecaptchaV3(PDO $pdo, string $token, string $expectedAction = '', float $minScore = 0.5): array
+    {
+        $cleanToken = trim($token);
+        if ($cleanToken === '') {
+            return ['ok' => false, 'reason' => 'Token reCAPTCHA v3 kosong.'];
+        }
+        $secret = class_exists('AuthMiddleware') ? AuthMiddleware::getSettingRaw($pdo, 'recaptcha_v3_secret_key') : '';
+        if ($secret === '') {
+            return ['ok' => false, 'reason' => 'Secret Key reCAPTCHA v3 belum dikonfigurasi di server.'];
+        }
+        if (!function_exists('curl_init')) {
+            return ['ok' => false, 'reason' => 'Ekstensi cURL tidak tersedia.'];
+        }
+
+        $ch = curl_init('https://www.google.com/recaptcha/api/siteverify');
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 8,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_POSTFIELDS => http_build_query([
+                'secret' => $secret,
+                'response' => $cleanToken,
+                'remoteip' => self::clientIp(),
+            ]),
+        ]);
+        $raw = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if ($code !== 200 || !is_array($decoded) || empty($decoded['success'])) {
+            return ['ok' => false, 'reason' => 'Verifikasi reCAPTCHA v3 gagal.'];
+        }
+        $score = (float)($decoded['score'] ?? 0.0);
+        if ($score < $minScore) {
+            return ['ok' => false, 'reason' => 'Skor risiko reCAPTCHA terlalu rendah (' . $score . ').'];
+        }
+        $act = (string)($decoded['action'] ?? '');
+        if ($expectedAction !== '' && $act !== '' && $act !== $expectedAction) {
+            return ['ok' => false, 'reason' => 'Action reCAPTCHA tidak sesuai.'];
+        }
+        return ['ok' => true, 'score' => $score];
     }
 
     /**

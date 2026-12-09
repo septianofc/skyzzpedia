@@ -104,6 +104,110 @@ if ($path === '.well-known/assetlinks.json') {
     exit;
 }
 
+// 1b. /turnstile-widget — Embedded Interactive Cloudflare Turnstile Widget for Android WebView Login & Register
+if ($path === 'turnstile-widget') {
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store, max-age=0');
+    $siteKey = trim((string)($settings['turnstile_site_key'] ?? ''));
+    $enabled = ($settings['turnstile_enabled'] ?? '0') === '1' && $siteKey !== '';
+    $purpose = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($_GET['purpose'] ?? 'login')) ?: 'login';
+    $theme = in_array(($_GET['theme'] ?? 'auto'), ['light', 'dark', 'auto'], true) ? $_GET['theme'] : 'auto';
+    $appName = $e($app['app_name'] ?? 'Skyzz Pedia');
+    $siteKeySafe = $e($siteKey);
+    $purposeSafe = $e($purpose);
+    $themeSafe = $e($theme);
+    $siteKeyJson = json_encode($siteKey, JSON_UNESCAPED_SLASHES);
+    $purposeJson = json_encode($purpose, JSON_UNESCAPED_SLASHES);
+
+    if (!$enabled) {
+        echo "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>body{margin:0;padding:8px;font-family:system-ui,sans-serif;background:transparent;color:#64748b;font-size:12px;text-align:center}</style></head><body><script>try{window.parent&&window.parent.postMessage({source:'skyzz_turnstile',event:'disabled',purpose:{$purposeJson},token:''},'*');}catch(_){}</script>Verifikasi Cloudflare Turnstile tidak aktif.</body></html>";
+        exit;
+    }
+
+    echo <<<HTML
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+  <title>Verifikasi Keamanan — {$appName}</title>
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad" async defer></script>
+  <style>
+    html,body{margin:0;padding:0;background:transparent;font-family:system-ui,-apple-system,sans-serif;overflow:hidden}
+    .wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:74px;padding:4px 0;gap:6px}
+    .st{font-size:11px;color:#64748b;text-align:center}
+    .retry{display:none;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;padding:6px 12px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer}
+    @media (prefers-color-scheme:dark){.st{color:#94a3b8}.retry{background:#1e293b;color:#f8fafc;border-color:#334155}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="cfBox"></div>
+    <div id="cfStatus" class="st">Memuat verifikasi Cloudflare Turnstile...</div>
+    <button id="cfRetry" type="button" class="retry" onclick="resetWidget()">Muat Ulang Verifikasi</button>
+  </div>
+  <script>
+    var widgetId = null;
+    var purpose = {$purposeJson};
+    function emit(ev, tok) {
+      var msg = { source: 'skyzz_turnstile', event: ev, purpose: purpose, token: tok || '' };
+      try { if (window.parent && window.parent !== window) window.parent.postMessage(msg, '*'); } catch (_) {}
+      try { if (window.SkyzzTurnstile && typeof window.SkyzzTurnstile.onToken === 'function') window.SkyzzTurnstile.onToken(ev, tok || ''); } catch (_) {}
+    }
+    window.addEventListener('message', function(e) {
+      if (e && e.data && e.data.source === 'skyzz_turnstile_cmd' && e.data.cmd === 'reset') {
+        resetWidget();
+      }
+    });
+    function resetWidget() {
+      var st = document.getElementById('cfStatus');
+      var rb = document.getElementById('cfRetry');
+      if (rb) rb.style.display = 'none';
+      if (st) st.textContent = 'Memuat ulang verifikasi...';
+      emit('expired', '');
+      try {
+        if (window.turnstile && widgetId !== null) window.turnstile.reset(widgetId);
+        else location.reload();
+      } catch (_) { location.reload(); }
+    }
+    function onTurnstileLoad() {
+      var st = document.getElementById('cfStatus');
+      var rb = document.getElementById('cfRetry');
+      try {
+        widgetId = window.turnstile.render('#cfBox', {
+          sitekey: {$siteKeyJson},
+          action: '{$purposeSafe}',
+          theme: '{$themeSafe}',
+          callback: function(token) {
+            if (st) st.textContent = 'Verifikasi keamanan berhasil.';
+            if (rb) rb.style.display = 'none';
+            emit('success', token);
+          },
+          'expired-callback': function() {
+            if (st) st.textContent = 'Verifikasi kedaluwarsa, silakan centang ulang.';
+            if (rb) rb.style.display = 'inline-block';
+            emit('expired', '');
+          },
+          'error-callback': function() {
+            if (st) st.textContent = 'Gagal memuat Cloudflare Turnstile. Ketuk Muat Ulang.';
+            if (rb) rb.style.display = 'inline-block';
+            emit('error', '');
+          }
+        });
+        if (st) st.textContent = '';
+      } catch (err) {
+        if (st) st.textContent = 'Widget Turnstile tidak dapat dimuat.';
+        if (rb) rb.style.display = 'inline-block';
+        emit('error', '');
+      }
+    }
+  </script>
+</body>
+</html>
+HTML;
+    exit;
+}
+
 // 2. /daget/{code} — SKYZZ DAGET Web Landing + App Link Fallback
 if (str_starts_with($path, 'daget/')) {
     $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', substr($path, 6)));

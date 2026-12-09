@@ -83,6 +83,8 @@ class AuthMiddleware
         $hasGatewaySecret = false;
         $hasMotazrKey = false;
         $hasMotazrWebhookSecret = false;
+        $hasTurnstileSecret = false;
+        $hasRecaptchaSecret = false;
         foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
             $k = (string)$row['setting_key'];
             $v = (string)$row['setting_value'];
@@ -106,6 +108,14 @@ class AuthMiddleware
                 $hasMotazrWebhookSecret = trim($v) !== '';
                 continue;
             }
+            if ($k === 'turnstile_secret_key') {
+                $hasTurnstileSecret = trim($v) !== '';
+                continue;
+            }
+            if ($k === 'recaptcha_v3_secret_key') {
+                $hasRecaptchaSecret = trim($v) !== '';
+                continue;
+            }
             if (in_array($k, ['open_api_token_hash', 'closed_api_token_hash'], true)) {
                 continue;
             }
@@ -117,6 +127,8 @@ class AuthMiddleware
         $settings['has_payment_gateway_secret'] = $hasGatewaySecret ? '1' : '0';
         $settings['has_motazr_api_key'] = $hasMotazrKey ? '1' : '0';
         $settings['has_motazr_webhook_secret'] = $hasMotazrWebhookSecret ? '1' : '0';
+        $settings['has_turnstile_secret'] = $hasTurnstileSecret ? '1' : '0';
+        $settings['has_recaptcha_v3_secret'] = $hasRecaptchaSecret ? '1' : '0';
         $settings['motazr_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr';
         $app['settings'] = $settings;
         return $app;
@@ -141,10 +153,13 @@ class AuthMiddleware
         }
         $cfRay = trim((string)($_SERVER['HTTP_CF_RAY'] ?? ''));
         $cfIp = trim((string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
-        if ($cfRay === '' || $cfIp === '') {
+        $remoteAddr = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+        $trustedCfEdge = Security::isCloudflareIp($remoteAddr) || $remoteAddr === '127.0.0.1' || $remoteAddr === '::1';
+        if ($cfRay === '' || $cfIp === '' || !$trustedCfEdge) {
             Security::logSecurityEvent($pdo, null, self::getHeader('X-Device-Uuid'), 'cloudflare_bypass_blocked', 'block', [
                 'route' => $route,
-                'remote_addr' => $_SERVER['REMOTE_ADDR'] ?? '',
+                'remote_addr' => $remoteAddr,
+                'trusted_cf_ip' => $trustedCfEdge,
             ]);
             Response::error(
                 'Akses langsung ke origin server ditolak. Hubungkan domain melalui proxy Cloudflare resmi.',

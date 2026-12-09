@@ -29,12 +29,20 @@ try {
     );
     $summary['expired_transactions'] = $expTrx;
 
-    // 2. Expire pending topups past expires_at
+    // 2. Expire pending topups & MotaZR payment invoices past expires_at
     $expTopup = $pdo->exec(
         'UPDATE topups SET status = "expired"
          WHERE status = "pending" AND expires_at IS NOT NULL AND expires_at < NOW()'
     );
     $summary['expired_topups'] = $expTopup;
+    try {
+        $expInv = $pdo->exec(
+            'UPDATE payment_invoices SET status = "expired"
+             WHERE status = "pending" AND expires_at IS NOT NULL AND expires_at < NOW()'
+        );
+        $summary['expired_payment_invoices'] = $expInv;
+    } catch (Throwable) {
+    }
 
     // 3. Reconcile pending/processing H2H transactions (live providers only)
     $pendingRows = $pdo->query(

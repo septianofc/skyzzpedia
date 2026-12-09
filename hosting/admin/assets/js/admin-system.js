@@ -696,23 +696,53 @@
     ]));
   });
 
-  // 34. Login & Registrasi (No Guest Transactions)
+  // 34. Login & Registrasi (No Guest Transactions + Turnstile + reCAPTCHA v3)
   registerRenderer('login_guest', (ws, d) => {
     const st = d.app_config?.settings || {};
     const form = el('form', {
       onSubmit: async (ev) => {
         ev.preventDefault();
-        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'auth', settings: formToObj(form) } }); toast('Pengaturan Login & Registrasi disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
+        try { await api('/admin/settings/save', { method: 'POST', json: { setting_group: 'auth', settings: formToObj(form) } }); toast('Pengaturan Login, Registrasi & Bot Protection disimpan'); await refreshData(); } catch (e) { toast(e.message, 'err'); }
       },
     }, [
-      el('p', { class: 'muted', text: 'Skyzz Pedia menerapkan sistem tanpa Akun Tamu (Guest Account). Pengunjung tanpa login hanya dapat melihat beranda publik, katalog, dan halaman informasi. Semua transaksi, top up, saldo, Daget, dan profil wajib login.' }),
-      fieldCheck('Buka Pendaftaran Member Baru', 'registration_enabled', (st.registration_enabled ?? '1') === '1'),
-      fieldCheck('Moderasi Pendaftaran Baru (Admin menyetujui akun baru)', 'registration_moderation', st.registration_moderation === '1'),
-      fieldCheck('Aktifkan Login dengan Google', 'google_login_enabled', (st.google_login_enabled ?? '1') === '1'),
+      el('p', { class: 'muted', text: 'Skyzz Pedia menerapkan sistem tanpa Akun Tamu (Guest Account). Semua transaksi, top up, saldo, Daget, dan profil wajib login.' }),
+      el('div', { class: 'btn-group' }, [
+        fieldCheck('Buka Pendaftaran Member Baru', 'registration_enabled', (st.registration_enabled ?? '1') === '1'),
+        fieldCheck('Moderasi Pendaftaran Baru (Admin menyetujui akun baru)', 'registration_moderation', st.registration_moderation === '1'),
+        fieldCheck('Aktifkan Login dengan Google', 'google_login_enabled', (st.google_login_enabled ?? '1') === '1'),
+      ]),
       fieldInput('Google OAuth Web Client ID (verifikasi ID Token)', 'google_web_client_id', st.google_web_client_id || ''),
-      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengaturan Autentikasi' }),
+      el('hr', { style: 'border:none;border-top:1px solid var(--border);margin:14px 0' }),
+      el('div', { class: 'card-head', style: 'margin-bottom:8px' }, [
+        el('h4', { text: 'Cloudflare Turnstile (Widget Interaktif WebView Login & Daftar)', style: 'margin:0' }),
+        pill(st.turnstile_enabled === '1' && st.has_turnstile_secret === '1' ? 'Turnstile Siap' : 'Turnstile Nonaktif / Belum Lengkap', st.turnstile_enabled === '1' && st.has_turnstile_secret === '1' ? 'ok' : 'warn'),
+      ]),
+      fieldCheck('Wajibkan Cloudflare Turnstile saat Login & Daftar', 'turnstile_enabled', st.turnstile_enabled === '1'),
+      el('div', { class: 'form-row' }, [
+        fieldInput('Turnstile Site Key (Publik)', 'turnstile_site_key', st.turnstile_site_key || '', 'text', { placeholder: '0x4AAAAAAA...' }),
+        fieldInput('Turnstile Secret Key Baru (kosong = pertahankan)', 'turnstile_secret_key', '', 'password', { placeholder: st.has_turnstile_secret === '1' ? 'Secret Turnstile sudah tersimpan aman di server' : 'Tempel Secret Key Cloudflare Turnstile...' }),
+      ]),
+      fieldCheck('Hapus Turnstile Secret Key tersimpan', 'clear_turnstile_secret', false),
+      el('hr', { style: 'border:none;border-top:1px solid var(--border);margin:14px 0' }),
+      el('div', { class: 'card-head', style: 'margin-bottom:8px' }, [
+        el('h4', { text: 'Google reCAPTCHA v3 (Opsional Tambahan Backend)', style: 'margin:0' }),
+        pill(st.has_recaptcha_v3_secret === '1' ? 'Secret Tersimpan' : 'Belum Diisi', st.has_recaptcha_v3_secret === '1' ? 'ok' : 'info'),
+      ]),
+      fieldCheck('Aktifkan Verifikasi reCAPTCHA v3 saat Login & Daftar', 'recaptcha_v3_enabled', st.recaptcha_v3_enabled === '1'),
+      el('div', { class: 'form-row' }, [
+        fieldInput('reCAPTCHA v3 Site Key', 'recaptcha_v3_site_key', st.recaptcha_v3_site_key || ''),
+        fieldInput('reCAPTCHA v3 Secret Key Baru (kosong = pertahankan)', 'recaptcha_v3_secret_key', '', 'password', { placeholder: st.has_recaptcha_v3_secret === '1' ? 'Secret reCAPTCHA v3 sudah tersimpan aman' : 'Tempel Secret Key reCAPTCHA v3...' }),
+      ]),
+      fieldCheck('Hapus reCAPTCHA v3 Secret Key tersimpan', 'clear_recaptcha_v3_secret', false),
+      el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Pengaturan Autentikasi & Bot Protection' }),
     ]);
-    ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Pengaturan Login, Registrasi & Google Sign-In' })]), form]));
+    ws.appendChild(el('div', { class: 'card' }, [
+      el('div', { class: 'card-head' }, [
+        el('h3', { text: 'Pengaturan Login, Registrasi, Google Sign-In & Turnstile' }),
+        pill(st.has_turnstile_secret === '1' ? 'Turnstile Secret Tersimpan' : 'Turnstile Belum Diset', st.has_turnstile_secret === '1' ? 'ok' : 'info'),
+      ]),
+      form,
+    ]));
   });
 
   // 35. Keamanan, Google Play Integrity & Risk Policy Engine
@@ -732,6 +762,7 @@
         fieldCheck('Wajib Instalasi Google Play Store (Tolak Sideload APK)', 'require_play_store_install', st.require_play_store_install === '1'),
         fieldCheck('Kunci Sesi ke Device UUID (Session Device Binding)', 'enforce_device_session_binding', (st.enforce_device_session_binding ?? '1') !== '0'),
         fieldCheck('Wajib Header Anti-Replay pada Mutasi Sensitif', 'strict_anti_replay', (st.strict_anti_replay ?? '1') !== '0'),
+        fieldCheck('Wajibkan Play Integrity Valid & Challenge Bind Saat Daftar Akun', 'strict_register_play_integrity', st.strict_register_play_integrity === '1'),
         fieldCheck('Wajibkan Proxy Cloudflare (Tolak Direct IP Origin Bypass — hanya aktifkan jika domain sudah di belakang Cloudflare!)', 'enforce_cloudflare', st.enforce_cloudflare === '1'),
       ]),
       el('div', { class: 'form-row-3' }, [

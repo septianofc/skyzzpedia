@@ -1037,14 +1037,26 @@ private fun SkyzzPediaApp(
                                         isRetrying = pageLoading,
                                         onRetry = { if (pageStack.isNotEmpty()) loadPageEntry(pageStack.last()) else runOnlineBootstrap() }
                                     )
-                                    activePage != null -> FullCustomWebView(
-                                        html = activePage!!.html,
-                                        baseUrl = cfg.websiteUrl,
-                                        pageParamsJson = pageStack.lastOrNull()?.paramsJson ?: "{}",
-                                        pageEnvelopeJson = activePage!!.rawEnvelopeJson,
-                                        bridgeActions = bridgeActions,
-                                        onWebViewReady = { wv -> activeWebView = wv }
-                                    )
+                                    activePage != null -> {
+                                        val featuresJson = remember(cfg.features) {
+                                            JSONObject().apply {
+                                                put("turnstile_enabled", cfg.features.turnstileEnabled)
+                                                put("turnstile_site_key", cfg.features.turnstileSiteKey)
+                                                put("strict_register_play_integrity", cfg.features.strictRegisterPlayIntegrity)
+                                                put("registration_enabled", cfg.features.registrationEnabled)
+                                                put("google_login_enabled", cfg.features.googleLoginEnabled)
+                                            }.toString()
+                                        }
+                                        FullCustomWebView(
+                                            html = activePage!!.html,
+                                            baseUrl = cfg.websiteUrl,
+                                            pageParamsJson = pageStack.lastOrNull()?.paramsJson ?: "{}",
+                                            pageEnvelopeJson = activePage!!.rawEnvelopeJson,
+                                            featuresJson = featuresJson,
+                                            bridgeActions = bridgeActions,
+                                            onWebViewReady = { wv -> activeWebView = wv }
+                                        )
+                                    }
                                     else -> BootSkeletonScreen("Memuat halaman...")
                                 }
                                 if (pageLoading && activePage != null) {

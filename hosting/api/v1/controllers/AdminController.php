@@ -75,6 +75,7 @@ class AdminController
     public static function bootstrap(PDO $pdo): never
     {
         $admin = AuthMiddleware::requireAdmin($pdo);
+        MotazrService::ensureSchema($pdo);
         $app = AuthMiddleware::getAppConfig($pdo);
 
         $safeAll = static function (PDO $db, string $sql): array {
@@ -1078,6 +1079,7 @@ class AdminController
     public static function testMotazrConnection(PDO $pdo): never
     {
         $admin = AuthMiddleware::requireAdmin($pdo, ['finance', 'admin'], true);
+        MotazrService::ensureSchema($pdo);
         $cfg = MotazrService::getConfig($pdo);
         $res = MotazrService::testConnection($cfg);
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'motazr_test', ($res['ok'] ? 'OK: ' : 'FAIL: ') . $res['message']);

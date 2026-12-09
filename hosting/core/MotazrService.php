@@ -8,6 +8,134 @@ declare(strict_types=1);
  */
 class MotazrService
 {
+    private static bool $schemaEnsured = false;
+
+    public static function ensureSchema(PDO $pdo): void
+    {
+        if (self::$schemaEnsured) {
+            return;
+        }
+        try {
+            $hasInv = (bool)$pdo->query("SHOW TABLES LIKE 'payment_invoices'")->fetchColumn();
+            $hasLog = (bool)$pdo->query("SHOW TABLES LIKE 'payment_webhook_logs'")->fetchColumn();
+            $hasTopLog = (bool)$pdo->query("SHOW TABLES LIKE 'topup_logs'")->fetchColumn();
+            $hasTopRef = (bool)$pdo->query("SHOW COLUMNS FROM `topups` LIKE 'payment_reference'")->fetch();
+            $hasPmMode = (bool)$pdo->query("SHOW COLUMNS FROM `payment_methods` LIKE 'topup_mode'")->fetch();
+            $hasPwlIdx = $hasLog && (bool)$pdo->query("SHOW INDEX FROM `payment_webhook_logs` WHERE Key_name = 'idx_pwl_gateway_delivery'")->fetch();
+            if ($hasInv && $hasLog && $hasTopLog && $hasTopRef && $hasPmMode && $hasPwlIdx) {
+                self::$schemaEnsured = true;
+                return;
+            }
+            if ($hasLog && !$hasPwlIdx) {
+                try {
+                    $pdo->exec("ALTER TABLE `payment_webhook_logs` ADD INDEX `idx_pwl_gateway_delivery` (`gateway`, `delivery_id`)");
+                } catch (Throwable) {
+                }
+            }
+
+            if (!$hasPmMode) {
+                $pdo->exec("ALTER TABLE `payment_methods` MODIFY COLUMN `method_type` ENUM('wallet','qris_static','qris_dynamic','bank_transfer','ewallet','virtual_account','gateway') NOT NULL");
+                $pdo->exec("ALTER TABLE `payment_methods` ADD COLUMN `topup_mode` ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit' AFTER `method_type`");
+            } else {
+                $pdo->exec("ALTER TABLE `payment_methods` MODIFY COLUMN `method_type` ENUM('wallet','qris_static','qris_dynamic','bank_transfer','ewallet','virtual_account','gateway') NOT NULL");
+            }
+
+            if (!(bool)$pdo->query("SHOW COLUMNS FROM `topups` LIKE 'processing_mode'")->fetch()) {
+                $pdo->exec("ALTER TABLE `topups` ADD COLUMN `processing_mode` ENUM('manual','auto') NOT NULL DEFAULT 'manual' AFTER `payment_method_code`");
+            }
+            if (!$hasTopRef) {
+                $pdo->exec("ALTER TABLE `topups` ADD COLUMN `payment_reference` VARCHAR(120) DEFAULT NULL AFTER `proof_image_url`");
+            }
+            $pdo->exec("ALTER TABLE `topups` MODIFY COLUMN `status` ENUM('pending','waiting_confirmation','processing','approved','rejected','expired') NOT NULL DEFAULT 'pending'");
+
+            $pdo->exec(
+                "CREATE TABLE IF NOT EXISTS `topup_logs` (
+                    `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    `topup_id` BIGINT UNSIGNED NOT NULL,
+                    `status_from` VARCHAR(40) DEFAULT NULL,
+                    `status_to` VARCHAR(40) NOT NULL,
+                    `note` TEXT,
+                    `actor` VARCHAR(64) DEFAULT 'system',
+                    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (`topup_id`) REFERENCES `topups`(`id`) ON DELETE CASCADE
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            );
+
+            $pdo->exec(
+                "CREATE TABLE IF NOT EXISTS `payment_invoices` (
+                    `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    `uuid` VARCHAR(100) NOT NULL UNIQUE,
+                    `client_ref` VARCHAR(100) NOT NULL UNIQUE,
+                    `topup_id` BIGINT UNSIGNED DEFAULT NULL,
+                    `user_id` BIGINT UNSIGNED NOT NULL,
+                    `gateway` VARCHAR(40) NOT NULL DEFAULT 'motazr',
+                    `amount` BIGINT UNSIGNED NOT NULL,
+                    `unique_code` INT UNSIGNED NOT NULL DEFAULT 0,
+                    `total` BIGINT UNSIGNED NOT NULL,
+                    `duplicate_flag` TINYINT(1) NOT NULL DEFAULT 0,
+                    `payment_url` VARCHAR(500) NOT NULL DEFAULT '',
+                    `status` ENUM('pending','paid','expired','cancelled','failed') NOT NULL DEFAULT 'pending',
+                    `expires_at` DATETIME DEFAULT NULL,
+                    `paid_at` DATETIME DEFAULT NULL,
+                    `cancelled_at` DATETIME DEFAULT NULL,
+                    `raw_response` MEDIUMTEXT,
+                    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    INDEX `idx_pinv_user_status` (`user_id`, `status`, `created_at`),
+                    INDEX `idx_pinv_topup` (`topup_id`),
+                    FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+                    FOREIGN KEY (`topup_id`) REFERENCES `topups`(`id`) ON DELETE SET NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            );
+
+            $pdo->exec(
+                "CREATE TABLE IF NOT EXISTS `payment_webhook_logs` (
+                    `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    `gateway` VARCHAR(40) NOT NULL DEFAULT 'motazr',
+                    `event_name` VARCHAR(64) NOT NULL DEFAULT 'unknown',
+                    `delivery_id` VARCHAR(120) DEFAULT '',
+                    `uuid` VARCHAR(100) DEFAULT '',
+                    `client_ref` VARCHAR(100) DEFAULT '',
+                    `signature_valid` TINYINT(1) NOT NULL DEFAULT 0,
+                    `process_status` VARCHAR(40) NOT NULL DEFAULT 'received',
+                    `headers_json` TEXT,
+                    `payload_json` MEDIUMTEXT,
+                    `error_message` VARCHAR(255) DEFAULT NULL,
+                    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX `idx_pwl_time` (`created_at`),
+                    INDEX `idx_pwl_uuid` (`uuid`),
+                    INDEX `idx_pwl_gateway_delivery` (`gateway`, `delivery_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            );
+
+            $pdo->exec(
+                "INSERT IGNORE INTO `app_settings` (`setting_key`, `setting_value`, `setting_group`) VALUES
+                ('motazr_enabled', '0', 'payment'),
+                ('motazr_api_key', '', 'payment'),
+                ('motazr_webhook_secret', '', 'payment'),
+                ('motazr_api_url', 'https://app.motazr.com/api/payment', 'payment'),
+                ('motazr_min_amount', '10000', 'payment'),
+                ('motazr_max_amount', '5000000', 'payment'),
+                ('motazr_expiry_minutes', '60', 'payment')"
+            );
+
+            $pdo->exec(
+                "INSERT IGNORE INTO `payment_methods` (
+                    `code`, `name`, `method_type`, `topup_mode`, `account_number`, `account_name`,
+                    `qris_image_url`, `admin_fee`, `min_amount`, `max_amount`, `requires_login`,
+                    `requires_proof`, `allow_topup`, `allow_checkout`, `instructions`, `sort_order`, `enabled`
+                ) VALUES (
+                    'motazr', 'MotaZR Direct Payment', 'gateway', 'auto', NULL, 'MotaZR Gateway',
+                    NULL, 0, 10000, 5000000, 1,
+                    0, 1, 0, 'Pembayaran otomatis melalui MotaZR Direct Payment. Transfer tepat sesuai Total Bayar hingga digit kode unik.', 1, 0
+                )"
+            );
+
+            self::$schemaEnsured = true;
+        } catch (Throwable) {
+        }
+    }
+
     public static function getConfig(PDO $pdo): array
     {
         $keys = [
@@ -71,14 +199,18 @@ class MotazrService
         return rtrim($url, '/');
     }
 
-    public static function createPayment(array $cfg, array $payload): array
+    public static function createPayment(array $cfg, array $payload, string $idempotencyKey = ''): array
     {
         $apiKey = trim((string)($cfg['api_key'] ?? ''));
         if ($apiKey === '') {
             return ['ok' => false, 'http_code' => 400, 'message' => 'API Key MotaZR belum diisi di Panel Admin.'];
         }
         $endpoint = self::assertSafeMotazrUrl((string)($cfg['api_url'] ?? 'https://app.motazr.com/api/payment'));
-        $res = self::request('POST', $endpoint, $apiKey, $payload);
+        $extraHeaders = [];
+        if (trim($idempotencyKey) !== '') {
+            $extraHeaders[] = 'Idempotency-Key: ' . mb_substr(trim($idempotencyKey), 0, 120);
+        }
+        $res = self::request('POST', $endpoint, $apiKey, $payload, 20, $extraHeaders);
         if (!$res['ok']) {
             return $res;
         }
@@ -120,6 +252,39 @@ class MotazrService
             'payment' => self::normalizePaymentData($res['data']),
             'raw' => $res['raw'],
         ];
+    }
+
+    public static function cancelPayment(array $cfg, string $uuid): array
+    {
+        $apiKey = trim((string)($cfg['api_key'] ?? ''));
+        if ($apiKey === '') {
+            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key MotaZR belum diisi di Panel Admin.'];
+        }
+        $cleanUuid = preg_replace('/[^A-Za-z0-9_-]/', '', trim($uuid));
+        if ($cleanUuid === '') {
+            return ['ok' => false, 'http_code' => 400, 'message' => 'UUID pembayaran tidak valid.'];
+        }
+        $base = self::assertSafeMotazrUrl((string)($cfg['api_url'] ?? 'https://app.motazr.com/api/payment'));
+        $res = self::request('POST', $base . '/' . rawurlencode($cleanUuid) . '/cancel', $apiKey, []);
+        $code = (int)$res['http_code'];
+        if ($res['ok']) {
+            return [
+                'ok' => true,
+                'http_code' => $code,
+                'payment' => self::normalizePaymentData($res['data']),
+                'raw' => $res['raw'],
+            ];
+        }
+        if ($code === 404 || $code === 405) {
+            return [
+                'ok' => true,
+                'not_supported_remotely' => true,
+                'http_code' => $code,
+                'message' => $res['message'],
+                'raw' => $res['raw'],
+            ];
+        }
+        return $res;
     }
 
     /**
@@ -171,27 +336,54 @@ class MotazrService
         if ($sent === '') {
             return ['valid' => false, 'reason' => 'Header X-Motazr-Signature kosong.'];
         }
+
+        // Standard MotaZR format: X-Motazr-Signature: t=TIMESTAMP,v1=SIGNATURE
+        if (str_contains($sent, 'v1=')) {
+            $tsVal = '';
+            $v1Val = '';
+            foreach (explode(',', $sent) as $part) {
+                $kv = explode('=', trim($part), 2);
+                if (count($kv) === 2) {
+                    $k = strtolower(trim($kv[0]));
+                    $v = trim($kv[1]);
+                    if ($k === 't') {
+                        $tsVal = $v;
+                    } elseif ($k === 'v1') {
+                        $v1Val = $v;
+                    }
+                }
+            }
+            if ($tsVal === '' || !ctype_digit($tsVal) || $v1Val === '') {
+                return ['valid' => false, 'reason' => 'Format header X-Motazr-Signature (t=,v1=) tidak valid.'];
+            }
+            if (abs(time() - (int)$tsVal) > 300) {
+                return ['valid' => false, 'reason' => 'Timestamp webhook melewati batas toleransi 5 menit (300 detik).'];
+            }
+            $expected = hash_hmac('sha256', $tsVal . '.' . $rawBody, $cleanSecret);
+            if (hash_equals(strtolower($expected), strtolower($v1Val))) {
+                return ['valid' => true, 'mode' => 'hmac_sha256_t_v1', 'timestamp' => (int)$tsVal];
+            }
+            return ['valid' => false, 'reason' => 'Tanda tangan HMAC v1 pada X-Motazr-Signature tidak cocok.'];
+        }
+
         if (stripos($sent, 'sha256=') === 0) {
             $sent = trim(substr($sent, 7));
         }
 
         if ($timestampHeader !== '' && ctype_digit($timestampHeader)) {
             $ts = (int)$timestampHeader;
-            if (abs(time() - $ts) > 600) {
-                return ['valid' => false, 'reason' => 'Timestamp webhook melewati batas toleransi 10 menit.'];
+            if (abs(time() - $ts) > 300) {
+                return ['valid' => false, 'reason' => 'Timestamp webhook melewati batas toleransi 5 menit (300 detik).'];
+            }
+            $calcWithTs = hash_hmac('sha256', $timestampHeader . '.' . $rawBody, $cleanSecret);
+            if (hash_equals(strtolower($calcWithTs), strtolower($sent))) {
+                return ['valid' => true, 'mode' => 'hmac_sha256_ts_dot_body', 'timestamp' => $ts];
             }
         }
 
         $calcBodyOnly = hash_hmac('sha256', $rawBody, $cleanSecret);
         if (hash_equals(strtolower($calcBodyOnly), strtolower($sent))) {
             return ['valid' => true, 'mode' => 'hmac_sha256_raw_body'];
-        }
-
-        if ($timestampHeader !== '') {
-            $calcWithTs = hash_hmac('sha256', $timestampHeader . '.' . $rawBody, $cleanSecret);
-            if (hash_equals(strtolower($calcWithTs), strtolower($sent))) {
-                return ['valid' => true, 'mode' => 'hmac_sha256_ts_dot_body'];
-            }
         }
 
         return ['valid' => false, 'reason' => 'Tanda tangan HMAC X-Motazr-Signature tidak cocok.'];
@@ -252,16 +444,16 @@ class MotazrService
         return $out;
     }
 
-    private static function request(string $method, string $url, string $apiKey, ?array $payload = null, int $timeoutSec = 20): array
+    private static function request(string $method, string $url, string $apiKey, ?array $payload = null, int $timeoutSec = 20, array $extraHeaders = []): array
     {
         if (!function_exists('curl_init')) {
             return ['ok' => false, 'http_code' => 0, 'message' => 'Ekstensi PHP cURL belum aktif di server hosting.'];
         }
         $ch = curl_init($url);
-        $headers = [
+        $headers = array_merge([
             'Authorization: Bearer ' . $apiKey,
             'Accept: application/json',
-        ];
+        ], $extraHeaders);
         $opts = [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CUSTOMREQUEST => strtoupper($method),

@@ -1,0 +1,1647 @@
+Dari hasil bedah bs1.java dan pw0.java, berikut celah utama pada alur autentikasi dan register aplikasi kamu (endpoint /auth/register yang tersimpan di pw0.A):
+1. Tidak Ada Request Signing (Header Mudah Dipalsukan)
+Di method bs1.g(), semua identitas aplikasi dan perangkat dikirim sebagai header plaintext tanpa tanda tangan kriptografis (HMAC) atas body maupun timestamp: BERTINDAKLAH SEBAGAI:
+Senior Android Engineer (Kotlin + Jetpack Compose), Senior PHP Backend Engineer, MySQL Database Architect, Payment Gateway Integration Engineer, Application Security Engineer, dan UI/UX Designer.
+
+NAMA PROYEK:
+SKYZZ PEDIA — ULTIMATE SYSTEM UPGRADE
+
+SUMBER PROYEK:
+Gunakan ZIP skyzzpedia-main (10).zip sebagai sumber utama. Periksa semua file dan folder sebelum melakukan perubahan.
+
+ARSITEKTUR WAJIB:
+- Android native Kotlin + Jetpack Compose, pertahankan teknologi proyek.
+- Backend PHP Native 8.2+ dan MySQL/MariaDB.
+- Hosting cPanel, PHP, PDO, cURL.
+- Frontend Custom Page HTML5, CSS3, JavaScript.
+- Tidak menggunakan VPS, Docker, Node.js server, atau layanan server tambahan.
+- Semua komunikasi gateway dan operasi saldo melalui PHP backend.
+- Jangan memindahkan API Key atau secret ke APK maupun JavaScript.
+
+ATURAN UTAMA:
+JANGAN MENGHAPUS FITUR LAMA.
+JANGAN MEMBUAT ULANG PROYEK DARI NOL.
+JANGAN MENGGANTI KOTLIN MENJADI FLUTTER.
+JANGAN MEMBUAT FILE PLACEHOLDER.
+JANGAN MEMBERIKAN POTONGAN KODE.
+JANGAN MENGHILANGKAN API YANG MASIH DIGUNAKAN.
+JANGAN MENGUBAH DATABASE TANPA MIGRATION.
+JANGAN MENGANGGAP FITUR SUDAH SELESAI TANPA PENGUJIAN.
+
+FASE 1 — AUDIT TOTAL
+1. Scan seluruh file proyek.
+2. Buat inventaris file yang tersedia.
+3. Identifikasi file yang hilang, rusak, duplikat, dan tidak terhubung.
+4. Audit seluruh Kotlin, PHP, SQL, JavaScript, XML, Gradle, dan konfigurasi.
+5. Periksa autentikasi, database, wallet, saldo, mutasi, transaksi, payment gateway, H2H, Custom Page, Shortcode, Daget, FCM, dan Admin Panel.
+6. Buat dependency map antarfile dan endpoint.
+7. Cari bug, fungsi yang belum digunakan, serta implementasi yang hanya berupa tampilan.
+8. Jangan mengubah kode sebelum memahami dependensinya.
+
+FASE 2 — NAVIGASI DAN UI
+1. Hilangkan header judul Skyzz Pedia yang tidak diperlukan.
+2. Pertahankan navigasi Beranda, Riwayat, QRIS floating, Rekap, Profil.
+3. Pindahkan Pengaturan ke halaman Profil.
+4. Pastikan seluruh navigasi dapat dikustomisasi melalui Admin Panel.
+5. Pisahkan Mutasi Saldo dari Riwayat Transaksi.
+6. Pertahankan konsistensi desain, responsive layout, dark mode, loading, empty state, dan error state.
+7. Optimalkan UI untuk Android dan layar kecil.
+
+FASE 3 — CUSTOM PAGE
+Buat sistem Custom Page yang lengkap:
+- Editor HTML/CSS/JavaScript.
+- Custom header dan footer.
+- Footer berbeda per halaman.
+- Footer global sebagai default.
+- Custom shortcode.
+- Preview langsung.
+- Draft/publish.
+- Version history dan rollback.
+- Access control.
+- Pengaturan navigasi.
+- API bridge Android.
+- Parameter halaman dinamis.
+- Cache dan invalidasi cache.
+- Validasi HTML dan JavaScript.
+- Template halaman siap pakai.
+- Dokumentasi API dan shortcode.
+
+Gunakan format URL:
+https://domain-anda/kustom/{page_id}
+
+Jangan mengeksekusi JavaScript halaman kustom dengan hak istimewa native tanpa validasi. Batasi bridge berdasarkan origin dan izin fungsi.
+
+FASE 4 — MUTASI SALDO
+Buat Custom Page khusus dengan ID:
+mutasi
+
+Fitur:
+- Riwayat saldo masuk.
+- Riwayat saldo keluar.
+- Top-up.
+- Transaksi PPOB.
+- Refund.
+- Bonus.
+- Penyesuaian admin.
+- Filter tanggal dan status.
+- Pencarian referensi.
+- Detail mutasi.
+- Saldo sebelum dan sesudah.
+- Pagination.
+- Export laporan.
+
+Data harus menggunakan Wallet Ledger yang sudah ada.
+Jangan membuat sistem saldo baru.
+Jangan menyimpan saldo asli di LocalStorage.
+Jangan mencampurkan daftar mutasi dengan daftar transaksi PPOB.
+
+FASE 5 — RIWAYAT DAN DETAIL TRANSAKSI
+Buat template detail terpisah untuk:
+- Transaksi PPOB.
+- Top-up saldo.
+- Mutasi saldo.
+- Refund.
+- Transaksi gagal.
+
+Detail transaksi menampilkan ID, produk, tujuan, pengguna, harga dasar, harga jual, biaya, total, provider, SN, status, waktu, referensi, dan saldo sebelum/sesudah jika tersedia.
+
+Tambahkan:
+- Cetak struk.
+- PDF.
+- PNG.
+- Share.
+- Salin ID.
+- Bluetooth printing.
+- Template struk reseller.
+- Pengaturan harga tampilan lokal.
+- Pengaturan nama toko dan footer struk.
+
+Harga lokal hanya memengaruhi tampilan struk. Tidak boleh mengubah nominal transaksi, saldo, atau catatan keuangan server.
+
+Gunakan LocalStorage untuk preferensi Custom Page dan DataStore/SharedPreferences untuk preferensi native sesuai kebutuhan.
+
+FASE 6 — MOTAZR DIRECT PAYMENT
+Hanya gunakan MotaZR Direct Payment.
+Dokumentasi resmi:
+https://app.motazr.com/dokumentasi
+
+Endpoint resmi:
+POST https://app.motazr.com/api/payment
+GET https://app.motazr.com/api/payment/{uuid}
+POST https://app.motazr.com/api/payment/{uuid}/cancel
+
+Implementasikan:
+- Pengaturan Admin.
+- API Key tersimpan aman di server.
+- Callback URL.
+- Minimum dan maksimum nominal.
+- Pembuatan invoice.
+- Penyimpanan UUID.
+- Kode unik.
+- Total pembayaran.
+- Halaman pembayaran.
+- Pengecekan status.
+- Riwayat invoice.
+- Webhook.
+- Rekonsiliasi otomatis.
+- Notifikasi.
+- Log pembayaran.
+
+Gunakan spesifikasi resmi, jangan mengarang parameter.
+
+Webhook:
+- X-Motazr-Event.
+- X-Motazr-Delivery.
+- X-Motazr-Signature.
+
+Signature:
+t=TIMESTAMP,v1=SIGNATURE
+
+Verifikasi HMAC-SHA256:
+HMAC(secret, timestamp + "." + raw_request_body)
+
+Toleransi timestamp 300 detik.
+Gunakan hash_equals.
+Deduplicasi event berdasarkan ID delivery/webhook.
+Gunakan raw body sebelum JSON decoding.
+
+Tangani event:
+payment.paid
+payment.expired
+test
+
+Jangan menerima status pembayaran dari Flutter sebagai bukti pembayaran.
+
+FASE 7 — ANTI DUPLIKASI PEMBAYARAN
+Aturan wajib:
+- Jika pending, jangan membuat invoice baru.
+- Tampilkan invoice lama.
+- Sediakan tombol lanjutkan pembayaran.
+- Tombol cek status harus memeriksa gateway.
+- Pembatalan harus melalui API gateway dan dikonfirmasi.
+- Expired harus direkonsiliasi dengan status gateway.
+- Paid dan cancelled tidak boleh diproses dua kali.
+- Gunakan idempotency key.
+- Gunakan database transaction.
+- Gunakan SELECT FOR UPDATE.
+- Cegah race condition.
+- Tangani timeout jaringan dengan client_ref yang sama.
+- Jangan mengubah invoice lama menjadi gagal hanya karena koneksi terputus.
+
+Pastikan saldo ditambahkan tepat satu kali.
+
+FASE 8 — SFR DAGET DAN API
+Sempurnakan SFR Daget:
+- Buat Daget.
+- Pengaturan nominal.
+- Pengaturan tampilan.
+- Custom halaman klaim.
+- QR code.
+- Link sharing.
+- Batas klaim.
+- Masa aktif.
+- Status Daget.
+- Riwayat klaim.
+- Statistik.
+- API pembuatan Daget.
+- API pemeriksaan Daget.
+- API klaim dengan otorisasi.
+- Admin management.
+- Custom branding.
+
+Semua perubahan saldo Daget harus melalui backend dan transaksi database atomik.
+
+FASE 9 — KEAMANAN
+Perkuat:
+- Google Play Integrity.
+- Verifikasi sertifikat aplikasi.
+- Deteksi modifikasi APK.
+- Root/device risk detection.
+- Session management.
+- Device registration.
+- Nonce.
+- Anti-replay.
+- Rate limiting.
+- Prepared statements.
+- Authorization.
+- CSRF Admin.
+- Audit logging.
+- Secret management.
+- Cloudflare WAF.
+- Origin protection.
+- Webhook signature.
+- Pembatasan akses endpoint.
+- Proteksi upload file.
+- Validasi request body.
+
+Cloudflare:
+- Pastikan domain menggunakan proxy Cloudflare.
+- Verifikasi REMOTE_ADDR terhadap IP resmi Cloudflare.
+- Jangan hanya mempercayai CF-Ray atau CF-Connecting-IP.
+- Terapkan pembatasan akses origin jika hosting mendukungnya.
+- Pastikan webhook eksternal tetap dapat mencapai endpoint callback.
+
+CAPTCHA:
+- Cloudflare Turnstile.
+- Google reCAPTCHA v3.
+- Verifikasi token di server.
+- Gunakan sesuai tingkat risiko.
+- Jangan mengandalkan CAPTCHA sebagai pengganti autentikasi.
+
+Jangan menjanjikan APK tidak bisa dianalisis oleh JADX. Gunakan R8, obfuscation, proteksi konfigurasi, dan server-side authorization untuk memperkecil risiko kebocoran.
+
+FASE 10 — API VERSIONING
+Buat API versioning yang konsisten.
+- Pertahankan endpoint lama yang masih digunakan.
+- Sediakan API v2 untuk perubahan besar.
+- Validasi request.
+- Response konsisten.
+- Error code terdokumentasi.
+- Request ID.
+- Rate limit.
+- Backward compatibility.
+- Dokumentasi lengkap untuk APK dan Custom Page.
+
+Jangan mengubah nama parameter dan response secara acak hanya untuk menyamarkan endpoint.
+
+FASE 11 — ADMIN PANEL
+Sempurnakan dashboard:
+- Dashboard statistik.
+- Member.
+- Wallet.
+- Mutasi.
+- Transaksi.
+- Top-up.
+- Payment Gateway.
+- MotaZR.
+- H2H.
+- Produk.
+- Kategori.
+- Custom Page.
+- Navigasi.
+- SFR Daget.
+- Notifikasi.
+- Firebase.
+- Keamanan.
+- CAPTCHA.
+- Cloudflare.
+- API management.
+- Audit log.
+- Pengaturan aplikasi.
+- Backup dan pemulihan.
+- Role dan permission.
+
+FASE 12 — DATABASE
+Pertahankan tabel yang sudah digunakan.
+Buat incremental SQL migration.
+Tambahkan index dan unique constraints.
+Gunakan InnoDB.
+Pastikan foreign key sesuai.
+Jangan menggandakan wallet atau ledger.
+Tambahkan mekanisme backup dan rollback.
+
+FASE 13 — PENGUJIAN
+Lakukan:
+- PHP lint.
+- Android compilation.
+- Unit tests.
+- API integration tests.
+- Database migration tests.
+- Payment webhook tests.
+- Duplicate payment tests.
+- Race condition tests.
+- Wallet idempotency tests.
+- Authorization tests.
+- Cloudflare bypass tests.
+- Custom Page tests.
+- Receipt tests.
+- Regression tests.
+
+Jangan mengklaim berhasil jika belum dijalankan.
+
+FASE 14 — HASIL AKHIR
+Berikan:
+1. Seluruh file proyek yang telah diperbaiki.
+2. Semua file PHP lengkap.
+3. Semua file Kotlin lengkap.
+4. Semua file JavaScript/CSS/HTML.
+5. Semua SQL migration.
+6. Konfigurasi keamanan.
+7. API documentation.
+8. Admin documentation.
+9. Custom Page examples.
+10. Panduan instalasi cPanel.
+11. Panduan konfigurasi Cloudflare.
+12. Panduan Play Integrity.
+13. Panduan MotaZR.
+14. Panduan build APK.
+15. Daftar file yang dibuat, diubah, dan dipertahankan.
+16. Laporan pengujian.
+
+Jangan berhenti setelah membuat rencana atau mockup.
+Kerjakan implementasi secara bertahap hingga seluruh modul saling terhubung.
+
+TARGET:
+Skyzz Pedia harus menjadi platform Pulsa & PPOB modular, dinamis, aman, mudah dikembangkan, dan dapat dikelola sepenuhnya melalui Admin Panel, dengan kompatibilitas hosting cPanel tanpa VPS.
+
+CATATAN:
+Jangan mengklaim terdapat 1000 fitur yang berfungsi jika belum benar-benar diimplementasikan. Prioritaskan kualitas, keamanan, integrasi, dan pengujian setiap fitur, Memproses selama 58s
+
+Saya akan arahkan ini menjadi proyek upgrade total Skyzz Pedia, bukan sekadar menambahkan beberapa fitur atau mempercantik tampilan.
+
+Ada beberapa hal penting yang harus menjadi dasar pengerjaannya:
+
+* Seluruh fitur lama dipertahankan. File yang hilang harus diidentifikasi, direkonstruksi, dan diintegrasikan kembali tanpa menghilangkan fungsi yang sudah berjalan.
+
+* Sistem saldo dipisahkan dengan benar. Mutasi saldo memiliki halaman khusus melalui Kustom Halaman, sedangkan Riwayat Transaksi hanya menampilkan transaksi PPOB dan top-up sesuai kategorinya.
+
+* Detail transaksi dibuat lengkap. Setiap transaksi mempunyai template detail tersendiri, informasi status, nominal, waktu, referensi, dan tombol cetak struk.
+
+* Pembayaran otomatis menggunakan sistem idempotency. Invoice pending tidak boleh dibuatkan ulang selama invoice sebelumnya belum expired, dibatalkan secara sah, atau berhasil.
+
+* Keamanan backend diperkuat. Cloudflare, autentikasi, pembatasan akses, rate limiting, validasi perangkat, dan proteksi webhook harus diterapkan bersama.
+
+Satu hal yang perlu diluruskan: Tidak ada cara yang benar-benar menjamin APK tidak bisa dianalisis menggunakan JADX atau aplikasi sejenis. Obfuscation, enkripsi konfigurasi, dan native code hanya meningkatkan kesulitan analisis. Begitu pula, server tidak bisa membuktikan bahwa sebuah request benar-benar berasal dari APK resmi hanya dengan User-Agent, package name, atau API key yang ditanam di APK. Solusinya adalah autentikasi berlapis dan verifikasi integritas aplikasi, bukan mengandalkan satu rahasia di dalam APK.
+
+### 1\. Hasil pemeriksaan ZIP Skyzz Pedia
+
+Arsip yang diperiksa
+
+Terbaca
+
+### 117
+
+File dalam arsip
+
+### 30
+
+File Kotlin
+
+### 28
+
+File PHP
+
+### 3
+
+File JavaScript
+
+Seluruh file PHP yang diperiksa lolos PHP syntax lint.
+
+### Teknologi yang sebenarnya digunakan
+
+Ada satu perbedaan penting dari spesifikasi awal:
+
+| Bagian           | Teknologi dalam ZIP      |
+| ---------------- | ------------------------ |
+| Aplikasi Android | Kotlin + Jetpack Compose |
+| Backend          | PHP Native               |
+| Database         | MySQL/MariaDB            |
+| API              | REST API JSON            |
+| Tampilan dinamis | HTML, CSS, JavaScript    |
+| Hosting          | cPanel                   |
+| Pembayaran       | MotaZR Direct Payment    |
+| H2H              | OkeConnect dan Digiflazz |
+| Notifikasi       | Firebase FCM             |
+
+Jadi, ZIP ini bukan proyek Flutter. Jangan meminta AI mengubahnya menjadi Flutter secara otomatis. Itu berisiko merusak seluruh integrasi native, sistem keamanan, dan fitur yang sudah ada.
+
+### Fitur yang ternyata sudah tersedia
+
+Saya menemukan beberapa implementasi yang sudah cukup lengkap:
+
+* Custom Pages dengan editor HTML/CSS/JavaScript.
+
+* Footer HTML khusus setiap halaman dan footer default.
+
+* Custom Navigation.
+
+* Shortcode Engine.
+
+* API Open dan Closed.
+
+* Sistem saldo dan Wallet Ledger.
+
+* Riwayat mutasi saldo.
+
+* Riwayat transaksi PPOB.
+
+* Detail transaksi dan sistem struk.
+
+* Pengaturan harga reseller pada struk.
+
+* Cetak struk Android, PDF, PNG, dan Bluetooth.
+
+* MotaZR Direct Payment.
+
+* Pengamanan Play Integrity.
+
+* Deteksi root, developer mode, dan modifikasi aplikasi.
+
+* Security Risk Scoring.
+
+* Cloudflare enforcement.
+
+* Skyzz Daget.
+
+* Deep Link.
+
+* Admin Panel.
+
+* FCM.
+
+* OkeConnect dan Digiflazz.
+
+Artinya, pekerjaan terbaik adalah memperbaiki, menyempurnakan, dan menyambungkan implementasi yang ada, bukan membuat ulang semuanya dari nol.
+
+### 2\. Temuan yang harus diperbaiki terlebih dahulu
+
+1\. Verifikasi webhook MotaZR
+
+Prioritas kritis
+
+Implementasi `MotazrService::verifyWebhookSignature()` belum mengikuti format tanda tangan resmi secara tepat.
+
+Dokumentasi MotaZR menggunakan:
+
+`X-Motazr-Signature: t=TIMESTAMP,v1=SIGNATURE`
+
+HMAC dihitung menggunakan:
+
+`HMAC-SHA256(secret, timestamp + "." + raw_body)`
+
+Timestamp memiliki toleransi 300 detik. Sementara kode yang ada mencoba membaca timestamp dari header terpisah dan membandingkan signature dengan format yang berbeda. Ini berpotensi menyebabkan webhook resmi ditolak. Dokumentasi API · MotaZR +1 Perbaikan: parsing `t` dan `v1` langsung dari header, validasi timestamp, gunakan `hash_equals()`, dan gunakan secret webhook resmi.
+
+2\. Validasi nominal pembayaran
+
+Prioritas kritis
+
+Rekonsiliasi pembayaran sekarang memeriksa apakah total yang diterima tidak lebih kecil daripada nominal dasar. Pemeriksaan ini belum cukup.
+
+Perbaikan: cocokkan `uuid`, `client_ref`, `amount`, dan `total` dengan invoice yang tersimpan. Jangan mengkreditkan saldo jika nilainya berbeda.
+
+3\. Pencegahan invoice ganda
+
+Prioritas kritis
+
+Pengecekan pending sudah tersedia, tetapi pemeriksaan dan pembuatan top-up belum terlihat sebagai satu operasi yang terlindungi dari dua permintaan bersamaan.
+
+Perbaikan: gunakan locking per pengguna, transaksi database, dan idempotency key. Tangani juga kondisi koneksi terputus ketika permintaan pembuatan invoice sudah mungkin diterima MotaZR.
+
+4\. Perlindungan Cloudflare
+
+Perlu diperkuat
+
+`enforceCloudflareIfEnabled()` sekarang memeriksa keberadaan `CF-Ray` dan `CF-Connecting-IP`.
+
+Keberadaan kedua header saja belum membuktikan bahwa request melewati Cloudflare. Server perlu memverifikasi alamat `REMOTE_ADDR` terhadap rentang IP resmi Cloudflare sebelum mempercayai header tersebut.
+
+5\. Pemisahan halaman mutasi
+
+Perlu disempurnakan
+
+Endpoint `/wallet/history` dan native `WalletLedgerScreen` sudah ada.
+
+Namun, permintaan terbaru adalah agar halaman Mutasi Saldo menjadi halaman Custom Page sepenuhnya, bukan tampilan yang bercampur dalam Riwayat Transaksi.
+
+Perbaikan: jadikan halaman Custom Page `mutasi` sebagai tampilan utama dengan data tetap bersumber dari Wallet Ledger backend.
+
+Ada dua hal lain yang perlu diperhatikan:
+
+* Pengaturan harga reseller pada struk sudah memiliki implementasi. Pastikan perubahan harga hanya memengaruhi tampilan struk lokal, bukan harga transaksi dan saldo server.
+
+* Jangan menganggap masa berlaku invoice lokal sama dengan masa berlaku MotaZR. Gunakan `expires_at` dari respons MotaZR sebagai acuan. Dokumentasi MotaZR juga menyebut status `cancelled` sebagai status tersendiri. Dokumentasi API · MotaZR
+
+### 3\. Rekomendasi desain dan perubahan fitur
+
+### A. Struktur navigasi baru
+
+Saya menyarankan struktur berikut:
+
+Navigasi utama Skyzz Pedia
+
+Beranda
+
+Riwayat
+
+QRIS
+
+Rekap
+
+Profil
+
+Menu tambahan
+
+* Mutasi Saldo → membuka Custom Page `mutasi`.
+
+* Pengaturan → dipindahkan ke dalam Profil.
+
+* Detail Transaksi → halaman detail tersendiri.
+
+* Detail Top-Up → halaman detail tersendiri.
+
+* Cetak Struk → tersedia dari detail transaksi.
+
+Hilangkan header nama Skyzz Pedia dari halaman Beranda apabila hanya berfungsi sebagai judul dekoratif. Pertahankan logo atau identitas merek pada tempat yang memang diperlukan.
+
+### B. Mutasi Saldo melalui Custom Page
+
+![Crypto Wallet Mobile App: Wallet Overview & Transaction History by Keitoto  on Dribbble](https://images.openai.com/static-rsc-4/BRucC9AXB3xqKfGMiyACUSgwiRhij7_yIDGGMRNm5vwoeGv3RDaA2ntuVioJ_bDo7mL7rhRSwC3ETFwaVTxp7xPv_BBvKYexGF94hV93VeH7Fog2dhqTop6wykfR03kvalCuITXJOqXE9mjxePGigPBdeSOrfa3jZgav-Iipmje3tMjHlMLW3awDv05B9CCM?purpose=fullsize)
+
+![balé by BTN: Panduan Fitur Cashflow & Split Bill | PT Bank Tabungan Negara (Persero) Tbk](https://images.openai.com/static-rsc-4/YFQ4EwtRUAEaIbP5NaYfCXeX1t_4bAD9sqbD-J538gWxsFfOYHZf6vBzrQoUL25x6l8ps5yKEQ8RUfFiciqUStmnXhf7HeZt0pafjUMM-K9vugvNYl5W5hx6tZLPYBJ4FA1uMWfE8gijnnW5jJ0y_At66hgO2dtHuxFlDorzbgKJ1Sa6lTqEMRzhyLi6BhNN?purpose=fullsize)
+
+![UX / UI Kits Design Resources | Craftwork](https://images.openai.com/static-rsc-4/T0Cn4ScCi_PylChTqlQDi25na7NaVDxyf59kZj4HXUirl41Y23AE3yLraH8aCKDDBbE86_lh1zHrOySssB1M6EfG_T7FGXvNw6V_6wiqDil5vFSj9FUc9t12Bhsx-gLRu9V77cr0ylcoeQgrhxpp5yZlvqXVw47uHW4WGQ2mifKcCfiYmXQGlpBbp0S18333?purpose=fullsize)
+
+![Transaction Wallet Screen by Daniel Adeeri on Dribbble](https://images.openai.com/static-rsc-4/htIUcQnXkOgF_xtw6FoPBAcDulvpdBsbkBSA02lCQoOTEtSStIlc-wrUzZnU9I1WjiS29Z9wlSiGDwIVkzWBpN6fYtRb7XfQvbRL9lrZMcV-D4_l1TV_7IL5vgCY5sqEAnUtV_LaqMju6r_RMKjcf3fg6VpBo2FE8seGVHouaeh2gr0hIO3W4QP5XvZqDQ8k?purpose=fullsize)
+
+![Mitra Finpay by PT Finnet Indonesia](https://images.openai.com/static-rsc-4/6T6GEtq7U6xtn1Np74AfYqxe0uGLBj7y5gcrZlvr3H14JUMVuV6nym_Qeae8w0QWsVFjEnTLGVE_keOmZi88DaPBjBWloAtMXS6noaZIevJjDiNurEqwBjGaqVFZlaEcvuFePhpoTjvguYCVy5dtRf-TIKlwbaM7RKVeobyI3BmWnEMOrQE47dx34mwmg5t1?purpose=fullsize)
+
+![Grid Global Accounts — Lightspark](https://images.openai.com/static-rsc-4/3freqRuv29LhnGB5U-ufM2xVRR-NgzIRJSGMrIquhDG1axLSJPXt7RzwBP9xExckyjEAQAlS3L3AtCbb8YLPdH9_mgtWobp9mQ5BHx4-gIYUDacaF9kd8OYlx4NKXb9ofzIbiVtQfVlUDqNjt8KB0YivG4TpA1eLin2Nl7wnuZESCIPe6iI6tEbcUguSrzZ5?purpose=fullsize)
+
+![PosSaku - Mudahkan Usahamu!](https://images.openai.com/static-rsc-4/04o8Oh-jnfsPqFWSIp8iZWn2VZgAZbeHpNOyzgm2X_zzj-ocMapFlTyFAgFCSenmjnnTDJMWZtCAWNhKZ2oR0pcFI7TkWtNyupQ2n5teZPxJ0wrjWu_OCjWspTPpKtCFaaEHPqFNKVcCxNDImzkHQz1QCSgxHNIZvQx3XL-iVxHXQ2ek3pGOY6lk13VAfAlw?purpose=fullsize)
+
+![Digital Ledger App - Transaction Screen by Laksmi Pratiwi on Dribbble](https://images.openai.com/static-rsc-4/H-tmmSuBEkMbGfo-z63kCXPHfmfMwCSDCDA3HesWZN13LBQ5WgyFyb8_TsLqbosSrWOXXMA5COBHZYAUbxHKR8Cyb4EQmG82cD90d6Q6Bg1_nyQgC3P9onM_XksLvQF3uaex7ecTCXc2nVT7wI2dbwWktnT3Fbtsffi03I-HJrxmaGdAYKLCPNH8PcWKCRRu?purpose=fullsize)
+
+![Aplikasi Keuangan Pribadi untuk Pencatatan Pemasukan dan Pengeluaran Harian Berbasis Android - Portofolio Mahasiswa - Creative Universe](https://images.openai.com/static-rsc-4/Jk0dbxEisopihVAjA0961u0gYHuZvJx_SBTZTWPvj0nkWV75-zPtXcIXLLP4gqV-SOEzCazAIs_FYtOgByTfnnF1yfmb2MVZl1aU2cC_zTvQuujEN8R5c5RuOyH0lnCKx_nzF1d8yp2-uOGPEKGuMQlfCY_6-TxumwH3mNRrKI3B3vw7sBv2GGxdvzdYStuQ?purpose=fullsize)
+
+![](https://images.openai.com/static-rsc-4/_99JXiYwgYoN3CoM_9o69QoZPY8aLtb2JCvP9xUqGiE_CXZShvKfgkle0ruRCqifZENBVdaMRu8cFDOWkX26jUYpTsWmaYbhp6dlg6_UX18RqIGfTEuJb11YUKKh8JLOAn3u68ic7satsIJMDAJ3jrW6zBl2WdlrlFJ0PzWmFFt3R_atqsDUESoW5t8DUAUV?purpose=fullsize)
+
+![Design fintech, loan, cash app ui ux with prototype in figma by Walexdesigns | Fiverr](https://images.openai.com/static-rsc-4/8830nGEfyEDapuZyKFfQ_e6U2sM8oeFRhddP6C6r707I7y5quWAlzoxSMuLXV3DDc37fXodIh68nOeyTHjNxJ5sEpx_Q33tmq_KxvFMODXp5d2LGQIDtOEMm4iSbCJVQSyWQZomENWLWQ68e4T8Ncy5hHLQ2HtH6Z030LwXwX_2T5e0UBcnyAWykQYeNKiKo?purpose=fullsize)
+
+![Τι είναι ο ΙΒΑΝ και πού τον βρίσκω; – payzy | Συχνές ερωτήσεις](https://images.openai.com/static-rsc-4/lirFYR-3v7y_-mbMh61CVYfUSh0MMRQ7EdLiXbL-yFzqCbMn_uLyEkYeBzhgPOFLF1a6KbaG01FpDuXE0UJ1xxFJORi20rIbI8OtX48kGYMirP_CeJOYXImZKlrgDQzMu9ObXyZqYp78QZaSqkiykOhM_cMyPYT-ToGu2yybLzodGc2y3mnIc5Mp4GTnsRGz?purpose=fullsize)
+
+Buat halaman:
+
+`/kustom/mutasi`
+
+Fungsinya:
+
+* Menampilkan seluruh mutasi saldo.
+
+* Filter saldo masuk dan keluar.
+
+* Filter top-up, transaksi PPOB, refund, penyesuaian admin, dan bonus.
+
+* Pencarian berdasarkan referensi.
+
+* Menampilkan saldo sebelum dan sesudah.
+
+* Detail setiap mutasi.
+
+* Pagination.
+
+* Export laporan jika diizinkan.
+
+* Refresh data.
+
+* Tampilan kosong dan loading.
+
+Penting: halaman menggunakan API Wallet Ledger yang sudah ada. Jangan membuat saldo kedua atau menyimpan saldo asli di LocalStorage.
+
+### C. Template detail transaksi
+
+![Catat Pembayaran Tunai, EDC, dan Transfer di Livin' Merchant](https://images.openai.com/static-rsc-4/QROoCJDHzLDnu2umhtIEBUVbG_4UL68qad3rJ8CQMtIJTb82qV3sB-GiVSYApuhE_BSzoBsWmTrkRd_Y_tSPVvhOz_PrrqJJuaK8b2aTb5OhFVVyHbXklEf0HJR2XiOMu93NyDaRmSkfc4gmr46q1lMnU4zs_M7pHoBXP2xH2epZnFQ2IwyCA4qTwxl-0I04?purpose=fullsize)
+
+![Lopay | Take payments your way | Payment app & POS system](https://images.openai.com/static-rsc-4/2kzXaAiuDpmoiOzeRCHj0C5M-5-qvLF5eTCb_fo34zoHiczhOsP-xP7AsFTGcmdNBqSxMocw7B9WHZdJPXXi2anWHqWxS52J1thJK-V5bcQLruIgwEb1agz9LkAi65zed-O_u9ZzhlTDuWkyLuRn3krwh-ir5uz49c7ztZLTrNMV5ZvnelVQYXBSA2zm8MzO?purpose=fullsize)
+
+![Payment Success Receipt by Arnold Siagian on Dribbble](https://images.openai.com/static-rsc-4/5ImPaEUiXzHvnlfyVYjdI2frzYwhfVaKJrtijYQzn64KidVCgYkfV-2yanF5A-bn6c3P62qmLYspoXytBMBH55Dvnd5g7zTEK6YiYHizWSF6mra42Un9ub4GKtZndyGZg8oYkoQEAZcHwqp4JIHOqB60aYzw_-RJGkMPHDJ-87keSCO84QK3TYgPn2DPTild?purpose=fullsize)
+
+![Paano gamitin ang mga services ng GCash Pera Outlet – GCash Help Center](https://images.openai.com/static-rsc-4/cHxKDTO6Q72_fcg8lG7Ru1nCd7Ho29qTZExwjZol20EmeIUOhOjsl5ERvVBpZRgj22WPE3U4YjKy7JxawMhUTTBQzNMuez4HS6mqJ2fAtngF6SPYQnhBxFzDTxWpHROsqzpXKPf6_XhqDMiPYU4Von7uFM3IsYv5zt_cPbyWbTo2HbxF59C-_gk8E6tWL7FP?purpose=fullsize)
+
+![Lumo - Fintech Mobile app by Wuraola Olaibi](https://images.openai.com/static-rsc-4/O4nRo2NlVTPOgigZ5viS3MPEUOZG9kZtXV-pdsyUa_Wom4uSBiCrdSnCbGLbJ0_2BMLJg-AxmwQwxrXPVXjBQJZF1FuhTmuAzT36MydMYW0QDtfzAO0yHWQdUXzbdbJsbSk93G_g2AUcnSiyrs1LKwg9PMNoddCKOalicX0QlRw25_TbL_Bf4z7zISoB4N-3?purpose=fullsize)
+
+![Browse thousands of Receipt List images for design inspiration | Dribbble](https://images.openai.com/static-rsc-4/GAMD6p5vQQtByauvw-RBTEfTOMKih1Lhm5REFl2d5dFCXrM49-jhNaHFERSkjww-NVQrShPvTJ8mcMoLwu0tCuulXFrrMy-e3Gz_10vfBaGAXYAH_lAxPwpvTx29rytSLOEVAsDcKD6wNcoQtb_NsIfGv34I3fdTFnOmj3Q7h9g1zIyjZNd4Pua1k8nnjFRg?purpose=fullsize)
+
+![Transaction details UI design by tobi jones on Dribbble](https://images.openai.com/static-rsc-4/VF2-gCVwzUOYj0r2CP5PI2dlsD1pnBYRrkFxUeT43yHPEXcXnGgYbZNR5NQguFmV8R_RcSqZiSMTAEUJLnljBPSJJW6OxBXsZIzZnUP__a_z0HAYkftUn4vqOgq9O2DlnxG6mAOYRHyup-CNlEnlSVm_LrcUy6LH4l0h3R7svzCYeiFRGWRL6j-wHKac0Ojc?purpose=fullsize)
+
+![Printer & Struk | Panduan Bisakasir](https://images.openai.com/static-rsc-4/DqRJNJIYeTTOnmpRZp5IapNx7RxY_hH6GkqLAlXgg4PGmQtEv7mGBgAValbftbTBb0G8uE7f67AveuGIaVlT0fkvoZPDknLseAfZ6NnR-qMcs4j6GuGrQ3aPAICgnD4f2cYJUjJWZAjVn7k9b_W7hPdRHhmgUHqSMLYpHSbmsAxNUox0THG0eyFmGVjZmBBz?purpose=fullsize)
+
+![Ripple Pay - Digital Wallet Mobile App Figma Template by binary-vines](https://images.openai.com/static-rsc-4/8z3YC7rKiI7rG05OpAeKjccr8n17HHh7YCSWVlb2NjywjW1bWauuvsVmrR51DVZjaIQ01scjVQ77IVoD87mzYKIWywSQdA65PDJpM9sFGA0d9yfvnTGDQ-9dUrMi-c_JjqbA9a8ki6sQMWEVFBP7B39DEKPFrXkiXkp3xZ-hob7TjBU21bcFoRPDSREgqSfR?purpose=fullsize)
+
+![viüMi](https://images.openai.com/static-rsc-4/NiVUjl8igpGTRthD8Re9tsGAPpRhPELi1wZ1Zbt6BHTq4NckP8VoMVuyUp8py3jzNlQxP39N9uijZfLaCaEqGGSGauzokdLHVbYa81dL7HmIe_xjMQ8nkbmnaaVeSksaP9p0cdqTIN7AEsk1nD0bw2pE0FmAxXRdLm_aKgX_S3LN8sF-twm9M7bYdVhTUhFP?purpose=fullsize)
+
+![How do I close an additional account?  | Tide Germany](https://images.openai.com/static-rsc-4/_1I9hGiPBiYt2JxeZuFweNYcyfPUh1AiIZvy8lei9IIwsbqUVoQMWvqnSkQ1yUzDiRK3cB5Jh7Oxj6nXVdzn8vuMvy2vHLMjy1EKtDC7uDQc9NLNn51A-xzrkcJhqGzFsvPrGVj_I4BCoo3Qpn_NNUZ2MCOuSTn8Q8Nh13L5gqDXik_J8ehVrKr6FgKSKpX2?purpose=fullsize)
+
+![Payment Receipt designs, themes, templates and downloadable graphic elements on Dribbble](https://images.openai.com/static-rsc-4/rWHjmqu9BGUXkrZm-00119DLlxWD4R_Ycj568RcTMK9Aw3OqO9B58HV-sjriP7-wHo7ONoiZmUkiOt_RC9mNpfgzNGbOQMrL_FUHQWLKpX7czGbKLDaiRewxCzCUMMY60wOmIB_v1vTDt-6-14klbZBuIcK5C7VBSuxVtVb7l8Ar34HxM0O-oHyzmZSRcag-?purpose=fullsize)
+
+Setiap transaksi mempunyai detail lengkap:
+
+| Informasi    | Keterangan                    |
+| ------------ | ----------------------------- |
+| ID transaksi | Referensi unik                |
+| Produk       | Nama produk                   |
+| Tujuan       | Nomor pelanggan/tujuan        |
+| Pengguna     | Pemilik transaksi             |
+| Harga dasar  | Harga produk                  |
+| Harga jual   | Harga yang ditagihkan         |
+| Admin        | Biaya tambahan                |
+| Total        | Total pembayaran              |
+| Provider     | H2H yang digunakan            |
+| SN/Ref       | Nomor referensi jika tersedia |
+| Status       | Pending, sukses, gagal        |
+| Waktu        | Dibuat dan diperbarui         |
+| Saldo        | Sebelum dan sesudah           |
+| Catatan      | Informasi tambahan            |
+
+Tambahkan tombol:
+
+* Cetak struk.
+
+* Simpan PDF.
+
+* Simpan gambar.
+
+* Bagikan struk.
+
+* Salin ID transaksi.
+
+* Hubungi bantuan.
+
+Pengaturan harga lokal: pengguna boleh mengubah harga tampilan pada template struk reseller. Simpan preferensi tersebut di LocalStorage untuk Custom Page atau DataStore untuk tampilan native. Jangan pernah mengubah nominal invoice asli atau saldo backend.
+
+### D. Custom Page dan SFR Daget
+
+![Coinbase Wallet Claim Links](https://images.openai.com/static-rsc-4/WauMcaG6UZZKP1cXO9DJJ3itXNJNFKe0xcVLNUuzqWeUHFfnp46JtctzU5E2r4l1f_Jww7duhPK5fgtEKhiFb8CgPHzsNDM_z_KUcO-k3ypPqFVJEEqEi4NjvgpGqoINXlhA-_vPg1y1SEe89WtWzO1lmlpSXff-TJEVDk1luhYPxEsw5lWpdpAhOtIjdxpt?purpose=fullsize)
+
+![Ecomiq – Designing, Setting Up, and Publishing with Site Builder by Bagus Fikri for Fikri Studio on Dribbble](https://images.openai.com/static-rsc-4/NycdeTppuTAZxMOfDSjuV0nyzFz32MK35RP3qT5ar4AE318KxtORvM3CIH1G5ztzGWWtkVVtTDjTnjyW3n0SFasBDKJOVt9QtFO67UD9ti4OWcDnfw49_Dpj8BBnh0n4z5s9c2e2D9_iLOyH0nvGXN9EXitGabXvAtCOgWRuOI7TQzJNAA953DrAou1MJTHP?purpose=fullsize)
+
+![Vent App – Claim Station Mobile by Stefan Tosic for bazen. on Dribbble](https://images.openai.com/static-rsc-4/xhwsHk_DFR6i_O0c1i7dNUez_3w1yZqiw4_11_kAQNuhOw9w08ymQHMNJd6_evjpF_rXdGXB40Bv_I7ZTKqFLjs4utx1s2iU5PRARwvqYskjysKcWtceW5hjtfYvh56fZ2QTTKDUuZ0aQVpSv2Je93Xem_khSyOLxP4NzT4PUiv-PnX_ILw0Ev2SqqDJxmEy?purpose=fullsize)
+
+![How we organized a no-code dashboard on Direcutal | Directual blog](https://images.openai.com/static-rsc-4/ld_toW9g6FD4KD_-9fXSzKHYuz1o2II-cknnmyO0BaR5WegkNAWEZjfQXYdTaB4ON4D7dF9mgnUQHTq9D5eF5WAmMX1W0Nnetl68CvgjgJqenJSLwpqn-fo8NbfIg7AprO8oHgfI0ZBLiAwPuuC3FrAN25caHYevI228oFT96RQ6s5SqQV3XZxR5ql6kbkVu?purpose=fullsize)
+
+![International Transfers | Revolut Business](https://images.openai.com/static-rsc-4/6h1cRslT-O0WPJVUeOQqygbJ5mkN3pU9xRX-kdUJv6D6mNYIDZ8XRxgI9IpXE2QEFP1Y3ARnh6dzqpBQHVvjLYIKanq4zoyYwEfh_AFUnTR-CctAtv-C3Zt6SGtAXLuRlDqd8NxYDEpmE2yc0Uxeqzb72cwafZhgv3jMkHbJQtt0n0HJkFCfgA-oLu2R9uXe?purpose=fullsize)
+
+![Screenshots - Custom Pages - HumHub Marketplace](https://images.openai.com/static-rsc-4/2fF01dw3PXvCyhYrrb_G9ETSnSJixiHfvKOC-jdm3jMPRTyhBP6Au4mtZqM8jqw9pW_7SWRfo1kHUlsLLicuKbvGo0YG8qYA87sX8mXrsDK2TZ5PWEg7g9y54cm-_31cLUCjLvyib4ZKz4t_hlTd40st7_3Pa7EidC2GKJUggT2C3W8CirM5lnQQR9xKlj_Y?purpose=fullsize)
+
+![Greenbox - Crypto Giveaway tool by Bitmama](https://images.openai.com/static-rsc-4/SbMuimFbindXDImmHsAnA1L0jXgGnBt2YORvTqzfzj-02SJ7oF3EEhiQ_Ubr3M-IXRBD4uvJoR2W5hxhmakVfs_aaziDNlyGxZYMfwcqUNVHihtGgvYXX2TaNkdK0fmWe9Sj-CvyKgWZhDF5wvUVU_0ETWA8p2fk5kQ13gvUgRXLm14crDgz6vkKEUyEa8l9?purpose=fullsize)
+
+![](https://images.openai.com/static-rsc-4/buIZWV6L5q9ipMKdVIF-PUQpzrk2SeYUfvEmJYfaaQgYCY1cWJAb5sGFRuHZ2YcSH5qKJAR7X73SV9owDwRKswI0_-zeLFoFfEQNcd3cSa-e2zU6IYJRCgNyz3K7fYG9WBQpLoan03jaHe4NQuar7VaaBe9l1CdkbRB9ounlK7p3GDPRI_qkW3U2t4ek3ISa?purpose=fullsize)
+
+![Paano mag-claim ng International Remittance sa PalawanPay? – Customer Care Portal](https://images.openai.com/static-rsc-4/BULDeB2zLllX9VRBti6mu5_HKddFrsfSDXhsqqrp3jrzmfTzwe6BXQV_QdJBurW8CyqaWkowvK6kVZKPySx7c5AiZq5MdSpHMn2w542zYEOmi2W8hLqqympFfeQCp6oGFz0ZMmLbymESlE-KhUk0BSPTxqsr2qvhchxQ_zqQhNOfWd4DfRqBblMibYRRna-w?purpose=fullsize)
+
+![LBank Crypto Gift User Guide | LBank](https://images.openai.com/static-rsc-4/54QFysJCZbgLCScAMk85MNZZnWZun1h7IeyrKHib6Jt_e3oKczq_G1ZOv8_KOaWUxAHJK5knh1fQBQZedtnjX8DKMTF1pNohSKlXDi3xj06NcaLs5-l3VmzYsOZnauJR-70iK-wJ7n-eVy1IQSIpLmuX2wXmtLFb3SATilTquhK-nVKsm_zxryFW8ozNdeqJ?purpose=fullsize)
+
+![Page Builder - Projekt X](https://images.openai.com/static-rsc-4/1Cp1gLwODmaHZU5ESKu6EXG7b2JHI8K1fR1BhTCnACHcezykeJDOrTbCpVS9Ml0ApnTip33bWemA6ShAZR8sbMJylXbpFry0O_KV-Ld4E-26KwwsaLfwhvsoQIa8O77m0BetgN0f4LTVqzbNXLdGrnZz83jBgGkACcvXQFRZ652RePBvq0J2xL762ojtXXUU?purpose=fullsize)
+
+Tambahkan kemampuan:
+
+* Footer berbeda untuk setiap Custom Page.
+
+* Footer global sebagai default.
+
+* Pengaturan header dan footer terpisah.
+
+* Custom CSS dan JavaScript.
+
+* Template halaman siap pakai.
+
+* Preview langsung.
+
+* Draft dan publikasi.
+
+* Versioning dan rollback.
+
+* Pengaturan akses guest/member/admin.
+
+* Pengaturan navigasi halaman.
+
+* API untuk menampilkan data Daget.
+
+* API pembuatan Daget melalui backend.
+
+* Riwayat klaim Daget.
+
+* Batas klaim dan masa aktif.
+
+* Pengaturan tampilan SFR Daget.
+
+* QR dan tautan berbagi.
+
+* Halaman klaim yang responsif.
+
+### E. Aturan pembayaran otomatis
+
+Alur yang saya rekomendasikan:
+
+Pengguna membuat permintaan top-up
+
+Server memeriksa invoice pending
+
+Masih pending
+
+Ditolak
+
+Tampilkan invoice lama dan tombol lanjutkan pembayaran.
+
+Sudah final
+
+Boleh lanjut
+
+Buat invoice baru jika memenuhi aturan.
+
+MotaZR Direct Payment
+
+POST /api/payment
+
+Webhook diverifikasi dan invoice direkonsiliasi
+
+Saldo ditambahkan tepat satu kali
+
+Aturan status:
+
+| Status    | Boleh membuat pembayaran baru?       |
+| --------- | ------------------------------------ |
+| Pending   | Tidak                                |
+| Paid      | Ya                                   |
+| Expired   | Ya, setelah status dikonfirmasi      |
+| Cancelled | Ya, setelah pembatalan terkonfirmasi |
+| Failed    | Ya, setelah kegagalan dipastikan     |
+
+Jangan hanya mengubah status lokal menjadi cancelled lalu langsung membuka invoice baru. Pembatalan harus dikonfirmasi melalui endpoint resmi MotaZR `POST /api/payment/{uuid}/cancel`. Dokumentasi juga menjelaskan bahwa invoice dengan `client_ref` sama akan mengembalikan pembayaran sebelumnya, bukan membuat pembayaran kedua. Dokumentasi API · MotaZR
+
+### 4\. Sistem keamanan yang disarankan
+
+Arsitektur keamanan Skyzz Pedia
+
+Android APK
+
+Login, session, device identity, Play Integrity
+
+Cloudflare
+
+WAF, rate limiting, bot protection, proxy
+
+PHP Security Gateway
+
+Authentication, authorization, nonce, integrity verification
+
+MySQL
+
+Saldo dan transaksi
+
+MotaZR
+
+Pembayaran langsung
+
+Semua komunikasi eksternal dan rahasia gateway dikelola backend PHP di hosting cPanel.
+
+### Proteksi yang harus diterapkan
+
+| Lapisan               | Teknologi                              |
+| --------------------- | -------------------------------------- |
+| Perlindungan aplikasi | Google Play Integrity                  |
+| Deteksi modifikasi    | Signature verification dan anti-tamper |
+| Autentikasi           | Session/token berumur pendek           |
+| API sensitif          | Nonce dan anti-replay                  |
+| Perlindungan web      | Cloudflare WAF                         |
+| Pembatasan request    | Rate limiting                          |
+| CAPTCHA               | Cloudflare Turnstile                   |
+| CAPTCHA alternatif    | reCAPTCHA v3                           |
+| Proteksi database     | PDO prepared statements                |
+| Pembayaran            | HMAC-SHA256 dan idempotency            |
+| API admin             | CSRF dan role-based access             |
+| Rahasia               | Secret disimpan di server              |
+
+Jangan wajibkan dua CAPTCHA pada setiap request. Gunakan Turnstile pada formulir yang berisiko dan reCAPTCHA v3 sebagai alternatif atau mekanisme risk scoring. Verifikasi token CAPTCHA harus dilakukan oleh PHP ke layanan penyedia.
+
+### Bagaimana membuat server hanya menerima APK resmi?
+
+Tidak ada autentikasi APK yang 100% tidak bisa ditiru. Namun, kamu bisa menerapkan:
+
+* Verifikasi package name dan sertifikat aplikasi.
+
+* Google Play Integrity di server, bukan hanya pemeriksaan lokal.
+
+* Challenge nonce yang terikat pada request.
+
+* Token sesi pengguna yang berumur pendek.
+
+* Device registration dan pencabutan perangkat.
+
+* Pemeriksaan request signature untuk mencegah replay.
+
+* Pembatasan endpoint berdasarkan role dan hak akses.
+
+* Pemantauan perangkat dan aktivitas mencurigakan.
+
+Jangan gunakan `X-App-Id`, `User-Agent`, atau API key statis sebagai bukti keaslian APK.
+
+Cloudflare tanpa VPS: tetap memungkinkan. Gunakan cPanel PHP, MySQL, cURL, Cloudflare DNS Proxy, WAF dan aturan firewall yang tersedia pada hosting. Pastikan akses langsung ke origin dibatasi melalui firewall hosting jika fasilitasnya tersedia. Jangan sekadar memeriksa header Cloudflare.
+
+Tidak perlu membuat server Node.js, Docker, atau VPS untuk arsitektur ini.
+
+### 5\. MASTER PROMPT — Upgrade Total Skyzz Pedia
+
+Berikut prompt utama yang bisa langsung diberikan kepada AI coding agent yang menerima ZIP proyek tersebut.
+
+SKYZZ PEDIA — ULTIMATE UPGRADE
+
+Master Prompt
+
+Prompt untuk audit, rekonstruksi, pengembangan, keamanan, UI/UX, dan integrasi backend.
+
+ Salin Master Prompt Lengkap
+
+### 6\. Contoh implementasi Custom Page Mutasi
+
+Ini gambaran cara memanggil endpoint yang sudah tersedia dalam dokumentasi proyek.
+
+Contoh Custom Page
+
+```html
+<div class="mutasi-container">
+  <h2>Mutasi Saldo</h2>
+
+  <div class="saldo-card">
+    <span>Aktivitas Saldo</span>
+    <h3>Riwayat Mutasi</h3>
+  </div>
+
+  <div id="mutasi-list">
+    Memuat data...
+  </div>
+</div>
+
+<script>
+function onMutasiLoaded(raw) {
+    const result = JSON.parse(raw);
+    const container =
+        document.getElementById('mutasi-list');
+
+    if (!result.success) {
+        container.innerHTML =
+          '<p>Gagal mengambil mutasi.</p>';
+        return;
+    }
+
+    const items = result.data.items || [];
+
+    if (!items.length) {
+        container.innerHTML =
+          '<p>Belum ada mutasi saldo.</p>';
+        return;
+    }
+
+    container.innerHTML = items.map(item => `
+      <div class="mutasi-item">
+        <b>${item.description || 'Mutasi Saldo'}</b>
+        <p>${item.type}</p>
+        <strong>
+          ${Number(item.amount).toLocaleString('id-ID')}
+        </strong>
+      </div>
+    `).join('');
+}
+
+Skyzz.api(
+  "GET",
+  "/wallet/history?type=all",
+  "",
+  "onMutasiLoaded"
+);
+</script>
+```
+
+Catatan: nama field response di atas perlu dicocokkan dengan response aktual `/wallet/history` sebelum dipasang. Semua teks dari API harus di-escape sebelum dimasukkan ke HTML, dan tampilan saldo harus mengikuti data backend.
+
+### 7\. Cara mengerjakannya agar tidak merusak proyek
+
+Saya menyarankan urutan pengerjaan berikut.
+
+* Tahap 1 — Backup dan audit
+
+    Simpan ZIP asli, database, konfigurasi, dan signing key. Buat laporan semua file dan dependency.
+
+* Tahap 2 — Perbaikan backend
+
+    Prioritaskan webhook MotaZR, idempotency, saldo, invoice pending, validasi Cloudflare, dan API.
+
+* Tahap 3 — Perbaikan Android
+
+    Rapikan navigasi, Custom Page bridge, riwayat, detail transaksi, dan struk.
+
+* Tahap 4 — Custom Page
+
+    Buat halaman Mutasi Saldo, footer kustom, template detail, dan SFR Daget.
+
+* Tahap 5 — Keamanan
+
+    Konfigurasi Cloudflare, Play Integrity, CAPTCHA, autentikasi, dan pembatasan API.
+
+* Tahap 6 — Pengujian
+
+    Tes pembayaran, callback berulang, invoice pending, transaksi bersamaan, dan regresi fitur lama.
+
+* Tahap 7 — Deployment
+
+    Migrasi database, upload ke cPanel, konfigurasi cron, build APK, dan pengujian produksi.
+
+### Checklist sebelum rilis
+
+Checklist pengujian Skyzz Pedia
+
+0/15 selesai
+
+Webhook MotaZR menggunakan signature resmi dan lolos pengujian
+
+Invoice pending tidak dapat diduplikasi
+
+Saldo hanya dikreditkan satu kali
+
+Mutasi saldo terpisah dari riwayat PPOB
+
+Custom Page mutasi berhasil mengambil data backend
+
+Detail transaksi lengkap dan struk bisa dicetak
+
+Harga reseller hanya mengubah tampilan lokal
+
+Footer Custom Page dapat diatur per halaman
+
+SFR Daget terintegrasi dengan API
+
+Cloudflare origin protection sudah diuji
+
+Play Integrity diverifikasi server
+
+Turnstile/reCAPTCHA diverifikasi server
+
+Seluruh API lama yang masih dipakai tetap kompatibel
+
+APK berhasil dibangun dan diuji
+
+Backup dan rollback tersedia
+
+Reset checklist
+
+Kesimpulan: ZIP kamu sebenarnya sudah mempunyai fondasi yang cukup besar. Jangan sampai AI menghapus 117 file proyek yang ada lalu menggantinya dengan aplikasi baru yang hanya memiliki tampilan bagus tetapi fitur backend-nya tidak berfungsi.
+
+Prioritas paling penting menurut hasil pemeriksaan saya adalah memperbaiki verifikasi webhook MotaZR, perlindungan Cloudflare, pencegahan invoice ganda, lalu menyempurnakan pemisahan Mutasi Saldo dan Riwayat Transaksi.
+
+Dokumentasi yang menjadi acuan integrasi:
+
+* [MotaZR Direct Payment](https://app.motazr.com/dokumentasi/direct-payment?utm_source=chatgpt.com)
+
+* [MotaZR Security dan Webhook Signature](https://app.motazr.com/dokumentasi/keamanan?utm_source=chatgpt.com)
+
+* [MotaZR Webhook Events](https://app.motazr.com/dokumentasi/webhook?utm_source=chatgpt.com)
+
+Saran saya: gunakan master prompt di atas dengan ZIP asli sebagai input, dan wajibkan AI menghasilkan file proyek lengkap yang sudah diperbaiki, bukan sekadar laporan atau kode contoh.
+ 
+ \* X-App-Id, X-App-Package, X-App-Signature, X-Cert-Zip-Sha256, X-Security-Flags, X-Tracer-Pid, X-Request-Timestamp, dan X-Request-Nonce bisa langsung disalin atau dipalsukan menggunakan curl atau script bot di luar aplikasi.
+ \* Nilai X-Security-Flags bisa dikosongkan dan X-Tracer-Pid bisa diisi 0 agar terlihat seperti perangkat bersih.
+2. Device UUID Tidak Terikat Perangkat (Rawan Fake Register / Tuyul)
+Pada bs1.J(), X-Device-Uuid hanya dibuat dari UUID.randomUUID() dengan prefix AND- lalu disimpan di SharedPreferences.
+ \* Penyerang cukup mengganti string X-Device-Uuid secara acak di setiap request untuk melewati limitasi jumlah akun per perangkat.
+3. Play Integrity Bersifat Fail-Open di Sisi Klien
+Pada bs1.a(), pengambilan token Play Integrity dibungkus blok try { ... } catch (Throwable unused) {} dan hanya berjalan jika play\_integrity\_project\_number > 0. Di bs1.g(), header X-Play-Integrity-Token, X-Integrity-Challenge, dan X-Integrity-Request-Hash tetap dikirim meskipun nilainya kosong.
+ \* Celah kritis: Jika server /auth/register tidak melakukan validasi wajib (strict enforcement) terhadap token Play Integrity dan kecocokan challenge/requestHash, bot bisa langsung menembak /auth/register tanpa Play Integrity sama sekali.
+4. Obfuscation Endpoint Mudah Dibalik
+Semua path API di pw0.java (termasuk pw0.A = /auth/register, pw0.p = /auth/refresh, pw0.q = /security/challenge) hanya di-XOR menggunakan dua array statis pw0.f dan pw0.g. Kunci enkripsi cache lokal di pw0.n() juga dibentuk secara deterministik dari domain dan device\_uuid.
+5. Tidak Ada Certificate Pinning
+Constructor bs1 sudah memblokir proxy (Proxy.NO\_PROXY) dan hanya mempercayai CA sistem (system:), tetapi belum memasang CertificatePinner. Di perangkat root/emulator dengan Frida, traffic tetap bisa disadap dengan mudah.
+Rekomendasi Perbaikan Prioritas (Sisi Server):
+Karena semua validasi di sisi klien (APK) pada dasarnya bisa dilewati dengan menembak API langsung, penutupan celah paling efektif ada di backend /auth/register:
+ \* Wajibkan Play Integrity di server: Tolak request register jika X-Play-Integrity-Token kosong, tidak valid, challenge sudah pernah dipakai (replay), atau requestHash tidak cocok dengan payload register.
+ \* Validasi X-Request-Timestamp &amp; X-Request-Nonce: Tolak timestamp yang kedaluwarsa (misal > 60 detik) dan simpan nonce di Redis agar tidak bisa di-replay.
+ \* Rate Limit &amp; Verifikasi: Terapkan rate limit ketat per IP/subnet, blokir email disposable, dan wajibkan verifikasi OTP (WhatsApp/Email) sebelum akun aktif.
+Apakah kamu mau sekalian saya cek file yang memanggil pw0.A (proses form register di UI/WebView), Di Daftar Dan Login Tambahan Cloudflware Turnsile Agar Dicentang Soalnya Disitu Agar Tidak Bisa Login Ke Akun Dan Gak Ke Sistem, Cloudflware Nya Langsung Preview Webview Gitu, Memproses selama 58s
+
+Saya akan arahkan ini menjadi proyek upgrade total Skyzz Pedia, bukan sekadar menambahkan beberapa fitur atau mempercantik tampilan.
+
+Ada beberapa hal penting yang harus menjadi dasar pengerjaannya:
+
+* Seluruh fitur lama dipertahankan. File yang hilang harus diidentifikasi, direkonstruksi, dan diintegrasikan kembali tanpa menghilangkan fungsi yang sudah berjalan.
+
+* Sistem saldo dipisahkan dengan benar. Mutasi saldo memiliki halaman khusus melalui Kustom Halaman, sedangkan Riwayat Transaksi hanya menampilkan transaksi PPOB dan top-up sesuai kategorinya.
+
+* Detail transaksi dibuat lengkap. Setiap transaksi mempunyai template detail tersendiri, informasi status, nominal, waktu, referensi, dan tombol cetak struk.
+
+* Pembayaran otomatis menggunakan sistem idempotency. Invoice pending tidak boleh dibuatkan ulang selama invoice sebelumnya belum expired, dibatalkan secara sah, atau berhasil.
+
+* Keamanan backend diperkuat. Cloudflare, autentikasi, pembatasan akses, rate limiting, validasi perangkat, dan proteksi webhook harus diterapkan bersama.
+
+Satu hal yang perlu diluruskan: Tidak ada cara yang benar-benar menjamin APK tidak bisa dianalisis menggunakan JADX atau aplikasi sejenis. Obfuscation, enkripsi konfigurasi, dan native code hanya meningkatkan kesulitan analisis. Begitu pula, server tidak bisa membuktikan bahwa sebuah request benar-benar berasal dari APK resmi hanya dengan User-Agent, package name, atau API key yang ditanam di APK. Solusinya adalah autentikasi berlapis dan verifikasi integritas aplikasi, bukan mengandalkan satu rahasia di dalam APK.
+
+### 1\. Hasil pemeriksaan ZIP Skyzz Pedia
+
+Arsip yang diperiksa
+
+Terbaca
+
+### 117
+
+File dalam arsip
+
+### 30
+
+File Kotlin
+
+### 28
+
+File PHP
+
+### 3
+
+File JavaScript
+
+Seluruh file PHP yang diperiksa lolos PHP syntax lint.
+
+### Teknologi yang sebenarnya digunakan
+
+Ada satu perbedaan penting dari spesifikasi awal:
+
+| Bagian           | Teknologi dalam ZIP      |
+| ---------------- | ------------------------ |
+| Aplikasi Android | Kotlin + Jetpack Compose |
+| Backend          | PHP Native               |
+| Database         | MySQL/MariaDB            |
+| API              | REST API JSON            |
+| Tampilan dinamis | HTML, CSS, JavaScript    |
+| Hosting          | cPanel                   |
+| Pembayaran       | MotaZR Direct Payment    |
+| H2H              | OkeConnect dan Digiflazz |
+| Notifikasi       | Firebase FCM             |
+
+Jadi, ZIP ini bukan proyek Flutter. Jangan meminta AI mengubahnya menjadi Flutter secara otomatis. Itu berisiko merusak seluruh integrasi native, sistem keamanan, dan fitur yang sudah ada.
+
+### Fitur yang ternyata sudah tersedia
+
+Saya menemukan beberapa implementasi yang sudah cukup lengkap:
+
+* Custom Pages dengan editor HTML/CSS/JavaScript.
+
+* Footer HTML khusus setiap halaman dan footer default.
+
+* Custom Navigation.
+
+* Shortcode Engine.
+
+* API Open dan Closed.
+
+* Sistem saldo dan Wallet Ledger.
+
+* Riwayat mutasi saldo.
+
+* Riwayat transaksi PPOB.
+
+* Detail transaksi dan sistem struk.
+
+* Pengaturan harga reseller pada struk.
+
+* Cetak struk Android, PDF, PNG, dan Bluetooth.
+
+* MotaZR Direct Payment.
+
+* Pengamanan Play Integrity.
+
+* Deteksi root, developer mode, dan modifikasi aplikasi.
+
+* Security Risk Scoring.
+
+* Cloudflare enforcement.
+
+* Skyzz Daget.
+
+* Deep Link.
+
+* Admin Panel.
+
+* FCM.
+
+* OkeConnect dan Digiflazz.
+
+Artinya, pekerjaan terbaik adalah memperbaiki, menyempurnakan, dan menyambungkan implementasi yang ada, bukan membuat ulang semuanya dari nol.
+
+### 2\. Temuan yang harus diperbaiki terlebih dahulu
+
+1\. Verifikasi webhook MotaZR
+
+Prioritas kritis
+
+Implementasi `MotazrService::verifyWebhookSignature()` belum mengikuti format tanda tangan resmi secara tepat.
+
+Dokumentasi MotaZR menggunakan:
+
+`X-Motazr-Signature: t=TIMESTAMP,v1=SIGNATURE`
+
+HMAC dihitung menggunakan:
+
+`HMAC-SHA256(secret, timestamp + "." + raw_body)`
+
+Timestamp memiliki toleransi 300 detik. Sementara kode yang ada mencoba membaca timestamp dari header terpisah dan membandingkan signature dengan format yang berbeda. Ini berpotensi menyebabkan webhook resmi ditolak. Dokumentasi API · MotaZR +1 Perbaikan: parsing `t` dan `v1` langsung dari header, validasi timestamp, gunakan `hash_equals()`, dan gunakan secret webhook resmi.
+
+2\. Validasi nominal pembayaran
+
+Prioritas kritis
+
+Rekonsiliasi pembayaran sekarang memeriksa apakah total yang diterima tidak lebih kecil daripada nominal dasar. Pemeriksaan ini belum cukup.
+
+Perbaikan: cocokkan `uuid`, `client_ref`, `amount`, dan `total` dengan invoice yang tersimpan. Jangan mengkreditkan saldo jika nilainya berbeda.
+
+3\. Pencegahan invoice ganda
+
+Prioritas kritis
+
+Pengecekan pending sudah tersedia, tetapi pemeriksaan dan pembuatan top-up belum terlihat sebagai satu operasi yang terlindungi dari dua permintaan bersamaan.
+
+Perbaikan: gunakan locking per pengguna, transaksi database, dan idempotency key. Tangani juga kondisi koneksi terputus ketika permintaan pembuatan invoice sudah mungkin diterima MotaZR.
+
+4\. Perlindungan Cloudflare
+
+Perlu diperkuat
+
+`enforceCloudflareIfEnabled()` sekarang memeriksa keberadaan `CF-Ray` dan `CF-Connecting-IP`.
+
+Keberadaan kedua header saja belum membuktikan bahwa request melewati Cloudflare. Server perlu memverifikasi alamat `REMOTE_ADDR` terhadap rentang IP resmi Cloudflare sebelum mempercayai header tersebut.
+
+5\. Pemisahan halaman mutasi
+
+Perlu disempurnakan
+
+Endpoint `/wallet/history` dan native `WalletLedgerScreen` sudah ada.
+
+Namun, permintaan terbaru adalah agar halaman Mutasi Saldo menjadi halaman Custom Page sepenuhnya, bukan tampilan yang bercampur dalam Riwayat Transaksi.
+
+Perbaikan: jadikan halaman Custom Page `mutasi` sebagai tampilan utama dengan data tetap bersumber dari Wallet Ledger backend.
+
+Ada dua hal lain yang perlu diperhatikan:
+
+* Pengaturan harga reseller pada struk sudah memiliki implementasi. Pastikan perubahan harga hanya memengaruhi tampilan struk lokal, bukan harga transaksi dan saldo server.
+
+* Jangan menganggap masa berlaku invoice lokal sama dengan masa berlaku MotaZR. Gunakan `expires_at` dari respons MotaZR sebagai acuan. Dokumentasi MotaZR juga menyebut status `cancelled` sebagai status tersendiri. Dokumentasi API · MotaZR
+
+### 3\. Rekomendasi desain dan perubahan fitur
+
+### A. Struktur navigasi baru
+
+Saya menyarankan struktur berikut:
+
+Navigasi utama Skyzz Pedia
+
+Beranda
+
+Riwayat
+
+QRIS
+
+Rekap
+
+Profil
+
+Menu tambahan
+
+* Mutasi Saldo → membuka Custom Page `mutasi`.
+
+* Pengaturan → dipindahkan ke dalam Profil.
+
+* Detail Transaksi → halaman detail tersendiri.
+
+* Detail Top-Up → halaman detail tersendiri.
+
+* Cetak Struk → tersedia dari detail transaksi.
+
+Hilangkan header nama Skyzz Pedia dari halaman Beranda apabila hanya berfungsi sebagai judul dekoratif. Pertahankan logo atau identitas merek pada tempat yang memang diperlukan.
+
+### B. Mutasi Saldo melalui Custom Page
+
+![Crypto Wallet Mobile App: Wallet Overview & Transaction History by Keitoto  on Dribbble](https://images.openai.com/static-rsc-4/BRucC9AXB3xqKfGMiyACUSgwiRhij7_yIDGGMRNm5vwoeGv3RDaA2ntuVioJ_bDo7mL7rhRSwC3ETFwaVTxp7xPv_BBvKYexGF94hV93VeH7Fog2dhqTop6wykfR03kvalCuITXJOqXE9mjxePGigPBdeSOrfa3jZgav-Iipmje3tMjHlMLW3awDv05B9CCM?purpose=fullsize)
+
+![balé by BTN: Panduan Fitur Cashflow & Split Bill | PT Bank Tabungan Negara (Persero) Tbk](https://images.openai.com/static-rsc-4/YFQ4EwtRUAEaIbP5NaYfCXeX1t_4bAD9sqbD-J538gWxsFfOYHZf6vBzrQoUL25x6l8ps5yKEQ8RUfFiciqUStmnXhf7HeZt0pafjUMM-K9vugvNYl5W5hx6tZLPYBJ4FA1uMWfE8gijnnW5jJ0y_At66hgO2dtHuxFlDorzbgKJ1Sa6lTqEMRzhyLi6BhNN?purpose=fullsize)
+
+![UX / UI Kits Design Resources | Craftwork](https://images.openai.com/static-rsc-4/T0Cn4ScCi_PylChTqlQDi25na7NaVDxyf59kZj4HXUirl41Y23AE3yLraH8aCKDDBbE86_lh1zHrOySssB1M6EfG_T7FGXvNw6V_6wiqDil5vFSj9FUc9t12Bhsx-gLRu9V77cr0ylcoeQgrhxpp5yZlvqXVw47uHW4WGQ2mifKcCfiYmXQGlpBbp0S18333?purpose=fullsize)
+
+![Transaction Wallet Screen by Daniel Adeeri on Dribbble](https://images.openai.com/static-rsc-4/htIUcQnXkOgF_xtw6FoPBAcDulvpdBsbkBSA02lCQoOTEtSStIlc-wrUzZnU9I1WjiS29Z9wlSiGDwIVkzWBpN6fYtRb7XfQvbRL9lrZMcV-D4_l1TV_7IL5vgCY5sqEAnUtV_LaqMju6r_RMKjcf3fg6VpBo2FE8seGVHouaeh2gr0hIO3W4QP5XvZqDQ8k?purpose=fullsize)
+
+![Mitra Finpay by PT Finnet Indonesia](https://images.openai.com/static-rsc-4/6T6GEtq7U6xtn1Np74AfYqxe0uGLBj7y5gcrZlvr3H14JUMVuV6nym_Qeae8w0QWsVFjEnTLGVE_keOmZi88DaPBjBWloAtMXS6noaZIevJjDiNurEqwBjGaqVFZlaEcvuFePhpoTjvguYCVy5dtRf-TIKlwbaM7RKVeobyI3BmWnEMOrQE47dx34mwmg5t1?purpose=fullsize)
+
+![Grid Global Accounts — Lightspark](https://images.openai.com/static-rsc-4/3freqRuv29LhnGB5U-ufM2xVRR-NgzIRJSGMrIquhDG1axLSJPXt7RzwBP9xExckyjEAQAlS3L3AtCbb8YLPdH9_mgtWobp9mQ5BHx4-gIYUDacaF9kd8OYlx4NKXb9ofzIbiVtQfVlUDqNjt8KB0YivG4TpA1eLin2Nl7wnuZESCIPe6iI6tEbcUguSrzZ5?purpose=fullsize)
+
+![PosSaku - Mudahkan Usahamu!](https://images.openai.com/static-rsc-4/04o8Oh-jnfsPqFWSIp8iZWn2VZgAZbeHpNOyzgm2X_zzj-ocMapFlTyFAgFCSenmjnnTDJMWZtCAWNhKZ2oR0pcFI7TkWtNyupQ2n5teZPxJ0wrjWu_OCjWspTPpKtCFaaEHPqFNKVcCxNDImzkHQz1QCSgxHNIZvQx3XL-iVxHXQ2ek3pGOY6lk13VAfAlw?purpose=fullsize)
+
+![Digital Ledger App - Transaction Screen by Laksmi Pratiwi on Dribbble](https://images.openai.com/static-rsc-4/H-tmmSuBEkMbGfo-z63kCXPHfmfMwCSDCDA3HesWZN13LBQ5WgyFyb8_TsLqbosSrWOXXMA5COBHZYAUbxHKR8Cyb4EQmG82cD90d6Q6Bg1_nyQgC3P9onM_XksLvQF3uaex7ecTCXc2nVT7wI2dbwWktnT3Fbtsffi03I-HJrxmaGdAYKLCPNH8PcWKCRRu?purpose=fullsize)
+
+![Aplikasi Keuangan Pribadi untuk Pencatatan Pemasukan dan Pengeluaran Harian Berbasis Android - Portofolio Mahasiswa - Creative Universe](https://images.openai.com/static-rsc-4/Jk0dbxEisopihVAjA0961u0gYHuZvJx_SBTZTWPvj0nkWV75-zPtXcIXLLP4gqV-SOEzCazAIs_FYtOgByTfnnF1yfmb2MVZl1aU2cC_zTvQuujEN8R5c5RuOyH0lnCKx_nzF1d8yp2-uOGPEKGuMQlfCY_6-TxumwH3mNRrKI3B3vw7sBv2GGxdvzdYStuQ?purpose=fullsize)
+
+![](https://images.openai.com/static-rsc-4/_99JXiYwgYoN3CoM_9o69QoZPY8aLtb2JCvP9xUqGiE_CXZShvKfgkle0ruRCqifZENBVdaMRu8cFDOWkX26jUYpTsWmaYbhp6dlg6_UX18RqIGfTEuJb11YUKKh8JLOAn3u68ic7satsIJMDAJ3jrW6zBl2WdlrlFJ0PzWmFFt3R_atqsDUESoW5t8DUAUV?purpose=fullsize)
+
+![Design fintech, loan, cash app ui ux with prototype in figma by Walexdesigns | Fiverr](https://images.openai.com/static-rsc-4/8830nGEfyEDapuZyKFfQ_e6U2sM8oeFRhddP6C6r707I7y5quWAlzoxSMuLXV3DDc37fXodIh68nOeyTHjNxJ5sEpx_Q33tmq_KxvFMODXp5d2LGQIDtOEMm4iSbCJVQSyWQZomENWLWQ68e4T8Ncy5hHLQ2HtH6Z030LwXwX_2T5e0UBcnyAWykQYeNKiKo?purpose=fullsize)
+
+![Τι είναι ο ΙΒΑΝ και πού τον βρίσκω; – payzy | Συχνές ερωτήσεις](https://images.openai.com/static-rsc-4/lirFYR-3v7y_-mbMh61CVYfUSh0MMRQ7EdLiXbL-yFzqCbMn_uLyEkYeBzhgPOFLF1a6KbaG01FpDuXE0UJ1xxFJORi20rIbI8OtX48kGYMirP_CeJOYXImZKlrgDQzMu9ObXyZqYp78QZaSqkiykOhM_cMyPYT-ToGu2yybLzodGc2y3mnIc5Mp4GTnsRGz?purpose=fullsize)
+
+Buat halaman:
+
+`/kustom/mutasi`
+
+Fungsinya:
+
+* Menampilkan seluruh mutasi saldo.
+
+* Filter saldo masuk dan keluar.
+
+* Filter top-up, transaksi PPOB, refund, penyesuaian admin, dan bonus.
+
+* Pencarian berdasarkan referensi.
+
+* Menampilkan saldo sebelum dan sesudah.
+
+* Detail setiap mutasi.
+
+* Pagination.
+
+* Export laporan jika diizinkan.
+
+* Refresh data.
+
+* Tampilan kosong dan loading.
+
+Penting: halaman menggunakan API Wallet Ledger yang sudah ada. Jangan membuat saldo kedua atau menyimpan saldo asli di LocalStorage.
+
+### C. Template detail transaksi
+
+![Catat Pembayaran Tunai, EDC, dan Transfer di Livin' Merchant](https://images.openai.com/static-rsc-4/QROoCJDHzLDnu2umhtIEBUVbG_4UL68qad3rJ8CQMtIJTb82qV3sB-GiVSYApuhE_BSzoBsWmTrkRd_Y_tSPVvhOz_PrrqJJuaK8b2aTb5OhFVVyHbXklEf0HJR2XiOMu93NyDaRmSkfc4gmr46q1lMnU4zs_M7pHoBXP2xH2epZnFQ2IwyCA4qTwxl-0I04?purpose=fullsize)
+
+![Lopay | Take payments your way | Payment app & POS system](https://images.openai.com/static-rsc-4/2kzXaAiuDpmoiOzeRCHj0C5M-5-qvLF5eTCb_fo34zoHiczhOsP-xP7AsFTGcmdNBqSxMocw7B9WHZdJPXXi2anWHqWxS52J1thJK-V5bcQLruIgwEb1agz9LkAi65zed-O_u9ZzhlTDuWkyLuRn3krwh-ir5uz49c7ztZLTrNMV5ZvnelVQYXBSA2zm8MzO?purpose=fullsize)
+
+![Payment Success Receipt by Arnold Siagian on Dribbble](https://images.openai.com/static-rsc-4/5ImPaEUiXzHvnlfyVYjdI2frzYwhfVaKJrtijYQzn64KidVCgYkfV-2yanF5A-bn6c3P62qmLYspoXytBMBH55Dvnd5g7zTEK6YiYHizWSF6mra42Un9ub4GKtZndyGZg8oYkoQEAZcHwqp4JIHOqB60aYzw_-RJGkMPHDJ-87keSCO84QK3TYgPn2DPTild?purpose=fullsize)
+
+![Paano gamitin ang mga services ng GCash Pera Outlet – GCash Help Center](https://images.openai.com/static-rsc-4/cHxKDTO6Q72_fcg8lG7Ru1nCd7Ho29qTZExwjZol20EmeIUOhOjsl5ERvVBpZRgj22WPE3U4YjKy7JxawMhUTTBQzNMuez4HS6mqJ2fAtngF6SPYQnhBxFzDTxWpHROsqzpXKPf6_XhqDMiPYU4Von7uFM3IsYv5zt_cPbyWbTo2HbxF59C-_gk8E6tWL7FP?purpose=fullsize)
+
+![Lumo - Fintech Mobile app by Wuraola Olaibi](https://images.openai.com/static-rsc-4/O4nRo2NlVTPOgigZ5viS3MPEUOZG9kZtXV-pdsyUa_Wom4uSBiCrdSnCbGLbJ0_2BMLJg-AxmwQwxrXPVXjBQJZF1FuhTmuAzT36MydMYW0QDtfzAO0yHWQdUXzbdbJsbSk93G_g2AUcnSiyrs1LKwg9PMNoddCKOalicX0QlRw25_TbL_Bf4z7zISoB4N-3?purpose=fullsize)
+
+![Browse thousands of Receipt List images for design inspiration | Dribbble](https://images.openai.com/static-rsc-4/GAMD6p5vQQtByauvw-RBTEfTOMKih1Lhm5REFl2d5dFCXrM49-jhNaHFERSkjww-NVQrShPvTJ8mcMoLwu0tCuulXFrrMy-e3Gz_10vfBaGAXYAH_lAxPwpvTx29rytSLOEVAsDcKD6wNcoQtb_NsIfGv34I3fdTFnOmj3Q7h9g1zIyjZNd4Pua1k8nnjFRg?purpose=fullsize)
+
+![Transaction details UI design by tobi jones on Dribbble](https://images.openai.com/static-rsc-4/VF2-gCVwzUOYj0r2CP5PI2dlsD1pnBYRrkFxUeT43yHPEXcXnGgYbZNR5NQguFmV8R_RcSqZiSMTAEUJLnljBPSJJW6OxBXsZIzZnUP__a_z0HAYkftUn4vqOgq9O2DlnxG6mAOYRHyup-CNlEnlSVm_LrcUy6LH4l0h3R7svzCYeiFRGWRL6j-wHKac0Ojc?purpose=fullsize)
+
+![Printer & Struk | Panduan Bisakasir](https://images.openai.com/static-rsc-4/DqRJNJIYeTTOnmpRZp5IapNx7RxY_hH6GkqLAlXgg4PGmQtEv7mGBgAValbftbTBb0G8uE7f67AveuGIaVlT0fkvoZPDknLseAfZ6NnR-qMcs4j6GuGrQ3aPAICgnD4f2cYJUjJWZAjVn7k9b_W7hPdRHhmgUHqSMLYpHSbmsAxNUox0THG0eyFmGVjZmBBz?purpose=fullsize)
+
+![Ripple Pay - Digital Wallet Mobile App Figma Template by binary-vines](https://images.openai.com/static-rsc-4/8z3YC7rKiI7rG05OpAeKjccr8n17HHh7YCSWVlb2NjywjW1bWauuvsVmrR51DVZjaIQ01scjVQ77IVoD87mzYKIWywSQdA65PDJpM9sFGA0d9yfvnTGDQ-9dUrMi-c_JjqbA9a8ki6sQMWEVFBP7B39DEKPFrXkiXkp3xZ-hob7TjBU21bcFoRPDSREgqSfR?purpose=fullsize)
+
+![viüMi](https://images.openai.com/static-rsc-4/NiVUjl8igpGTRthD8Re9tsGAPpRhPELi1wZ1Zbt6BHTq4NckP8VoMVuyUp8py3jzNlQxP39N9uijZfLaCaEqGGSGauzokdLHVbYa81dL7HmIe_xjMQ8nkbmnaaVeSksaP9p0cdqTIN7AEsk1nD0bw2pE0FmAxXRdLm_aKgX_S3LN8sF-twm9M7bYdVhTUhFP?purpose=fullsize)
+
+![How do I close an additional account?  | Tide Germany](https://images.openai.com/static-rsc-4/_1I9hGiPBiYt2JxeZuFweNYcyfPUh1AiIZvy8lei9IIwsbqUVoQMWvqnSkQ1yUzDiRK3cB5Jh7Oxj6nXVdzn8vuMvy2vHLMjy1EKtDC7uDQc9NLNn51A-xzrkcJhqGzFsvPrGVj_I4BCoo3Qpn_NNUZ2MCOuSTn8Q8Nh13L5gqDXik_J8ehVrKr6FgKSKpX2?purpose=fullsize)
+
+![Payment Receipt designs, themes, templates and downloadable graphic elements on Dribbble](https://images.openai.com/static-rsc-4/rWHjmqu9BGUXkrZm-00119DLlxWD4R_Ycj568RcTMK9Aw3OqO9B58HV-sjriP7-wHo7ONoiZmUkiOt_RC9mNpfgzNGbOQMrL_FUHQWLKpX7czGbKLDaiRewxCzCUMMY60wOmIB_v1vTDt-6-14klbZBuIcK5C7VBSuxVtVb7l8Ar34HxM0O-oHyzmZSRcag-?purpose=fullsize)
+
+Setiap transaksi mempunyai detail lengkap:
+
+| Informasi    | Keterangan                    |
+| ------------ | ----------------------------- |
+| ID transaksi | Referensi unik                |
+| Produk       | Nama produk                   |
+| Tujuan       | Nomor pelanggan/tujuan        |
+| Pengguna     | Pemilik transaksi             |
+| Harga dasar  | Harga produk                  |
+| Harga jual   | Harga yang ditagihkan         |
+| Admin        | Biaya tambahan                |
+| Total        | Total pembayaran              |
+| Provider     | H2H yang digunakan            |
+| SN/Ref       | Nomor referensi jika tersedia |
+| Status       | Pending, sukses, gagal        |
+| Waktu        | Dibuat dan diperbarui         |
+| Saldo        | Sebelum dan sesudah           |
+| Catatan      | Informasi tambahan            |
+
+Tambahkan tombol:
+
+* Cetak struk.
+
+* Simpan PDF.
+
+* Simpan gambar.
+
+* Bagikan struk.
+
+* Salin ID transaksi.
+
+* Hubungi bantuan.
+
+Pengaturan harga lokal: pengguna boleh mengubah harga tampilan pada template struk reseller. Simpan preferensi tersebut di LocalStorage untuk Custom Page atau DataStore untuk tampilan native. Jangan pernah mengubah nominal invoice asli atau saldo backend.
+
+### D. Custom Page dan SFR Daget
+
+![Coinbase Wallet Claim Links](https://images.openai.com/static-rsc-4/WauMcaG6UZZKP1cXO9DJJ3itXNJNFKe0xcVLNUuzqWeUHFfnp46JtctzU5E2r4l1f_Jww7duhPK5fgtEKhiFb8CgPHzsNDM_z_KUcO-k3ypPqFVJEEqEi4NjvgpGqoINXlhA-_vPg1y1SEe89WtWzO1lmlpSXff-TJEVDk1luhYPxEsw5lWpdpAhOtIjdxpt?purpose=fullsize)
+
+![Ecomiq – Designing, Setting Up, and Publishing with Site Builder by Bagus Fikri for Fikri Studio on Dribbble](https://images.openai.com/static-rsc-4/NycdeTppuTAZxMOfDSjuV0nyzFz32MK35RP3qT5ar4AE318KxtORvM3CIH1G5ztzGWWtkVVtTDjTnjyW3n0SFasBDKJOVt9QtFO67UD9ti4OWcDnfw49_Dpj8BBnh0n4z5s9c2e2D9_iLOyH0nvGXN9EXitGabXvAtCOgWRuOI7TQzJNAA953DrAou1MJTHP?purpose=fullsize)
+
+![Vent App – Claim Station Mobile by Stefan Tosic for bazen. on Dribbble](https://images.openai.com/static-rsc-4/xhwsHk_DFR6i_O0c1i7dNUez_3w1yZqiw4_11_kAQNuhOw9w08ymQHMNJd6_evjpF_rXdGXB40Bv_I7ZTKqFLjs4utx1s2iU5PRARwvqYskjysKcWtceW5hjtfYvh56fZ2QTTKDUuZ0aQVpSv2Je93Xem_khSyOLxP4NzT4PUiv-PnX_ILw0Ev2SqqDJxmEy?purpose=fullsize)
+
+![How we organized a no-code dashboard on Direcutal | Directual blog](https://images.openai.com/static-rsc-4/ld_toW9g6FD4KD_-9fXSzKHYuz1o2II-cknnmyO0BaR5WegkNAWEZjfQXYdTaB4ON4D7dF9mgnUQHTq9D5eF5WAmMX1W0Nnetl68CvgjgJqenJSLwpqn-fo8NbfIg7AprO8oHgfI0ZBLiAwPuuC3FrAN25caHYevI228oFT96RQ6s5SqQV3XZxR5ql6kbkVu?purpose=fullsize)
+
+![International Transfers | Revolut Business](https://images.openai.com/static-rsc-4/6h1cRslT-O0WPJVUeOQqygbJ5mkN3pU9xRX-kdUJv6D6mNYIDZ8XRxgI9IpXE2QEFP1Y3ARnh6dzqpBQHVvjLYIKanq4zoyYwEfh_AFUnTR-CctAtv-C3Zt6SGtAXLuRlDqd8NxYDEpmE2yc0Uxeqzb72cwafZhgv3jMkHbJQtt0n0HJkFCfgA-oLu2R9uXe?purpose=fullsize)
+
+![Screenshots - Custom Pages - HumHub Marketplace](https://images.openai.com/static-rsc-4/2fF01dw3PXvCyhYrrb_G9ETSnSJixiHfvKOC-jdm3jMPRTyhBP6Au4mtZqM8jqw9pW_7SWRfo1kHUlsLLicuKbvGo0YG8qYA87sX8mXrsDK2TZ5PWEg7g9y54cm-_31cLUCjLvyib4ZKz4t_hlTd40st7_3Pa7EidC2GKJUggT2C3W8CirM5lnQQR9xKlj_Y?purpose=fullsize)
+
+![Greenbox - Crypto Giveaway tool by Bitmama](https://images.openai.com/static-rsc-4/SbMuimFbindXDImmHsAnA1L0jXgGnBt2YORvTqzfzj-02SJ7oF3EEhiQ_Ubr3M-IXRBD4uvJoR2W5hxhmakVfs_aaziDNlyGxZYMfwcqUNVHihtGgvYXX2TaNkdK0fmWe9Sj-CvyKgWZhDF5wvUVU_0ETWA8p2fk5kQ13gvUgRXLm14crDgz6vkKEUyEa8l9?purpose=fullsize)
+
+![](https://images.openai.com/static-rsc-4/buIZWV6L5q9ipMKdVIF-PUQpzrk2SeYUfvEmJYfaaQgYCY1cWJAb5sGFRuHZ2YcSH5qKJAR7X73SV9owDwRKswI0_-zeLFoFfEQNcd3cSa-e2zU6IYJRCgNyz3K7fYG9WBQpLoan03jaHe4NQuar7VaaBe9l1CdkbRB9ounlK7p3GDPRI_qkW3U2t4ek3ISa?purpose=fullsize)
+
+![Paano mag-claim ng International Remittance sa PalawanPay? – Customer Care Portal](https://images.openai.com/static-rsc-4/BULDeB2zLllX9VRBti6mu5_HKddFrsfSDXhsqqrp3jrzmfTzwe6BXQV_QdJBurW8CyqaWkowvK6kVZKPySx7c5AiZq5MdSpHMn2w542zYEOmi2W8hLqqympFfeQCp6oGFz0ZMmLbymESlE-KhUk0BSPTxqsr2qvhchxQ_zqQhNOfWd4DfRqBblMibYRRna-w?purpose=fullsize)
+
+![LBank Crypto Gift User Guide | LBank](https://images.openai.com/static-rsc-4/54QFysJCZbgLCScAMk85MNZZnWZun1h7IeyrKHib6Jt_e3oKczq_G1ZOv8_KOaWUxAHJK5knh1fQBQZedtnjX8DKMTF1pNohSKlXDi3xj06NcaLs5-l3VmzYsOZnauJR-70iK-wJ7n-eVy1IQSIpLmuX2wXmtLFb3SATilTquhK-nVKsm_zxryFW8ozNdeqJ?purpose=fullsize)
+
+![Page Builder - Projekt X](https://images.openai.com/static-rsc-4/1Cp1gLwODmaHZU5ESKu6EXG7b2JHI8K1fR1BhTCnACHcezykeJDOrTbCpVS9Ml0ApnTip33bWemA6ShAZR8sbMJylXbpFry0O_KV-Ld4E-26KwwsaLfwhvsoQIa8O77m0BetgN0f4LTVqzbNXLdGrnZz83jBgGkACcvXQFRZ652RePBvq0J2xL762ojtXXUU?purpose=fullsize)
+
+Tambahkan kemampuan:
+
+* Footer berbeda untuk setiap Custom Page.
+
+* Footer global sebagai default.
+
+* Pengaturan header dan footer terpisah.
+
+* Custom CSS dan JavaScript.
+
+* Template halaman siap pakai.
+
+* Preview langsung.
+
+* Draft dan publikasi.
+
+* Versioning dan rollback.
+
+* Pengaturan akses guest/member/admin.
+
+* Pengaturan navigasi halaman.
+
+* API untuk menampilkan data Daget.
+
+* API pembuatan Daget melalui backend.
+
+* Riwayat klaim Daget.
+
+* Batas klaim dan masa aktif.
+
+* Pengaturan tampilan SFR Daget.
+
+* QR dan tautan berbagi.
+
+* Halaman klaim yang responsif.
+
+### E. Aturan pembayaran otomatis
+
+Alur yang saya rekomendasikan:
+
+Pengguna membuat permintaan top-up
+
+Server memeriksa invoice pending
+
+Masih pending
+
+Ditolak
+
+Tampilkan invoice lama dan tombol lanjutkan pembayaran.
+
+Sudah final
+
+Boleh lanjut
+
+Buat invoice baru jika memenuhi aturan.
+
+MotaZR Direct Payment
+
+POST /api/payment
+
+Webhook diverifikasi dan invoice direkonsiliasi
+
+Saldo ditambahkan tepat satu kali
+
+Aturan status:
+
+| Status    | Boleh membuat pembayaran baru?       |
+| --------- | ------------------------------------ |
+| Pending   | Tidak                                |
+| Paid      | Ya                                   |
+| Expired   | Ya, setelah status dikonfirmasi      |
+| Cancelled | Ya, setelah pembatalan terkonfirmasi |
+| Failed    | Ya, setelah kegagalan dipastikan     |
+
+Jangan hanya mengubah status lokal menjadi cancelled lalu langsung membuka invoice baru. Pembatalan harus dikonfirmasi melalui endpoint resmi MotaZR `POST /api/payment/{uuid}/cancel`. Dokumentasi juga menjelaskan bahwa invoice dengan `client_ref` sama akan mengembalikan pembayaran sebelumnya, bukan membuat pembayaran kedua. Dokumentasi API · MotaZR
+
+### 4\. Sistem keamanan yang disarankan
+
+Arsitektur keamanan Skyzz Pedia
+
+Android APK
+
+Login, session, device identity, Play Integrity
+
+Cloudflare
+
+WAF, rate limiting, bot protection, proxy
+
+PHP Security Gateway
+
+Authentication, authorization, nonce, integrity verification
+
+MySQL
+
+Saldo dan transaksi
+
+MotaZR
+
+Pembayaran langsung
+
+Semua komunikasi eksternal dan rahasia gateway dikelola backend PHP di hosting cPanel.
+
+### Proteksi yang harus diterapkan
+
+| Lapisan               | Teknologi                              |
+| --------------------- | -------------------------------------- |
+| Perlindungan aplikasi | Google Play Integrity                  |
+| Deteksi modifikasi    | Signature verification dan anti-tamper |
+| Autentikasi           | Session/token berumur pendek           |
+| API sensitif          | Nonce dan anti-replay                  |
+| Perlindungan web      | Cloudflare WAF                         |
+| Pembatasan request    | Rate limiting                          |
+| CAPTCHA               | Cloudflare Turnstile                   |
+| CAPTCHA alternatif    | reCAPTCHA v3                           |
+| Proteksi database     | PDO prepared statements                |
+| Pembayaran            | HMAC-SHA256 dan idempotency            |
+| API admin             | CSRF dan role-based access             |
+| Rahasia               | Secret disimpan di server              |
+
+Jangan wajibkan dua CAPTCHA pada setiap request. Gunakan Turnstile pada formulir yang berisiko dan reCAPTCHA v3 sebagai alternatif atau mekanisme risk scoring. Verifikasi token CAPTCHA harus dilakukan oleh PHP ke layanan penyedia.
+
+### Bagaimana membuat server hanya menerima APK resmi?
+
+Tidak ada autentikasi APK yang 100% tidak bisa ditiru. Namun, kamu bisa menerapkan:
+
+* Verifikasi package name dan sertifikat aplikasi.
+
+* Google Play Integrity di server, bukan hanya pemeriksaan lokal.
+
+* Challenge nonce yang terikat pada request.
+
+* Token sesi pengguna yang berumur pendek.
+
+* Device registration dan pencabutan perangkat.
+
+* Pemeriksaan request signature untuk mencegah replay.
+
+* Pembatasan endpoint berdasarkan role dan hak akses.
+
+* Pemantauan perangkat dan aktivitas mencurigakan.
+
+Jangan gunakan `X-App-Id`, `User-Agent`, atau API key statis sebagai bukti keaslian APK.
+
+Cloudflare tanpa VPS: tetap memungkinkan. Gunakan cPanel PHP, MySQL, cURL, Cloudflare DNS Proxy, WAF dan aturan firewall yang tersedia pada hosting. Pastikan akses langsung ke origin dibatasi melalui firewall hosting jika fasilitasnya tersedia. Jangan sekadar memeriksa header Cloudflare.
+
+Tidak perlu membuat server Node.js, Docker, atau VPS untuk arsitektur ini.
+
+### 5\. MASTER PROMPT — Upgrade Total Skyzz Pedia
+
+Berikut prompt utama yang bisa langsung diberikan kepada AI coding agent yang menerima ZIP proyek tersebut.
+
+SKYZZ PEDIA — ULTIMATE UPGRADE
+
+Master Prompt
+
+Prompt untuk audit, rekonstruksi, pengembangan, keamanan, UI/UX, dan integrasi backend.
+
+ Salin Master Prompt Lengkap
+
+### 6\. Contoh implementasi Custom Page Mutasi
+
+Ini gambaran cara memanggil endpoint yang sudah tersedia dalam dokumentasi proyek.
+
+Contoh Custom Page
+
+```html
+<div class="mutasi-container">
+  <h2>Mutasi Saldo</h2>
+
+  <div class="saldo-card">
+    <span>Aktivitas Saldo</span>
+    <h3>Riwayat Mutasi</h3>
+  </div>
+
+  <div id="mutasi-list">
+    Memuat data...
+  </div>
+</div>
+
+<script>
+function onMutasiLoaded(raw) {
+    const result = JSON.parse(raw);
+    const container =
+        document.getElementById('mutasi-list');
+
+    if (!result.success) {
+        container.innerHTML =
+          '<p>Gagal mengambil mutasi.</p>';
+        return;
+    }
+
+    const items = result.data.items || [];
+
+    if (!items.length) {
+        container.innerHTML =
+          '<p>Belum ada mutasi saldo.</p>';
+        return;
+    }
+
+    container.innerHTML = items.map(item => `
+      <div class="mutasi-item">
+        <b>${item.description || 'Mutasi Saldo'}</b>
+        <p>${item.type}</p>
+        <strong>
+          ${Number(item.amount).toLocaleString('id-ID')}
+        </strong>
+      </div>
+    `).join('');
+}
+
+Skyzz.api(
+  "GET",
+  "/wallet/history?type=all",
+  "",
+  "onMutasiLoaded"
+);
+</script>
+```
+
+Catatan: nama field response di atas perlu dicocokkan dengan response aktual `/wallet/history` sebelum dipasang. Semua teks dari API harus di-escape sebelum dimasukkan ke HTML, dan tampilan saldo harus mengikuti data backend.
+
+### 7\. Cara mengerjakannya agar tidak merusak proyek
+
+Saya menyarankan urutan pengerjaan berikut.
+
+* Tahap 1 — Backup dan audit
+
+    Simpan ZIP asli, database, konfigurasi, dan signing key. Buat laporan semua file dan dependency.
+
+* Tahap 2 — Perbaikan backend
+
+    Prioritaskan webhook MotaZR, idempotency, saldo, invoice pending, validasi Cloudflare, dan API.
+
+* Tahap 3 — Perbaikan Android
+
+    Rapikan navigasi, Custom Page bridge, riwayat, detail transaksi, dan struk.
+
+* Tahap 4 — Custom Page
+
+    Buat halaman Mutasi Saldo, footer kustom, template detail, dan SFR Daget.
+
+* Tahap 5 — Keamanan
+
+    Konfigurasi Cloudflare, Play Integrity, CAPTCHA, autentikasi, dan pembatasan API.
+
+* Tahap 6 — Pengujian
+
+    Tes pembayaran, callback berulang, invoice pending, transaksi bersamaan, dan regresi fitur lama.
+
+* Tahap 7 — Deployment
+
+    Migrasi database, upload ke cPanel, konfigurasi cron, build APK, dan pengujian produksi.
+
+### Checklist sebelum rilis
+
+Checklist pengujian Skyzz Pedia
+
+0/15 selesai
+
+Webhook MotaZR menggunakan signature resmi dan lolos pengujian
+
+Invoice pending tidak dapat diduplikasi
+
+Saldo hanya dikreditkan satu kali
+
+Mutasi saldo terpisah dari riwayat PPOB
+
+Custom Page mutasi berhasil mengambil data backend
+
+Detail transaksi lengkap dan struk bisa dicetak
+
+Harga reseller hanya mengubah tampilan lokal
+
+Footer Custom Page dapat diatur per halaman
+
+SFR Daget terintegrasi dengan API
+
+Cloudflare origin protection sudah diuji
+
+Play Integrity diverifikasi server
+
+Turnstile/reCAPTCHA diverifikasi server
+
+Seluruh API lama yang masih dipakai tetap kompatibel
+
+APK berhasil dibangun dan diuji
+
+Backup dan rollback tersedia
+
+Reset checklist
+
+Kesimpulan: ZIP kamu sebenarnya sudah mempunyai fondasi yang cukup besar. Jangan sampai AI menghapus 117 file proyek yang ada lalu menggantinya dengan aplikasi baru yang hanya memiliki tampilan bagus tetapi fitur backend-nya tidak berfungsi.
+
+Prioritas paling penting menurut hasil pemeriksaan saya adalah memperbaiki verifikasi webhook MotaZR, perlindungan Cloudflare, pencegahan invoice ganda, lalu menyempurnakan pemisahan Mutasi Saldo dan Riwayat Transaksi.
+
+Dokumentasi yang menjadi acuan integrasi:
+
+* [MotaZR Direct Payment](https://app.motazr.com/dokumentasi/direct-payment?utm_source=chatgpt.com)
+
+* [MotaZR Security dan Webhook Signature](https://app.motazr.com/dokumentasi/keamanan?utm_source=chatgpt.com)
+
+* [MotaZR Webhook Events](https://app.motazr.com/dokumentasi/webhook?utm_source=chatgpt.com)
+
+Saran saya: gunakan master prompt di atas dengan ZIP asli sebagai input, dan wajibkan AI menghasilkan file proyek lengkap yang sudah diperbaiki, bukan sekadar laporan atau kode contoh.

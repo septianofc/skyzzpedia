@@ -520,7 +520,7 @@ class TransactionController
         ]);
     }
 
-    /** GET /api/v1/wallet/history?type=all&q=&limit=100 */
+    /** GET /api/v1/wallet/history?type=all&q=&date_from=&date_to=&page=1&limit=30 */
     public static function walletHistory(PDO $pdo): never
     {
         $app = AuthMiddleware::getAppConfig($pdo);
@@ -528,7 +528,11 @@ class TransactionController
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'wallet', (int)$user['session_id']);
         $type = strtolower(trim((string)($_GET['type'] ?? 'all')));
         $q = trim((string)($_GET['q'] ?? ''));
-        $limit = max(1, min(300, (int)($_GET['limit'] ?? 100)));
+        $dateFrom = trim((string)($_GET['date_from'] ?? ''));
+        $dateTo = trim((string)($_GET['date_to'] ?? ''));
+        $page = max(1, (int)($_GET['page'] ?? 1));
+        $limit = max(1, min(100, (int)($_GET['limit'] ?? 30)));
+        $offset = ($page - 1) * $limit;
 
         $where = ['user_id = :uid'];
         $params = [':uid' => $user['id']];
@@ -542,6 +546,15 @@ class TransactionController
             $params[':tp'] = $type;
         }
 
+        if ($dateFrom !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+            $where[] = 'DATE(created_at) >= :df';
+            $params[':df'] = $dateFrom;
+        }
+        if ($dateTo !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+            $where[] = 'DATE(created_at) <= :dt';
+            $params[':dt'] = $dateTo;
+        }
+
         if ($q !== '') {
             $where[] = '(COALESCE(reference_id, "") LIKE :q OR COALESCE(description, "") LIKE :q2 OR type LIKE :q3)';
             $like = '%' . $q . '%';
@@ -550,10 +563,23 @@ class TransactionController
             $params[':q3'] = $like;
         }
 
-        $sql = 'SELECT id, type, amount, balance_before, balance_after, reference_id, description, created_at
+        $whereSql = implode(' AND ', $where);
+        $cntStmt = $pdo->prepare(
+            "SELECT COUNT(*) AS cnt,
+                    COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) AS total_credit,
+                    COALESCE(SUM(CASE WHEN amount < 0 THEN ABS(amount) ELSE 0 END), 0) AS total_debit
+             FROM wallet_ledgers
+             WHERE {$whereSql}"
+        );
+        $cntStmt->execute($params);
+        $agg = $cntStmt->fetch() ?: ['cnt' => 0, 'total_credit' => 0, 'total_debit' => 0];
+        $total = (int)$agg['cnt'];
+        $totalPages = max(1, (int)ceil($total / $limit));
+
+        $sql = "SELECT id, type, amount, balance_before, balance_after, reference_id, description, created_at
                 FROM wallet_ledgers
-                WHERE ' . implode(' AND ', $where) . '
-                ORDER BY id DESC LIMIT ' . $limit;
+                WHERE {$whereSql}
+                ORDER BY id DESC LIMIT {$limit} OFFSET {$offset}";
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
 
@@ -565,6 +591,18 @@ class TransactionController
             'points' => (int)$user['points'],
             'ledgers' => $stmt->fetchAll(),
             'topups' => $topups->fetchAll(),
+            'summary' => [
+                'total_credit' => (int)$agg['total_credit'],
+                'total_debit' => (int)$agg['total_debit'],
+                'count' => $total,
+            ],
+            'pagination' => [
+                'page' => $page,
+                'limit' => $limit,
+                'total' => $total,
+                'total_pages' => $totalPages,
+                'has_more' => $page < $totalPages,
+            ],
         ]);
     }
 
