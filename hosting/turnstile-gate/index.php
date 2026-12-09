@@ -2,14 +2,13 @@
 declare(strict_types=1);
 
 /**
- * Skyzz Pedia — Standalone 1-File Cloudflare Turnstile Widget & Gate
+ * Skyzz Pedia — Standalone 1-File Cloudflare Turnstile Widget & Siteverify Gate
  * Path   : /turnstile-gate/index.php (https://app.septianfr.web.id/turnstile-gate)
- * Drop-in: Zero modifications needed to .htaccess, index.php, or hosting/turnstile-gate.php.
+ * Drop-in: Zero modifications to .htaccess, index.php, or hosting/turnstile-gate.php.
  *
- * GET  -> Renders ONLY the Cloudflare Turnstile widget (centered on page when opened directly,
- *         or transparent compact embed when ?mode=widget is used in App Login/Register iframe).
- * POST -> Verifies honeypot + signed HMAC dwell-time + Cloudflare Turnstile siteverify
- *         (+ optional reCAPTCHA v3), logs bot/VPS spam to security_events, issues gate_ticket.
+ * Focuses strictly on Cloudflare Turnstile (no Google reCAPTCHA v3, no Login/Register forms):
+ *   GET  -> Pure Cloudflare Turnstile widget (centered on page or transparent ?mode=widget iframe)
+ *   POST -> Honeypot + HMAC session check + Cloudflare Turnstile siteverify -> issues gate_ticket
  */
 
 ini_set('display_errors', '0');
@@ -32,8 +31,7 @@ $loadConfig = static function () use ($rootDir): array {
     $cors = $sec['cors_origins'] ?? $sec['allowed_origins'] ?? [$baseUrl];
     $db = is_array($raw['db'] ?? null) ? $raw['db'] : [];
 
-    $tz = (string)($raw['timezone'] ?? 'Asia/Jakarta');
-    @date_default_timezone_set($tz);
+    @date_default_timezone_set((string)($raw['timezone'] ?? 'Asia/Jakarta'));
 
     return [
         'base_url' => $baseUrl,
@@ -63,7 +61,7 @@ $sendCors = static function () use ($cfg): void {
         header('Vary: Origin');
     }
     header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-    header('Access-Control-Allow-Headers: Content-Type, Authorization, X-App-Id, X-App-Package, X-App-Version, X-App-Version-Code, X-Device-Uuid, X-Turnstile-Token, X-Gate-Ticket, X-Recaptcha-Token, X-Recaptcha-Pass, X-Request-Timestamp, X-Request-Nonce, X-Play-Integrity-Token');
+    header('Access-Control-Allow-Headers: Content-Type, Authorization, X-App-Id, X-App-Package, X-App-Version, X-App-Version-Code, X-Device-Uuid, X-Turnstile-Token, X-Gate-Ticket, X-Request-Timestamp, X-Request-Nonce, X-Play-Integrity-Token');
 };
 
 $jsonOut = static function (array $payload, int $status = 200) use ($sendCors): never {
@@ -156,7 +154,7 @@ try {
     }
     http_response_code(503);
     header('Content-Type: text/html; charset=utf-8');
-    echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cloudflare Turnstile</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#F2F2F7;color:#1C1C1E;padding:24px;text-align:center"><div style="font-size:14px;color:#6E6E73">Database server belum terhubung. Periksa <code>config/config.php</code> di cPanel.</div></body></html>';
+    echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cloudflare Turnstile</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#F2F2F7;color:#1C1C1E;padding:24px;text-align:center"><div style="font-size:13px;color:#6E6E73">Database server belum terhubung.</div></body></html>';
     exit;
 }
 
@@ -168,12 +166,13 @@ $b64UrlEncode = static fn(string $raw): string => rtrim(strtr(base64_encode($raw
 $signDwell = static fn(string $purpose, string $ipAddr, int $ts): string =>
     hash_hmac('sha256', 'dwell|' . $purpose . '|' . $ipAddr . '|' . $ts, $tokenSecret);
 
+// Note: allow 0s..1800s so fast auto-passing Turnstile challenges (<1s) succeed while blocking direct VPS POSTs without valid page HMAC.
 $verifyDwell = static function (string $purpose, string $ipAddr, int $ts, string $sig) use ($signDwell): bool {
     if ($ts <= 0 || $sig === '') {
         return false;
     }
     $age = time() - $ts;
-    if ($age < 1 || $age > 1800) {
+    if ($age < 0 || $age > 1800) {
         return false;
     }
     return hash_equals($signDwell($purpose, $ipAddr, $ts), $sig);
@@ -241,76 +240,47 @@ $verifyTurnstile = static function (string $token) use ($settings, $cfg, $ip): a
         return ['ok' => false, 'reason' => 'Ekstensi cURL server tidak aktif.'];
     }
     $post = ['secret' => $secret, 'response' => $clean];
-    if ($ip !== '' && $ip !== '0.0.0.0') {
+    if ($ip !== '' && $ip !== '0.0.0.0' && $ip !== '127.0.0.1' && $ip !== '::1') {
         $post['remoteip'] = $ip;
     }
     $ch = curl_init('https://challenges.cloudflare.com/turnstile/v0/siteverify');
     curl_setopt_array($ch, [
         CURLOPT_POST => true,
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 8,
-        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT => 10,
+        CURLOPT_CONNECTTIMEOUT => 6,
         CURLOPT_SSL_VERIFYPEER => true,
         CURLOPT_SSL_VERIFYHOST => 2,
         CURLOPT_POSTFIELDS => http_build_query($post),
     ]);
     $raw = curl_exec($ch);
+    $curlErr = curl_error($ch);
     $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
+
+    if ($raw === false) {
+        return ['ok' => false, 'reason' => 'Koneksi ke Cloudflare Siteverify gagal (' . ($curlErr ?: 'cURL error') . ').'];
+    }
 
     $dec = is_string($raw) ? json_decode($raw, true) : null;
     if ($httpCode !== 200 || !is_array($dec) || empty($dec['success'])) {
         $errs = is_array($dec['error-codes'] ?? null) ? implode(',', $dec['error-codes']) : 'verify_failed';
         return ['ok' => false, 'reason' => 'Verifikasi Cloudflare Turnstile gagal (' . $errs . ').'];
     }
+
     $hostname = strtolower(trim((string)($dec['hostname'] ?? '')));
-    $expectedHost = strtolower((string)(parse_url((string)$cfg['base_url'], PHP_URL_HOST) ?: ($_SERVER['HTTP_HOST'] ?? 'app.septianfr.web.id')));
-    if ($hostname !== '' && $expectedHost !== '' && !hash_equals($expectedHost, $hostname) && $hostname !== 'example.com') {
-        return ['ok' => false, 'reason' => 'Hostname Turnstile tidak cocok dengan domain resmi.'];
+    if ($hostname !== '' && $hostname !== 'example.com') {
+        $allowedHosts = array_filter([
+            strtolower((string)(parse_url((string)$cfg['base_url'], PHP_URL_HOST) ?: '')),
+            strtolower((string)preg_replace('/:\d+$/', '', (string)($_SERVER['HTTP_HOST'] ?? ''))),
+            strtolower((string)preg_replace('/:\d+$/', '', (string)($_SERVER['SERVER_NAME'] ?? ''))),
+        ]);
+        if (!empty($allowedHosts) && !in_array($hostname, $allowedHosts, true)) {
+            return ['ok' => false, 'reason' => 'Hostname Turnstile (' . $hostname . ') tidak cocok dengan domain server.'];
+        }
     }
+
     return ['ok' => true];
-};
-
-$verifyRecaptcha = static function (string $token, string $expectedAction, float $minScore) use ($settings, $ip): array {
-    $clean = trim($token);
-    if ($clean === '') {
-        return ['ok' => false, 'reason' => 'Token Google reCAPTCHA v3 kosong.'];
-    }
-    $secret = trim((string)($settings['recaptcha_v3_secret_key'] ?? ''));
-    if ($secret === '' || !function_exists('curl_init')) {
-        return ['ok' => false, 'reason' => 'Konfigurasi reCAPTCHA v3 server belum lengkap.'];
-    }
-    $ch = curl_init('https://www.google.com/recaptcha/api/siteverify');
-    curl_setopt_array($ch, [
-        CURLOPT_POST => true,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 8,
-        CURLOPT_CONNECTTIMEOUT => 5,
-        CURLOPT_SSL_VERIFYPEER => true,
-        CURLOPT_SSL_VERIFYHOST => 2,
-        CURLOPT_POSTFIELDS => http_build_query([
-            'secret' => $secret,
-            'response' => $clean,
-            'remoteip' => $ip,
-        ]),
-    ]);
-    $raw = curl_exec($ch);
-    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    $dec = is_string($raw) ? json_decode($raw, true) : null;
-    if ($httpCode !== 200 || !is_array($dec) || empty($dec['success'])) {
-        return ['ok' => false, 'reason' => 'Verifikasi Google reCAPTCHA v3 gagal.'];
-    }
-    $score = (float)($dec['score'] ?? 0.0);
-    if ($score < $minScore) {
-        return ['ok' => false, 'reason' => 'Skor risiko reCAPTCHA terlalu rendah (' . $score . ').'];
-    }
-    $act = (string)($dec['action'] ?? '');
-    if ($expectedAction !== '' && $act !== '' && $act !== $expectedAction) {
-        return ['ok' => false, 'reason' => 'Action reCAPTCHA tidak sesuai.'];
-    }
-    return ['ok' => true, 'score' => $score];
 };
 
 $issueGateTicket = static function (string $purpose, int $ttlSec = 300) use ($pdo, $ip, $tokenSecret, $b64UrlEncode): string {
@@ -330,24 +300,13 @@ $issueGateTicket = static function (string $purpose, int $ttlSec = 300) use ($pd
 
 $turnstileSiteKey = trim((string)($settings['turnstile_site_key'] ?? ''));
 $turnstileSecretKey = trim((string)($settings['turnstile_secret_key'] ?? ''));
-$turnstileActive = ($settings['turnstile_enabled'] ?? '0') === '1'
-    && $turnstileSiteKey !== ''
-    && $turnstileSecretKey !== '';
-
-$recaptchaSiteKey = trim((string)($settings['recaptcha_v3_site_key'] ?? ''));
-$recaptchaSecretKey = trim((string)($settings['recaptcha_v3_secret_key'] ?? ''));
-$recaptchaActive = ($settings['recaptcha_v3_enabled'] ?? '0') === '1'
-    && $recaptchaSiteKey !== ''
-    && $recaptchaSecretKey !== '';
-
-$minScoreRaw = trim((string)($settings['recaptcha_v3_min_score'] ?? '0.5'));
-$minScore = is_numeric($minScoreRaw) ? max(0.1, min(0.9, (float)$minScoreRaw)) : 0.5;
+$hasTurnstileKeys = $turnstileSiteKey !== '' && $turnstileSecretKey !== '';
 
 /* ==========================================================================
-   POST RECEIVER: Verify Turnstile + reCAPTCHA v3 + Anti-Spam & Issue Gate Ticket
+   POST RECEIVER: Verify Cloudflare Turnstile Siteverify + Issue Gate Ticket
    ========================================================================== */
 if ($method === 'POST') {
-    $enforceRateLimit('turnstile_gate_post', 20);
+    $enforceRateLimit('turnstile_gate_post', 25);
 
     $raw = file_get_contents('php://input');
     $in = [];
@@ -376,11 +335,11 @@ if ($method === 'POST') {
     $gateSig = trim((string)($in['_gate_sig'] ?? ''));
     if (!$verifyDwell('gate', $ip, $gateTs, $gateSig)) {
         $logSecurity('turnstile_gate_timing_spam', 'block', ['purpose' => $purpose, 'ts' => $gateTs, 'ua' => $ua]);
-        $jsonErr('Permintaan tidak sah atau dikirim langsung oleh bot/VPS tanpa sesi halaman.', 'SPAM_TIMING_BLOCKED', 403);
+        $jsonErr('Permintaan tidak sah atau dikirim langsung dari bot/VPS tanpa sesi halaman.', 'SPAM_TIMING_BLOCKED', 403);
     }
 
-    if ($turnstileActive) {
-        $cfToken = trim((string)($in['cf_turnstile_response'] ?? $in['turnstile_token'] ?? ''));
+    $cfToken = trim((string)($in['cf_turnstile_response'] ?? $in['turnstile_token'] ?? ''));
+    if ($hasTurnstileKeys || $cfToken !== '') {
         $cfCheck = $verifyTurnstile($cfToken);
         if (empty($cfCheck['ok'])) {
             $logSecurity('turnstile_gate_verify_failed', 'block', [
@@ -390,20 +349,8 @@ if ($method === 'POST') {
             ]);
             $jsonErr($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile gagal.', 'TURNSTILE_FAILED', 422);
         }
-    }
-
-    if ($recaptchaActive) {
-        $rcToken = trim((string)($in['recaptcha_v3_token'] ?? $in['g_recaptcha_response'] ?? ''));
-        $rcAction = $purpose === 'register' ? 'register' : 'login';
-        $rcCheck = $verifyRecaptcha($rcToken, $rcAction, $minScore);
-        if (empty($rcCheck['ok'])) {
-            $logSecurity('turnstile_gate_recaptcha_failed', 'block', [
-                'purpose' => $purpose,
-                'reason' => $rcCheck['reason'] ?? '',
-                'ua' => $ua,
-            ]);
-            $jsonErr($rcCheck['reason'] ?: 'Verifikasi Google reCAPTCHA v3 gagal.', 'RECAPTCHA_FAILED', 422);
-        }
+    } else {
+        $jsonErr('Site Key atau Secret Key Cloudflare Turnstile belum diisi di Admin Panel.', 'TURNSTILE_NOT_CONFIGURED', 422);
     }
 
     $ticket = $issueGateTicket($purpose, 300);
@@ -416,7 +363,7 @@ if ($method === 'POST') {
 }
 
 /* ==========================================================================
-   GET SENDER: Pure Cloudflare Turnstile Widget Only (Embedded or Direct Preview)
+   GET SENDER: Pure Cloudflare Turnstile Widget Only (No reCAPTCHA / No Forms)
    ========================================================================== */
 header('Content-Type: text/html; charset=utf-8');
 header('Cache-Control: no-store, max-age=0');
@@ -430,10 +377,14 @@ if (!in_array($purpose, ['login', 'register'], true)) {
 }
 $theme = in_array(($_GET['theme'] ?? 'auto'), ['light', 'dark', 'auto'], true) ? (string)$_GET['theme'] : 'auto';
 
+// Embedded app widget respects Admin toggle; direct URL preview works as long as Site Key & Secret Key are configured.
+$turnstileActive = $isWidget
+    ? (($settings['turnstile_enabled'] ?? '0') === '1' && $hasTurnstileKeys)
+    : $hasTurnstileKeys;
+
 $nowTs = time();
 $dwellSig = $signDwell('gate', $ip, $nowTs);
 $siteKeyJson = json_encode($turnstileSiteKey, JSON_UNESCAPED_SLASHES);
-$rcKeyJson = json_encode($recaptchaActive ? $recaptchaSiteKey : '', JSON_UNESCAPED_SLASHES);
 $purposeJson = json_encode($purpose, JSON_UNESCAPED_SLASHES);
 $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
 ?><!doctype html>
@@ -442,6 +393,7 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
   <title>Cloudflare Turnstile</title>
+  <link rel="preconnect" href="https://challenges.cloudflare.com" />
   <style>
     html,body{
       margin:0;padding:0;
@@ -455,7 +407,7 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
       <?= $isWidget ? 'min-height:76px;padding:4px 0;' : 'min-height:100vh;padding:24px 16px;' ?>
       gap:8px;box-sizing:border-box;
     }
-    .st{font-size:12px;color:#6E6E73;text-align:center;font-weight:500}
+    .st{font-size:12px;color:#6E6E73;text-align:center;font-weight:500;max-width:340px;line-height:1.4}
     .st:empty{display:none}
     .retry{
       display:none;border:.5px solid rgba(60,60,67,.2);background:#FFFFFF;color:#1C1C1E;
@@ -473,15 +425,15 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
   <input type="text" id="hpWebsiteUrl" class="hp-trap" tabindex="-1" autocomplete="off" aria-hidden="true">
   <main class="wrap">
     <div id="cfBox"></div>
-    <div id="cfStatus" class="st"><?= $turnstileActive ? 'Memuat Cloudflare Turnstile...' : 'Cloudflare Turnstile belum aktif di Admin Panel.' ?></div>
+    <div id="cfStatus" class="st"><?= $turnstileActive ? 'Memuat Cloudflare Turnstile...' : 'Cloudflare Turnstile belum aktif atau Site/Secret Key belum diisi di Admin Panel.' ?></div>
     <button id="cfRetry" type="button" class="retry" onclick="resetWidget()">Muat Ulang</button>
   </main>
   <script>
     var widgetId = null;
+    var rendered = false;
     var gateConfig = {
       turnstileActive: <?= $turnstileActive ? 'true' : 'false' ?>,
       turnstileSiteKey: <?= $siteKeyJson ?>,
-      recaptchaSiteKey: <?= $rcKeyJson ?>,
       purpose: <?= $purposeJson ?>,
       gateTs: <?= (int)$nowTs ?>,
       gateSig: <?= $dwellSigJson ?>
@@ -513,10 +465,6 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
       var st = document.getElementById('cfStatus');
       var rb = document.getElementById('cfRetry');
       if (st) st.textContent = '';
-      var rcToken = '';
-      if (gateConfig.recaptchaSiteKey && window.grecaptcha && window.grecaptcha.execute) {
-        try { rcToken = await window.grecaptcha.execute(gateConfig.recaptchaSiteKey, { action: gateConfig.purpose }); } catch (_) {}
-      }
       try {
         var res = await fetch(postEndpoint(), {
           method: 'POST',
@@ -525,17 +473,19 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
             action: 'ticket',
             purpose: gateConfig.purpose,
             cf_turnstile_response: cfToken,
-            recaptcha_v3_token: rcToken,
             website_url: document.getElementById('hpWebsiteUrl').value || '',
             _gate_ts: gateConfig.gateTs,
             _gate_sig: gateConfig.gateSig
           })
         });
-        var data = await res.json();
-        if (!res.ok || !data.success || !data.data || !data.data.gate_ticket) {
-          throw new Error((data && data.message) ? data.message : 'Verifikasi Cloudflare Turnstile gagal.');
+        var rawText = await res.text();
+        var data = null;
+        try { data = JSON.parse(rawText); } catch (_) {}
+        if (!res.ok || !data || !data.success || !data.data || !data.data.gate_ticket) {
+          throw new Error((data && data.message) ? data.message : ('Server error HTTP ' + res.status));
         }
         if (rb) rb.style.display = 'none';
+        if (st) st.textContent = '';
         emit('success', cfToken, data.data.gate_ticket, '');
       } catch (err) {
         if (st) st.textContent = err.message || 'Gagal validasi Cloudflare Turnstile.';
@@ -555,6 +505,8 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
       } catch (_) { location.reload(); }
     }
     function onGateTurnstileLoad() {
+      if (rendered || !gateConfig.turnstileActive || !window.turnstile) return;
+      rendered = true;
       var st = document.getElementById('cfStatus');
       var rb = document.getElementById('cfRetry');
       try {
@@ -568,30 +520,40 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
             if (rb) rb.style.display = 'inline-block';
             emit('expired', '', '', '');
           },
-          'error-callback': function() {
-            if (st) st.textContent = 'Gagal memuat Cloudflare Turnstile.';
+          'error-callback': function(errCode) {
+            if (st) st.textContent = 'Gagal memuat Cloudflare Turnstile' + (errCode ? ' (kode: ' + errCode + ')' : '') + '.';
             if (rb) rb.style.display = 'inline-block';
-            emit('error', '', '', '');
+            emit('error', '', '', 'Turnstile error ' + (errCode || ''));
           }
         });
         if (st) st.textContent = '';
       } catch (err) {
-        if (st) st.textContent = 'Widget Turnstile tidak dapat dimuat.';
+        if (st) st.textContent = 'Widget Turnstile gagal dirender.';
         if (rb) rb.style.display = 'inline-block';
-        emit('error', '', '', '');
+        emit('error', '', '', 'Render failed');
       }
     }
     if (!gateConfig.turnstileActive) {
       emit('disabled', '', '', '');
-    } else if (window.turnstile && widgetId === null) {
-      onGateTurnstileLoad();
+    } else {
+      var attempts = 0;
+      var pollTimer = setInterval(function() {
+        attempts += 1;
+        if (window.turnstile) {
+          clearInterval(pollTimer);
+          onGateTurnstileLoad();
+        } else if (attempts >= 40) {
+          clearInterval(pollTimer);
+          var st = document.getElementById('cfStatus');
+          var rb = document.getElementById('cfRetry');
+          if (!rendered && st) st.textContent = 'Script Cloudflare Turnstile gagal dimuat.';
+          if (!rendered && rb) rb.style.display = 'inline-block';
+        }
+      }, 150);
     }
   </script>
   <?php if ($turnstileActive): ?>
-    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onGateTurnstileLoad" defer></script>
-  <?php endif; ?>
-  <?php if ($recaptchaActive): ?>
-    <script src="https://www.google.com/recaptcha/api.js?render=<?= $e($recaptchaSiteKey) ?>" async defer></script>
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onGateTurnstileLoad" async defer></script>
   <?php endif; ?>
 </body>
 </html>
