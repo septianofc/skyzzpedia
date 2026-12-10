@@ -85,10 +85,13 @@ import com.example.ui.MaintenanceScreen
 import com.example.ui.MemberTopupHistoryScreen
 import com.example.ui.MemberTransactionHistoryScreen
 import com.example.ui.MemberWalletLedgerScreen
+import com.example.ui.MotazrPayWebViewScreen
 import com.example.ui.MotazrPaymentDetailScreen
 import com.example.ui.OfflineAlertBanner
 import com.example.ui.PaymentInvoiceHistoryScreen
 import com.example.ui.PermissionsAndPrinterScreen
+import com.example.ui.QrisScannerAndPayScreen
+import com.example.ui.QrisTransferHistoryScreen
 import com.example.ui.ReceiptPreviewScreen
 import com.example.ui.SkyzzDagetScreen
 import com.example.ui.SuspendedAccountScreen
@@ -119,6 +122,9 @@ private sealed class NativeOverlay(val title: String) {
     data object WalletHistory : NativeOverlay("Mutasi Saldo")
     data class Topup(val initialAmount: Long = 0L, val linkedTransactionRef: String = "") : NativeOverlay("Top Up Saldo")
     data class MotazrPaymentDetail(val uuidOrRef: String) : NativeOverlay("Pembayaran MotaZR")
+    data class MotazrPayWebView(val paymentUrl: String, val uuidOrRef: String) : NativeOverlay("Bayar via MotaZR Pay")
+    data object QrisScanner : NativeOverlay("Bayar QRIS Saldo")
+    data object QrisHistory : NativeOverlay("Riwayat QRIS Saldo")
     data object PaymentHistory : NativeOverlay("Riwayat Pembayaran")
     data object TopupHistory : NativeOverlay("Riwayat Top Up")
     data class TopupDetail(val topupCode: String) : NativeOverlay("Detail Top Up")
@@ -191,6 +197,7 @@ private fun SkyzzPediaApp(
     var isRetrying by remember { mutableStateOf(false) }
     var securityAudit by remember { mutableStateOf(engine.refreshSecurityState()) }
     val liveSecurityThreat by engine.securityThreat.collectAsStateWithLifecycle()
+    val sessionLoggedIn by engine.isLoggedInFlow.collectAsStateWithLifecycle()
     var appUnlocked by remember { mutableStateOf(!engine.hasLocalAppPin()) }
     var pinLockError by remember { mutableStateOf<String?>(null) }
 
@@ -390,6 +397,31 @@ private fun SkyzzPediaApp(
                 if (!isLoggedIn) { openLoginPage(); return }
                 if (param.isNotBlank()) nativeStack.add(NativeOverlay.MotazrPaymentDetail(param))
             }
+            "motazr_pay_webview", "motazr_pay_url" -> {
+                if (!isLoggedIn) { openLoginPage(); return }
+                val parts = param.split("|", limit = 2)
+                val payUrl = parts.firstOrNull().orEmpty()
+                val uuidRef = parts.getOrNull(1).orEmpty()
+                if (payUrl.startsWith("https://", ignoreCase = true)) {
+                    nativeStack.add(NativeOverlay.MotazrPayWebView(payUrl, uuidRef))
+                }
+            }
+            "motazr_pay_return" -> {
+                if (nativeStack.lastOrNull() is NativeOverlay.MotazrPayWebView) {
+                    nativeStack.removeAt(nativeStack.lastIndex)
+                }
+                if (param.isNotBlank() && nativeStack.none { it is NativeOverlay.MotazrPaymentDetail && it.uuidOrRef == param }) {
+                    nativeStack.add(NativeOverlay.MotazrPaymentDetail(param))
+                }
+            }
+            "qris", "qris_scanner", "scan_qris" -> {
+                if (!isLoggedIn) { openLoginPage(); return }
+                nativeStack.add(NativeOverlay.QrisScanner)
+            }
+            "qris_history", "qris_transfers" -> {
+                if (!isLoggedIn) { openLoginPage(); return }
+                nativeStack.add(NativeOverlay.QrisHistory)
+            }
             "payment_history", "payments" -> {
                 if (!isLoggedIn) { openLoginPage(); return }
                 nativeStack.add(NativeOverlay.PaymentHistory)
@@ -407,10 +439,10 @@ private fun SkyzzPediaApp(
             "receipt" -> {
                 if (!isLoggedIn) { openLoginPage(); return }
                 scope.launch {
-                    val (rcp, err) = if (param.startsWith("TOP", ignoreCase = true)) {
-                        engine.fetchTopupReceipt(param)
-                    } else {
-                        engine.fetchTransactionReceipt(param)
+                    val (rcp, err) = when {
+                        param.startsWith("QRS", ignoreCase = true) -> engine.fetchQrisTransferReceipt(param)
+                        param.startsWith("TOP", ignoreCase = true) -> engine.fetchTopupReceipt(param)
+                        else -> engine.fetchTransactionReceipt(param)
                     }
                     if (rcp != null) nativeStack.add(NativeOverlay.ReceiptPreview(rcp))
                     else Toast.makeText(context, err ?: "Struk belum tersedia", Toast.LENGTH_SHORT).show()
@@ -523,7 +555,7 @@ private fun SkyzzPediaApp(
     }
     LaunchedEffect(incomingIntent, readyCfg != null) {
         if (incomingIntent == null || readyCfg == null) return@LaunchedEffect
-        val isLoggedIn = readyCfg.user != null
+        val isLoggedIn = sessionLoggedIn || (readyCfg.user != null)
         val notifPage = incomingIntent.getStringExtra("skyzz_target_page")
         val route = SkyzzFormatters.parseAppLink(incomingIntent.data)
         when {
@@ -631,7 +663,7 @@ private fun SkyzzPediaApp(
             )
             is BootState.Ready -> {
                 val cfg = st.config
-                val isLoggedIn = cfg.user != null
+                val isLoggedIn = sessionLoggedIn || (cfg.user != null)
 
                 if (cfg.maintenanceMode) {
                     MaintenanceScreen(message = cfg.maintenanceMessage, onRetry = { runOnlineBootstrap() })
@@ -675,7 +707,7 @@ private fun SkyzzPediaApp(
                     }
                 }
 
-                val bridgeActions = remember(cfg) {
+                val bridgeActions = remember(cfg, isLoggedIn) {
                     object : SkyzzJsBridgeActions {
                         override fun onApiCall(method: String, path: String, bodyJson: String, callbackName: String) {
                             scope.launch {
@@ -695,7 +727,12 @@ private fun SkyzzPediaApp(
                                     runCatching {
                                         val parsed = JSONObject(respBody)
                                         if (parsed.optBoolean("success", false)) {
-                                            runOnlineBootstrap(reloadCurrentPage = false)
+                                            activity.runOnUiThread {
+                                                while (pageStack.size > 1 && pageStack.last().pageId.lowercase() in setOf("login", "register")) {
+                                                    pageStack.removeAt(pageStack.lastIndex)
+                                                }
+                                            }
+                                            runOnlineBootstrap(reloadCurrentPage = true)
                                         } else if (parsed.optString("error_code") == "ACCOUNT_SUSPENDED") {
                                             val errData = parsed.optJSONObject("data") ?: JSONObject()
                                             val reqEmail = runCatching { JSONObject(bodyJson).optString("email", "") }.getOrDefault("")
@@ -738,6 +775,14 @@ private fun SkyzzPediaApp(
                                 }
                                 if (lower == "mutasi_native" || lower == "wallet_history") {
                                     handleNativeTarget("wallet_history", "", isLoggedIn)
+                                    return@runOnUiThread
+                                }
+                                if (lower == "qris_scanner" || lower == "qris_native" || lower == "scan_qris") {
+                                    handleNativeTarget("qris_scanner", "", isLoggedIn)
+                                    return@runOnUiThread
+                                }
+                                if (lower == "qris_history") {
+                                    handleNativeTarget("qris_history", "", isLoggedIn)
                                     return@runOnUiThread
                                 }
                                 val entry = PageEntry(pageId, paramsJson.ifBlank { "{}" })
@@ -810,7 +855,7 @@ private fun SkyzzPediaApp(
                                 engine.clearSession()
                                 nativeStack.clear()
                                 Toast.makeText(context, "Berhasil keluar akun", Toast.LENGTH_SHORT).show()
-                                runOnlineBootstrap(reloadCurrentPage = false)
+                                runOnlineBootstrap(reloadCurrentPage = true)
                             }
                         }
 
@@ -822,7 +867,7 @@ private fun SkyzzPediaApp(
                         override fun onOpenNative(screen: String, param: String) = activity.runOnUiThread { handleNativeTarget(screen, param, isLoggedIn) }
                         override fun onOpenDaget(code: String) = activity.runOnUiThread { nativeStack.add(NativeOverlay.Daget(code)) }
                         override fun onOpenReceipt(type: String, refId: String) = activity.runOnUiThread {
-                            handleNativeTarget("receipt", if (type == "topup") refId else refId, isLoggedIn)
+                            handleNativeTarget("receipt", refId, isLoggedIn)
                         }
                         override fun onOpenPermissions() = activity.runOnUiThread { nativeStack.add(NativeOverlay.PermissionsAndPrinter) }
                         override fun onSyncDeviceFcm() {
@@ -835,8 +880,17 @@ private fun SkyzzPediaApp(
                             if (accessToken.isNotBlank()) {
                                 engine.saveSession(accessToken, refreshToken)
                                 scope.launch {
+                                    activity.runOnUiThread {
+                                        while (pageStack.size > 1 && pageStack.last().pageId.lowercase() in setOf("login", "register")) {
+                                            pageStack.removeAt(pageStack.lastIndex)
+                                        }
+                                        if (pageStack.lastOrNull()?.pageId?.lowercase() in setOf("login", "register")) {
+                                            pageStack.clear()
+                                            pageStack.add(PageEntry(cfg.features.homePageId, "{}"))
+                                        }
+                                    }
                                     engine.syncDeviceAndFcmToken()
-                                    runOnlineBootstrap(reloadCurrentPage = false)
+                                    runOnlineBootstrap(reloadCurrentPage = true)
                                 }
                             }
                         }
@@ -908,7 +962,11 @@ private fun SkyzzPediaApp(
                                         return@DynamicBottomBar
                                     }
                                     val parsedLink = SkyzzPageLinkParser.parse(nav.target, cfg.websiteUrl)
+                                    val lowerTarget = nav.target.lowercase()
                                     when {
+                                        nav.pageType.equals("native", true) -> handleNativeTarget(lowerTarget, "", isLoggedIn)
+                                        lowerTarget in setOf("qris_scanner", "qris_pay", "qris_history", "topup_native") ->
+                                            handleNativeTarget(lowerTarget, "", isLoggedIn)
                                         parsedLink is ParsedCustomLink.CustomPage -> {
                                             activeNavKey = nav.navKey
                                             pageStack.clear()
@@ -986,6 +1044,9 @@ private fun SkyzzPediaApp(
                                 linkedTransactionRef = activeOverlay.linkedTransactionRef,
                                 onCopy = { copyText(it) },
                                 onOpenExternalUrl = { openExternalSafe(it) },
+                                onOpenMotazrPayWebView = { payUrl, uuid ->
+                                    nativeStack.add(NativeOverlay.MotazrPayWebView(payUrl, uuid))
+                                },
                                 onOpenMotazrDetail = { uuid -> nativeStack.add(NativeOverlay.MotazrPaymentDetail(uuid)) },
                                 onOpenManualTopupDetail = { code -> nativeStack.add(NativeOverlay.TopupDetail(code)) },
                                 onOpenInvoiceHistory = { nativeStack.add(NativeOverlay.PaymentHistory) },
@@ -996,11 +1057,46 @@ private fun SkyzzPediaApp(
                                 uuidOrRef = activeOverlay.uuidOrRef,
                                 onCopy = { copyText(it) },
                                 onOpenExternalUrl = { openExternalSafe(it) },
+                                onOpenMotazrPayWebView = { payUrl, uuid ->
+                                    nativeStack.add(NativeOverlay.MotazrPayWebView(payUrl, uuid))
+                                },
                                 onBalanceUpdated = { runOnlineBootstrap(reloadCurrentPage = true) },
                                 onCreateNewTopup = {
                                     if (nativeStack.isNotEmpty()) nativeStack.removeAt(nativeStack.lastIndex)
                                     nativeStack.add(NativeOverlay.Topup())
                                 }
+                            )
+                            is NativeOverlay.MotazrPayWebView -> MotazrPayWebViewScreen(
+                                engine = engine,
+                                paymentUrl = activeOverlay.paymentUrl,
+                                invoiceUuidOrRef = activeOverlay.uuidOrRef,
+                                onCompleted = { inv ->
+                                    if (nativeStack.isNotEmpty()) nativeStack.removeAt(nativeStack.lastIndex)
+                                    if (inv?.status.equals("paid", ignoreCase = true)) {
+                                        runOnlineBootstrap(reloadCurrentPage = true)
+                                    }
+                                    val targetUuid = inv?.uuid?.ifBlank { activeOverlay.uuidOrRef } ?: activeOverlay.uuidOrRef
+                                    if (targetUuid.isNotBlank() &&
+                                        nativeStack.none { it is NativeOverlay.MotazrPaymentDetail && it.uuidOrRef == targetUuid }
+                                    ) {
+                                        nativeStack.add(NativeOverlay.MotazrPaymentDetail(targetUuid))
+                                    }
+                                },
+                                onReturnBack = {
+                                    if (nativeStack.isNotEmpty()) nativeStack.removeAt(nativeStack.lastIndex)
+                                }
+                            )
+                            is NativeOverlay.QrisScanner -> QrisScannerAndPayScreen(
+                                engine = engine,
+                                pinTrxEnabled = cfg.features.pinTrxEnabled,
+                                onOpenHistory = { nativeStack.add(NativeOverlay.QrisHistory) },
+                                onOpenReceipt = { rcp -> nativeStack.add(NativeOverlay.ReceiptPreview(rcp)) },
+                                onBalanceUpdated = { runOnlineBootstrap(reloadCurrentPage = true) }
+                            )
+                            is NativeOverlay.QrisHistory -> QrisTransferHistoryScreen(
+                                engine = engine,
+                                onOpenReceipt = { rcp -> nativeStack.add(NativeOverlay.ReceiptPreview(rcp)) },
+                                onBalanceUpdated = { runOnlineBootstrap(reloadCurrentPage = true) }
                             )
                             is NativeOverlay.PaymentHistory -> PaymentInvoiceHistoryScreen(
                                 engine = engine,
@@ -1050,8 +1146,9 @@ private fun SkyzzPediaApp(
                                         onRetry = { if (pageStack.isNotEmpty()) loadPageEntry(pageStack.last()) else runOnlineBootstrap() }
                                     )
                                     activePage != null -> {
-                                        val featuresJson = remember(cfg.features, cfg.websiteUrl) {
+                                        val featuresJson = remember(cfg.features, cfg.websiteUrl, isLoggedIn) {
                                             JSONObject().apply {
+                                                put("is_logged_in", isLoggedIn)
                                                 put("turnstile_enabled", cfg.features.turnstileEnabled)
                                                 put("turnstile_site_key", cfg.features.turnstileSiteKey)
                                                 put("turnstile_gate_slug", cfg.features.turnstileGateSlug)
@@ -1064,6 +1161,12 @@ private fun SkyzzPediaApp(
                                                 put("strict_register_play_integrity", cfg.features.strictRegisterPlayIntegrity)
                                                 put("registration_enabled", cfg.features.registrationEnabled)
                                                 put("google_login_enabled", cfg.features.googleLoginEnabled)
+                                                put("direct_payment_enabled", cfg.features.directPaymentEnabled)
+                                                put("motazr_pay_enabled", cfg.features.motazrPayEnabled)
+                                                put("motazr_pay_qris_enabled", cfg.features.motazrPayQrisEnabled)
+                                                put("default_payment_gateway", cfg.features.defaultPaymentGateway)
+                                                put("motazr_pay_detail_mode", cfg.features.motazrPayDetailMode)
+                                                put("motazr_pay_custom_template_id", cfg.features.motazrPayCustomTemplateId)
                                             }.toString()
                                         }
                                         FullCustomWebView(
