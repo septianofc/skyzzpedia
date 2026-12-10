@@ -1,9 +1,7 @@
+
 name: Skyzz Pedia Production Release (Signed APK & Play Store AAB)
 
 on:
-  push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       version_name:
