@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         runCatching { enableEdgeToEdge() }
         pendingIntentState.value = intent
+        com.example.core.CrashReporter.consume(this)?.let { showCrashReportDialog(it) }
         setContent {
             SkyzzPediaApp(
                 engine = engine,
@@ -173,6 +174,20 @@ class MainActivity : ComponentActivity() {
                 incomingIntent = pendingIntentState.value,
                 onIntentConsumed = { pendingIntentState.value = null }
             )
+        }
+    }
+
+    private fun showCrashReportDialog(report: String) {
+        runCatching {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Aplikasi sempat berhenti")
+                .setMessage(report.take(2500))
+                .setPositiveButton("Salin") { _, _ ->
+                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("skyzz-crash", report))
+                }
+                .setNegativeButton("Tutup", null)
+                .show()
         }
     }
 
@@ -240,6 +255,10 @@ private fun SkyzzPediaApp(
     var pageLoadJob by remember { mutableStateOf<Job?>(null) }
     var pullRefreshJob by remember { mutableStateOf<Job?>(null) }
     var manualPullRefreshing by remember { mutableStateOf(false) }
+    // Penjaga anti-ganda: satu bootstrap aktif, satu pemuatan halaman per tujuan, debounce klik navigasi.
+    val bootGuard = remember { BootstrapGuard() }
+    val pageLoadGuard = remember { PageLoadGuard() }
+    val navClickGuard = remember { ClickGuard() }
 
     // Suspended account, device blocked & dialog states
     var suspendedInfo by remember { mutableStateOf<SuspendedAccountInfo?>(null) }
@@ -353,6 +372,9 @@ private fun SkyzzPediaApp(
     }
 
     fun loadPageEntry(entry: PageEntry) {
+        val entryKey = entry.pageId + "|" + entry.paramsJson
+        if (pageLoadJob?.isActive == true && pageLoadGuard.key == entryKey) return
+        pageLoadGuard.key = entryKey
         pageLoadJob?.cancel()
         val paramsMap = buildMap<String, String> {
             runCatching {
@@ -426,6 +448,12 @@ private fun SkyzzPediaApp(
     }
 
     fun runOnlineBootstrap(reloadCurrentPage: Boolean = false, silent: Boolean = false) {
+        if (bootGuard.running) {
+            bootGuard.pending = true
+            bootGuard.pendingReload = bootGuard.pendingReload || reloadCurrentPage
+            return
+        }
+        bootGuard.running = true
         scope.launch {
             isRetrying = true
             try {
@@ -516,6 +544,13 @@ private fun SkyzzPediaApp(
                 }
             } finally {
                 isRetrying = false
+                bootGuard.running = false
+                if (bootGuard.pending) {
+                    val again = bootGuard.pendingReload
+                    bootGuard.pending = false
+                    bootGuard.pendingReload = false
+                    runOnlineBootstrap(reloadCurrentPage = again, silent = true)
+                }
             }
         }
     }
@@ -1219,6 +1254,12 @@ private fun SkyzzPediaApp(
                                 activeNavKey = activeNavKey,
                                 engine = engine,
                                 onSelect = { nav ->
+                                    val tapAt = android.os.SystemClock.elapsedRealtime()
+                                    if (navClickGuard.lastKey == nav.navKey && tapAt - navClickGuard.lastAt < 700L) {
+                                        return@DynamicBottomBar
+                                    }
+                                    navClickGuard.lastKey = nav.navKey
+                                    navClickGuard.lastAt = tapAt
                                     if (nav.requiresLogin && !isLoggedIn) {
                                         openLoginPage()
                                         return@DynamicBottomBar
@@ -1668,4 +1709,20 @@ private fun launchBiometricPrompt(
     } catch (_: Throwable) {
         onError("Sensor biometrik tidak tersedia di perangkat ini")
     }
+}
+
+
+private class BootstrapGuard {
+    var running: Boolean = false
+    var pending: Boolean = false
+    var pendingReload: Boolean = false
+}
+
+private class PageLoadGuard {
+    var key: String = ""
+}
+
+private class ClickGuard {
+    var lastKey: String = ""
+    var lastAt: Long = 0L
 }
