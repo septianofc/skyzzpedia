@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.os.Build
 import androidx.compose.material.icons.Icons
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.SecurityAuditor
@@ -11,6 +12,9 @@ import com.example.ui.theme.OpenInNew
 import com.example.ui.theme.QrCodeScanner
 import com.example.ui.theme.ReceiptLong
 import com.example.ui.theme.WifiOff
+import com.example.ui.webview.WebViewCompatHelper
+import com.example.ui.webview.isAllowedTurnstileSubframeUrl
+import com.example.ui.webview.isTrustedBridgeUrl
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = SkyzzApplication::class)
@@ -105,5 +110,63 @@ class StartupAndOptimizationRobolectricTest {
         assertEquals("", coldEngine.getAccessToken())
         assertEquals("", coldEngine.getRefreshToken())
         assertEquals("", coldEngine.getRecaptchaPassToken())
+    }
+
+    @Test
+    fun webViewCompatHelper_parsesLegacyAndModernVersionsSafely() {
+        assertEquals(66, WebViewCompatHelper.parseMajorVersion("66.0.3359.158"))
+        assertEquals(124, WebViewCompatHelper.parseMajorVersion("124.0.6367.82"))
+        assertEquals(79, WebViewCompatHelper.parseMajorVersion("79.0"))
+        assertEquals(0, WebViewCompatHelper.parseMajorVersion(""))
+        assertEquals(0, WebViewCompatHelper.parseMajorVersion("unknown"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val status = WebViewCompatHelper.getWebViewStatus(context)
+        assertNotNull(status)
+    }
+
+    @Test
+    fun webViewCompatHelper_handlesAndroid7Api24AndLowRamGracefully() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val originalSdk = Build.VERSION.SDK_INT
+        try {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", Build.VERSION_CODES.N)
+            val status = WebViewCompatHelper.getWebViewStatus(context)
+            assertNotNull(status)
+            // Must not throw on API 24 (pre-Oreo without WebView.getCurrentWebViewPackage)
+            WebViewCompatHelper.isLowRamOrGoDevice(context)
+            SkyzzApplication.isLowRamDevice(context)
+            val client = WebViewCompatHelper.createCompatWebViewClient(
+                onShouldOverrideUrl = { _, _ -> false },
+                onSslErrorCb = { it?.cancel() },
+                onRendererGoneCb = { true }
+            )
+            assertNotNull(client)
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", originalSdk)
+        }
+    }
+
+    @Test
+    fun webViewCompatHelper_polyfillScriptUsesPureEs5WithoutModernSyntaxTraps() {
+        val polyfill = WebViewCompatHelper.buildLegacyWebViewPolyfillScript()
+        assertFalse(polyfill.contains("catch(_)"))
+        assertFalse(polyfill.contains("=>"))
+        assertFalse(polyfill.contains("const "))
+        assertFalse(polyfill.contains("let "))
+        assertTrue(polyfill.contains("Object.assign"))
+        assertTrue(polyfill.contains("String.prototype.replaceAll"))
+        assertTrue(polyfill.contains("Element.prototype.closest"))
+    }
+
+    @Test
+    fun bridgeOriginHelpers_enforceHttpsTrustedAndTurnstileHosts() {
+        assertTrue(isTrustedBridgeUrl("https://app.septianfr.web.id/kustom/login", "app.septianfr.web.id"))
+        assertTrue(isTrustedBridgeUrl("about:blank", "app.septianfr.web.id"))
+        assertFalse(isTrustedBridgeUrl("https://evil.example.com/phish", "app.septianfr.web.id"))
+        assertFalse(isTrustedBridgeUrl("http://app.septianfr.web.id/kustom/login", "app.septianfr.web.id"))
+
+        assertTrue(isAllowedTurnstileSubframeUrl("https://challenges.cloudflare.com/cdn-cgi/challenge", "app.septianfr.web.id"))
+        assertFalse(isAllowedTurnstileSubframeUrl("https://evil.com/frame", "app.septianfr.web.id"))
     }
 }

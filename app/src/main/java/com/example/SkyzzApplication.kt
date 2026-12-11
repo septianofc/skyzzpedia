@@ -1,8 +1,10 @@
 package com.example
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import coil.Coil
@@ -92,19 +94,37 @@ class SkyzzApplication : Application(), ImageLoaderFactory {
             }
         }
 
+        fun isLowRamDevice(context: Context): Boolean {
+            val appCtx = context.applicationContext ?: context
+            val amLow = runCatching {
+                (appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+            }.getOrDefault(false)
+            if (amLow) return true
+            val featLow = runCatching {
+                appCtx.packageManager.hasSystemFeature(PackageManager.FEATURE_RAM_LOW)
+            }.getOrDefault(false)
+            if (featLow) return true
+            return Runtime.getRuntime().maxMemory() <= 192L * 1024L * 1024L
+        }
+
         private fun buildBoundedImageLoader(ctx: Context): ImageLoader {
+            val lowRam = isLowRamDevice(ctx)
+            val memPercent = if (lowRam) 0.06 else 0.12
+            val diskBytes = if (lowRam) 6L * 1024L * 1024L else 12L * 1024L * 1024L
             return ImageLoader.Builder(ctx)
                 .memoryCache {
                     MemoryCache.Builder(ctx)
-                        .maxSizePercent(0.12)
+                        .maxSizePercent(memPercent)
                         .build()
                 }
                 .diskCache {
                     DiskCache.Builder()
                         .directory(File(ctx.cacheDir, "skyzz_image_cache"))
-                        .maxSizeBytes(12L * 1024L * 1024L)
+                        .maxSizeBytes(diskBytes)
                         .build()
                 }
+                .allowRgb565(lowRam)
+                .crossfade(!lowRam)
                 .components {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         add(ImageDecoderDecoder.Factory())

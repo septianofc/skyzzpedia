@@ -29,6 +29,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -239,7 +240,12 @@ class SkyzzEngine(private val context: Context) {
     private val apiCachePrefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         context.getSharedPreferences("skyzz_pedia_api_cache", Context.MODE_PRIVATE)
     }
-    private val iconMemoryCache = object : LruCache<String, Bitmap>(24) {}
+    private val isLowRamGo: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        SkyzzApplication.isLowRamDevice(context)
+    }
+    private val iconMemoryCache by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        object : LruCache<String, Bitmap>(if (isLowRamGo) 10 else 24) {}
+    }
 
     init {
         SkyzzApplication.registerTrimListener {
@@ -290,6 +296,7 @@ class SkyzzEngine(private val context: Context) {
     private fun buildHardenedHttpClientBuilder(): OkHttpClient.Builder {
         val builder = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS))
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
@@ -1295,7 +1302,13 @@ class SkyzzEngine(private val context: Context) {
         val maxSide = maxOf(opts.outWidth, opts.outHeight)
         var sample = 1
         while (maxSide > 0 && maxSide / sample > maxDimPx) sample *= 2
-        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (isLowRamGo) {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+        }
+        return BitmapFactory.decodeFile(path, decodeOpts)
     }
 
     private fun decodeBoundedBitmap(bytes: ByteArray, maxDimPx: Int): Bitmap? {
@@ -1304,7 +1317,13 @@ class SkyzzEngine(private val context: Context) {
         val maxSide = maxOf(opts.outWidth, opts.outHeight)
         var sample = 1
         while (maxSide > 0 && maxSide / sample > maxDimPx) sample *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            if (isLowRamGo) {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
     private suspend fun executeWithRetry(

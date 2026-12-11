@@ -1662,7 +1662,7 @@ private fun launchBiometricPrompt(
                 }
             }
         )
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         onError("Sensor biometrik tidak tersedia di perangkat ini")
     }
 }

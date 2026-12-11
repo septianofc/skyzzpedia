@@ -1,17 +1,9 @@
 package com.example.ui
 
 import android.annotation.SuppressLint
-import android.graphics.Bitmap
-import android.net.http.SslError
 import android.view.MotionEvent
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import java.net.URI
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,6 +49,7 @@ import com.example.core.RenderedPage
 import com.example.core.SkyzzPageLinkParser
 import com.example.ui.theme.StatusError
 import com.example.ui.theme.StatusErrorBg
+import com.example.ui.webview.WebViewCompatHelper
 import com.example.ui.webview.isAllowedTurnstileSubframeUrl
 import org.json.JSONArray
 import org.json.JSONObject
@@ -209,6 +204,8 @@ fun EmbeddedExternalPageScreen(
     onOpenExternalUrl: (String) -> Unit,
     onPullRefresh: () -> Unit
 ) {
+    val context = LocalContext.current
+    val isLowRamGo = remember(context) { WebViewCompatHelper.isLowRamOrGoDevice(context) }
     val safeUrl = remember(page.externalUrl) {
         val u = page.externalUrl.trim()
         if (u.startsWith("https://", ignoreCase = true)) u else ""
@@ -219,21 +216,19 @@ fun EmbeddedExternalPageScreen(
     var progress by remember { mutableIntStateOf(15) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var webViewMissing by remember { mutableStateOf(false) }
     var viewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
+    var autoRecoveryCount by remember { mutableIntStateOf(0) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(webViewGeneration) {
         onDispose {
             val wv = viewRef
             viewRef = null
-            if (wv != null) {
-                runCatching {
-                    wv.stopLoading()
-                    wv.loadUrl("about:blank")
-                    wv.clearHistory()
-                    wv.removeAllViews()
-                    wv.destroy()
-                }
-            }
+            WebViewCompatHelper.destroyWebViewSafely(
+                webView = wv,
+                clearCacheOnGo = isLowRamGo
+            )
         }
     }
 
@@ -267,140 +262,146 @@ fun EmbeddedExternalPageScreen(
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Gagal Memuat Halaman", color = StatusError, fontWeight = FontWeight.Bold)
                             Text(errorMsg!!, style = MaterialTheme.typography.bodySmall)
-                            Button(onClick = {
-                                errorMsg = null
-                                viewRef?.loadUrl(safeUrl)
-                            }) { Text("Coba Lagi") }
+                            Button(
+                                onClick = {
+                                    errorMsg = null
+                                    loading = true
+                                    autoRecoveryCount = 0
+                                    if (viewRef == null || webViewMissing) {
+                                        webViewMissing = false
+                                        webViewGeneration += 1
+                                    } else {
+                                        viewRef?.loadUrl(safeUrl)
+                                    }
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            ) { Text("Coba Lagi") }
+                            if (webViewMissing) {
+                                OutlinedButton(
+                                    onClick = { WebViewCompatHelper.openWebViewUpdateStore(context) },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                ) { Text("Perbarui System WebView") }
+                            }
                         }
                     }
                 }
                 else -> {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize().testTag("external_page_${page.pageId}"),
-                        factory = { ctx ->
-                            val created = runCatching {
-                                WebView(ctx).apply {
-                                    settings.apply {
-                                        javaScriptEnabled = true
-                                        domStorageEnabled = true
-                                        cacheMode = WebSettings.LOAD_DEFAULT
-                                        allowFileAccess = false
-                                        allowContentAccess = false
-                                        @Suppress("DEPRECATION")
-                                        allowFileAccessFromFileURLs = false
-                                        @Suppress("DEPRECATION")
-                                        allowUniversalAccessFromFileURLs = false
-                                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                        useWideViewPort = true
-                                        loadWithOverviewMode = true
-                                    }
-                                    var downY = 0f
-                                    var triggered = false
-                                    setOnTouchListener { v, ev ->
-                                        when (ev.actionMasked) {
-                                            MotionEvent.ACTION_DOWN -> {
-                                                downY = ev.y
-                                                triggered = false
-                                            }
-                                            MotionEvent.ACTION_MOVE -> {
-                                                if (!triggered && v.scrollY == 0 && (ev.y - downY) > 190f) {
-                                                    triggered = true
-                                                    onPullRefresh()
+                    key(webViewGeneration) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize().testTag("external_page_${page.pageId}"),
+                            factory = { ctx ->
+                                val created = runCatching {
+                                    WebView(ctx).apply {
+                                        WebViewCompatHelper.configureSafeWebSettings(this, isLowRamGo)
+                                        var downY = 0f
+                                        var triggered = false
+                                        setOnTouchListener { v, ev ->
+                                            when (ev.actionMasked) {
+                                                MotionEvent.ACTION_DOWN -> {
+                                                    downY = ev.y
+                                                    triggered = false
+                                                }
+                                                MotionEvent.ACTION_MOVE -> {
+                                                    if (!triggered && v.scrollY == 0 && (ev.y - downY) > 190f) {
+                                                        triggered = true
+                                                        onPullRefresh()
+                                                    }
                                                 }
                                             }
+                                            false
                                         }
-                                        false
-                                    }
-                                    webChromeClient = object : WebChromeClient() {
-                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                            progress = newProgress
-                                            loading = newProgress < 100
-                                        }
-                                    }
-                                    webViewClient = object : WebViewClient() {
-                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                            loading = true
-                                            errorMsg = null
-                                        }
-
-                                        override fun onPageFinished(view: WebView?, url: String?) {
-                                            loading = false
-                                        }
-
-                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                            val url = request?.url?.toString() ?: return false
-                                            if (request.isForMainFrame == false && isAllowedTurnstileSubframeUrl(url, trustedHost)) {
-                                                return false
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                                progress = newProgress
+                                                loading = newProgress < 100
                                             }
-                                            val parsed = SkyzzPageLinkParser.parse(url, baseUrl)
-                                            if (parsed != null) {
-                                                onOpenCustomLink(parsed)
-                                                return true
-                                            }
-                                            if (url.startsWith("https://", ignoreCase = true)) {
-                                                val targetHost = runCatching { URI(url).host?.lowercase()?.trimEnd('.') }.getOrNull().orEmpty()
-                                                val trusted = trustedHost.lowercase().trimEnd('.')
-                                                if (targetHost.isNotBlank() && (targetHost == trusted || (initialHost.isNotBlank() && targetHost == initialHost))) {
-                                                    return false
-                                                }
-                                                onOpenExternalUrl(url)
-                                                return true
-                                            }
-                                            if (url.startsWith("mailto:") || url.startsWith("tel:")) {
-                                                onOpenExternalUrl(url)
-                                                return true
-                                            }
-                                            return true
                                         }
-
-                                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                                            if (request?.isForMainFrame == true) {
+                                        webViewClient = WebViewCompatHelper.createCompatWebViewClient(
+                                            onPageStartedCb = { _, _, _ ->
+                                                loading = true
+                                                errorMsg = null
+                                                webViewMissing = false
+                                            },
+                                            onPageFinishedCb = { _, _ ->
                                                 loading = false
-                                                errorMsg = error?.description?.toString()?.ifBlank { "Halaman gagal dimuat." } ?: "Halaman gagal dimuat."
+                                            },
+                                            onShouldOverrideUrl = { url, isMainFrame ->
+                                                if (!isMainFrame && isAllowedTurnstileSubframeUrl(url, trustedHost)) {
+                                                    false
+                                                } else {
+                                                    val parsed = SkyzzPageLinkParser.parse(url, baseUrl)
+                                                    if (parsed != null) {
+                                                        onOpenCustomLink(parsed)
+                                                        true
+                                                    } else if (url.startsWith("https://", ignoreCase = true)) {
+                                                        val targetHost = runCatching { URI(url).host?.lowercase()?.trimEnd('.') }.getOrNull().orEmpty()
+                                                        val trusted = trustedHost.lowercase().trimEnd('.')
+                                                        if (targetHost.isNotBlank() && (targetHost == trusted || (initialHost.isNotBlank() && targetHost == initialHost))) {
+                                                            false
+                                                        } else {
+                                                            onOpenExternalUrl(url)
+                                                            true
+                                                        }
+                                                    } else if (url.startsWith("mailto:", ignoreCase = true) || url.startsWith("tel:", ignoreCase = true)) {
+                                                        onOpenExternalUrl(url)
+                                                        true
+                                                    } else {
+                                                        true
+                                                    }
+                                                }
+                                            },
+                                            onMainFrameError = { msg ->
+                                                loading = false
+                                                errorMsg = msg
+                                            },
+                                            onSslErrorCb = { handler ->
+                                                handler?.cancel()
+                                                loading = false
+                                                errorMsg = "Sertifikat keamanan halaman tidak valid."
+                                            },
+                                            onRendererGoneCb = { view ->
+                                                if (view != null && viewRef === view) {
+                                                    viewRef = null
+                                                }
+                                                WebViewCompatHelper.destroyWebViewSafely(
+                                                    webView = view,
+                                                    clearCacheOnGo = isLowRamGo
+                                                )
+                                                if (autoRecoveryCount < 2) {
+                                                    autoRecoveryCount += 1
+                                                    webViewGeneration += 1
+                                                } else {
+                                                    loading = false
+                                                    webViewMissing = true
+                                                    errorMsg = "Tampilan halaman terhenti. Tekan Coba Lagi untuk memuat ulang."
+                                                }
+                                                true
                                             }
-                                        }
-
-                                        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                                            handler?.cancel()
-                                            loading = false
-                                            errorMsg = "Sertifikat keamanan halaman tidak valid."
-                                        }
-
-                                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                                            if (view != null && viewRef === view) {
-                                                viewRef = null
-                                            }
-                                            runCatching {
-                                                view?.removeAllViews()
-                                                view?.destroy()
-                                            }
-                                            loading = false
-                                            errorMsg = "Tampilan halaman terhenti. Tekan Coba Lagi untuk memuat ulang."
-                                            return true
-                                        }
+                                        )
+                                        tag = safeUrl
+                                        loadUrl(safeUrl)
                                     }
-                                    tag = safeUrl
-                                    loadUrl(safeUrl)
-                                }
-                            }.getOrNull()
+                                }.getOrNull()
 
-                            if (created != null) {
-                                viewRef = created
-                                created
-                            } else {
-                                loading = false
-                                errorMsg = "Komponen browser sistem tidak tersedia atau sedang diperbarui."
-                                android.view.View(ctx)
+                                if (created != null) {
+                                    viewRef = created
+                                    created
+                                } else {
+                                    loading = false
+                                    webViewMissing = true
+                                    errorMsg = "Komponen browser sistem tidak tersedia atau sedang diperbarui."
+                                    android.view.View(ctx)
+                                }
+                            },
+                            update = { view ->
+                                val wv = view as? WebView ?: return@AndroidView
+                                if (wv.tag != safeUrl && safeUrl.isNotBlank()) {
+                                    wv.tag = safeUrl
+                                    runCatching { wv.loadUrl(safeUrl) }
+                                }
                             }
-                        },
-                        update = { view ->
-                            val wv = view as? WebView ?: return@AndroidView
-                            if (wv.tag != safeUrl && safeUrl.isNotBlank()) {
-                                wv.tag = safeUrl
-                                wv.loadUrl(safeUrl)
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
