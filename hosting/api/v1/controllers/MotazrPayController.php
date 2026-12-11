@@ -79,7 +79,7 @@ class MotazrPayController
     public static function createBill(PDO $pdo): never
     {
         MotazrPayService::ensureSchema($pdo);
-        Security::enforceRateLimit($pdo, 'create_motazr_pay', 20);
+        Security::enforceRateLimit($pdo, 'create_motazr_pay', 20, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -385,7 +385,7 @@ class MotazrPayController
     public static function qrisInquiry(PDO $pdo): never
     {
         MotazrPayService::ensureSchema($pdo);
-        Security::enforceRateLimit($pdo, 'qris_inquiry', 30);
+        Security::enforceRateLimit($pdo, 'qris_inquiry', 30, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'qris', (int)$user['session_id']);
@@ -442,7 +442,7 @@ class MotazrPayController
     public static function qrisPay(PDO $pdo): never
     {
         MotazrPayService::ensureSchema($pdo);
-        Security::enforceRateLimit($pdo, 'qris_pay', 15);
+        Security::enforceRateLimit($pdo, 'qris_pay', 15, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -727,7 +727,7 @@ class MotazrPayController
     {
         MotazrPayService::ensureSchema($pdo);
         $rawBody = file_get_contents('php://input') ?: '';
-        $event = AuthMiddleware::getHeader('X-Motazr-Event');
+        $hdrEvent = trim(AuthMiddleware::getHeader('X-Motazr-Event'));
         $delivery = AuthMiddleware::getHeader('X-Motazr-Delivery');
         $signature = AuthMiddleware::getHeader('X-Motazr-Signature');
         $timestamp = AuthMiddleware::getHeader('X-Motazr-Timestamp');
@@ -737,9 +737,8 @@ class MotazrPayController
             $decoded = [];
         }
         $norm = MotazrPayService::normalizeBillData($decoded);
-        if ($event === '' && !empty($decoded['event'])) {
-            $event = trim((string)$decoded['event']);
-        }
+        $bodyEvent = trim((string)($decoded['event'] ?? ''));
+        $event = $bodyEvent !== '' ? $bodyEvent : $hdrEvent;
 
         $cfg = MotazrPayService::getConfig($pdo);
         if (class_exists('IpAccessControl')) {
@@ -764,13 +763,20 @@ class MotazrPayController
             Response::ok(['event' => 'test'], 'Webhook test MotaZR Pay berhasil diverifikasi.');
         }
 
-        $evLower = strtolower($event);
-        if (in_array($evLower, ['payment.paid', 'bill.paid'], true)) {
-            $norm['status'] = 'paid';
-        } elseif (in_array($evLower, ['payment.expired', 'bill.expired'], true)) {
-            $norm['status'] = 'expired';
-        } elseif (in_array($evLower, ['payment.cancelled', 'bill.cancelled'], true)) {
-            $norm['status'] = 'cancelled';
+        if ($hdrEvent !== '' && $bodyEvent !== '' && strtolower($hdrEvent) !== strtolower($bodyEvent)) {
+            self::updateWebhookLog($pdo, $logId, 'event_mismatch', 'Header event tidak sesuai payload bertanda tangan');
+            Response::error('Event header webhook tidak sesuai payload bertanda tangan.', 'WEBHOOK_EVENT_MISMATCH', 409);
+        }
+
+        $evLower = strtolower($bodyEvent);
+        if (($norm['status'] ?? 'pending') === 'pending') {
+            if (in_array($evLower, ['payment.paid', 'bill.paid'], true)) {
+                $norm['status'] = 'paid';
+            } elseif (in_array($evLower, ['payment.expired', 'bill.expired'], true)) {
+                $norm['status'] = 'expired';
+            } elseif (in_array($evLower, ['payment.cancelled', 'bill.cancelled'], true)) {
+                $norm['status'] = 'cancelled';
+            }
         }
 
         $safePayload = json_encode(MotazrService::sanitizeForLog($decoded), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -788,7 +794,7 @@ class MotazrPayController
     {
         MotazrPayService::ensureSchema($pdo);
         $rawBody = file_get_contents('php://input') ?: '';
-        $event = AuthMiddleware::getHeader('X-Motazr-Event');
+        $hdrEvent = trim(AuthMiddleware::getHeader('X-Motazr-Event'));
         $delivery = AuthMiddleware::getHeader('X-Motazr-Delivery');
         $signature = AuthMiddleware::getHeader('X-Motazr-Signature');
         $timestamp = AuthMiddleware::getHeader('X-Motazr-Timestamp');
@@ -798,9 +804,8 @@ class MotazrPayController
             $decoded = [];
         }
         $norm = MotazrPayService::normalizeTransferData($decoded);
-        if ($event === '' && !empty($decoded['event'])) {
-            $event = trim((string)$decoded['event']);
-        }
+        $bodyEvent = trim((string)($decoded['event'] ?? ''));
+        $event = $bodyEvent !== '' ? $bodyEvent : $hdrEvent;
 
         $cfg = MotazrPayService::getConfig($pdo);
         if (class_exists('IpAccessControl')) {
@@ -825,11 +830,18 @@ class MotazrPayController
             Response::ok(['event' => 'test'], 'Webhook test disbursement diterima.');
         }
 
-        $evLower = strtolower($event);
-        if ($evLower === 'transfer.success') {
-            $norm['status'] = 'success';
-        } elseif ($evLower === 'transfer.failed') {
-            $norm['status'] = 'failed';
+        if ($hdrEvent !== '' && $bodyEvent !== '' && strtolower($hdrEvent) !== strtolower($bodyEvent)) {
+            self::updateWebhookLog($pdo, $logId, 'event_mismatch', 'Header event tidak sesuai payload bertanda tangan');
+            Response::error('Event header webhook tidak sesuai payload bertanda tangan.', 'WEBHOOK_EVENT_MISMATCH', 409);
+        }
+
+        $evLower = strtolower($bodyEvent);
+        if (($norm['status'] ?? 'processing') === 'processing') {
+            if ($evLower === 'transfer.success') {
+                $norm['status'] = 'success';
+            } elseif ($evLower === 'transfer.failed') {
+                $norm['status'] = 'failed';
+            }
         }
 
         if ($norm['client_ref'] === '' && $norm['uuid'] === '') {

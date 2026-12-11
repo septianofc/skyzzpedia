@@ -14,7 +14,15 @@ class DigiflazzService
         $stmt = $pdo->prepare('SELECT * FROM providers WHERE provider_code = "digiflazz" LIMIT 1');
         $stmt->execute();
         $row = $stmt->fetch();
-        return $row ?: null;
+        if (!$row) {
+            return null;
+        }
+        foreach (['api_key_or_sign', 'pin', 'password_val', 'webhook_secret'] as $secCol) {
+            if (isset($row[$secCol]) && is_string($row[$secCol])) {
+                $row[$secCol] = Security::unsealSettingValue($row[$secCol]);
+            }
+        }
+        return $row;
     }
 
     public static function checkBalance(PDO $pdo, array $cfg): array

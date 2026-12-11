@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -30,7 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.WarningAmber
+import com.example.ui.theme.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -42,6 +43,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +88,22 @@ fun MotazrPayWebViewScreen(
     var webError by remember { mutableStateOf<String?>(null) }
     var checkingStatus by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val wv = webViewRef
+            webViewRef = null
+            if (wv != null) {
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.clearHistory()
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
+            }
+        }
+    }
 
     val safeStartUrl = remember(paymentUrl) {
         val trimmed = paymentUrl.trim()
@@ -223,88 +241,125 @@ fun MotazrPayWebViewScreen(
                     AndroidView(
                         modifier = Modifier.fillMaxSize().testTag("motazr_pay_webview"),
                         factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.apply {
-                                    javaScriptEnabled = true
-                                    domStorageEnabled = true
-                                    cacheMode = WebSettings.LOAD_DEFAULT
-                                    allowFileAccess = false
-                                    allowContentAccess = false
-                                    @Suppress("DEPRECATION")
-                                    allowFileAccessFromFileURLs = false
-                                    @Suppress("DEPRECATION")
-                                    allowUniversalAccessFromFileURLs = false
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                    useWideViewPort = true
-                                    loadWithOverviewMode = true
-                                }
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        loadProgress = newProgress
-                                        isPageLoading = newProgress < 100
+                            val created = runCatching {
+                                WebView(ctx).apply {
+                                    settings.apply {
+                                        javaScriptEnabled = true
+                                        domStorageEnabled = true
+                                        cacheMode = WebSettings.LOAD_DEFAULT
+                                        allowFileAccess = false
+                                        allowContentAccess = false
+                                        @Suppress("DEPRECATION")
+                                        allowFileAccessFromFileURLs = false
+                                        @Suppress("DEPRECATION")
+                                        allowUniversalAccessFromFileURLs = false
+                                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        useWideViewPort = true
+                                        loadWithOverviewMode = true
                                     }
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        isPageLoading = true
-                                        webError = null
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                            loadProgress = newProgress
+                                            isPageLoading = newProgress < 100
+                                        }
                                     }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        isPageLoading = false
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                        val raw = request?.url?.toString() ?: return false
-                                        val parsed = runCatching { Uri.parse(raw) }.getOrNull() ?: return false
-                                        val scheme = parsed.scheme?.lowercase().orEmpty()
-                                        val host = parsed.host?.lowercase().orEmpty()
-                                        val path = parsed.path.orEmpty()
-
-                                        // Intercept backend return URL to close WebView and refresh wallet status
-                                        val trusted = engine.webBaseUrl.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
-                                        if ((host == trusted || host == ShieldVault.trustedHost().lowercase()) &&
-                                            (path.startsWith(ShieldVault.motazrPayReturnPath()) || path.contains("motazr-pay-return"))
-                                        ) {
-                                            checkServerStatus(fromReturnUrl = true)
-                                            return true
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                            isPageLoading = true
+                                            webError = null
                                         }
 
-                                        // Allow standard HTTPS payment pages/QRIS/VA pages inside WebView
-                                        if (scheme == "https") {
-                                            return false
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            isPageLoading = false
                                         }
 
-                                        // Allow legitimate e-wallet deep link schemes (GoPay, DANA, OVO, ShopeePay, etc.)
-                                        if (scheme in setOf("gojek", "gopay", "dana", "ovo", "shopeeid", "linkaja", "intent")) {
-                                            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, parsed)) }
-                                                .onFailure {
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            val raw = request?.url?.toString() ?: return false
+                                            val parsed = runCatching { Uri.parse(raw) }.getOrNull() ?: return false
+                                            val scheme = parsed.scheme?.lowercase().orEmpty()
+                                            val host = parsed.host?.lowercase().orEmpty()
+                                            val path = parsed.path.orEmpty()
+
+                                            // Intercept backend return URL to close WebView and refresh wallet status
+                                            val trusted = engine.webBaseUrl.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
+                                            if ((host == trusted || host == ShieldVault.trustedHost().lowercase()) &&
+                                                (path.startsWith(ShieldVault.motazrPayReturnPath()) || path.contains("motazr-pay-return"))
+                                            ) {
+                                                checkServerStatus(fromReturnUrl = true)
+                                                return true
+                                            }
+
+                                            // Allow standard HTTPS payment pages/QRIS/VA pages inside WebView
+                                            if (scheme == "https") {
+                                                return false
+                                            }
+
+                                            // Allow legitimate e-wallet deep link schemes (GoPay, DANA, OVO, ShopeePay, etc.)
+                                            if (scheme in setOf("gojek", "gopay", "dana", "ovo", "shopeeid", "linkaja")) {
+                                                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, parsed)) }
+                                                    .onFailure {
+                                                        Toast.makeText(ctx, "Aplikasi dompet digital tidak terpasang di perangkat.", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                return true
+                                            }
+                                            if (scheme == "intent") {
+                                                runCatching {
+                                                    val parsedIntent = Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).apply {
+                                                        addCategory(Intent.CATEGORY_BROWSABLE)
+                                                        component = null
+                                                        selector = null
+                                                    }
+                                                    ctx.startActivity(parsedIntent)
+                                                }.onFailure {
                                                     Toast.makeText(ctx, "Aplikasi dompet digital tidak terpasang di perangkat.", Toast.LENGTH_SHORT).show()
                                                 }
+                                                return true
+                                            }
                                             return true
                                         }
-                                        return true
-                                    }
 
-                                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                                        if (request?.isForMainFrame == true) {
+                                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                            if (request?.isForMainFrame == true) {
+                                                isPageLoading = false
+                                                webError = error?.description?.toString()?.ifBlank { "Halaman gagal dimuat." }
+                                                    ?: "Halaman gagal dimuat."
+                                            }
+                                        }
+
+                                        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                                            handler?.cancel()
                                             isPageLoading = false
-                                            webError = error?.description?.toString()?.ifBlank { "Halaman gagal dimuat." }
-                                                ?: "Halaman gagal dimuat."
+                                            webError = "Sertifikat SSL tidak valid atau diblokir demi keamanan."
+                                        }
+
+                                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                            if (view != null && webViewRef === view) {
+                                                webViewRef = null
+                                            }
+                                            runCatching {
+                                                view?.removeAllViews()
+                                                view?.destroy()
+                                            }
+                                            isPageLoading = false
+                                            webError = "Sesi tampilan pembayaran terhenti. Tekan Coba Lagi untuk memuat ulang."
+                                            return true
                                         }
                                     }
-
-                                    override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                                        handler?.cancel()
-                                        isPageLoading = false
-                                        webError = "Sertifikat SSL tidak valid atau diblokir demi keamanan."
-                                    }
+                                    loadUrl(safeStartUrl)
                                 }
-                                loadUrl(safeStartUrl)
-                                webViewRef = this
+                            }.getOrNull()
+
+                            if (created != null) {
+                                webViewRef = created
+                                created
+                            } else {
+                                isPageLoading = false
+                                webError = "Komponen browser sistem tidak tersedia atau sedang diperbarui."
+                                android.view.View(ctx)
                             }
                         },
-                        update = { wv ->
+                        update = { view ->
+                            val wv = view as? WebView ?: return@AndroidView
                             if (wv.tag != safeStartUrl && safeStartUrl.isNotBlank()) {
                                 wv.tag = safeStartUrl
                                 wv.loadUrl(safeStartUrl)

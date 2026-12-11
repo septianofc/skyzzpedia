@@ -98,11 +98,17 @@ class WalletService
 
     public static function addPoints(PDO $pdo, int $userId, int $delta, string $reason, ?string $refId = null): int
     {
+        if ($delta === 0) {
+            throw new InvalidArgumentException('Delta poin tidak boleh nol.');
+        }
         $walletId = self::ensureWallet($pdo, $userId);
         $stmt = $pdo->prepare('SELECT points FROM wallets WHERE id = :wid FOR UPDATE');
         $stmt->execute([':wid' => $walletId]);
         $before = (int)$stmt->fetchColumn();
-        $after = max(0, $before + $delta);
+        $after = $before + $delta;
+        if ($after < 0) {
+            throw new RuntimeException('POIN_TIDAK_CUKUP');
+        }
         $pdo->prepare('UPDATE wallets SET points = :p WHERE id = :wid')->execute([':p' => $after, ':wid' => $walletId]);
         $pdo->prepare(
             'INSERT INTO points (user_id, delta, points_before, points_after, reason, reference_id)

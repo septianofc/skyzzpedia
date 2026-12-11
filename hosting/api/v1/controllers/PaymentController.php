@@ -85,7 +85,7 @@ class PaymentController
     public static function createMotazrPayment(PDO $pdo): never
     {
         MotazrService::ensureSchema($pdo);
-        Security::enforceRateLimit($pdo, 'create_motazr_payment', 20);
+        Security::enforceRateLimit($pdo, 'create_motazr_payment', 20, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -485,7 +485,7 @@ class PaymentController
     {
         MotazrService::ensureSchema($pdo);
         $rawBody = file_get_contents('php://input') ?: '';
-        $event = AuthMiddleware::getHeader('X-Motazr-Event');
+        $hdrEvent = trim(AuthMiddleware::getHeader('X-Motazr-Event'));
         $delivery = AuthMiddleware::getHeader('X-Motazr-Delivery');
         $signature = AuthMiddleware::getHeader('X-Motazr-Signature');
         $timestamp = AuthMiddleware::getHeader('X-Motazr-Timestamp');
@@ -495,9 +495,8 @@ class PaymentController
             $decoded = [];
         }
         $normalized = MotazrService::normalizePaymentData($decoded);
-        if ($event === '' && !empty($decoded['event'])) {
-            $event = trim((string)$decoded['event']);
-        }
+        $bodyEvent = trim((string)($decoded['event'] ?? ''));
+        $event = $bodyEvent !== '' ? $bodyEvent : $hdrEvent;
 
         $cfg = MotazrService::getConfig($pdo);
         if (class_exists('IpAccessControl')) {
@@ -571,12 +570,19 @@ class PaymentController
             Response::error('Payload webhook tidak menyertakan uuid atau client_ref', 'MISSING_PAYMENT_REF', 400);
         }
 
-        // Map event explicitly if status not set
-        $evLower = strtolower($event);
-        if ($evLower === 'payment.paid') {
-            $normalized['status'] = 'paid';
-        } elseif ($evLower === 'payment.expired') {
-            $normalized['status'] = 'expired';
+        if ($hdrEvent !== '' && $bodyEvent !== '' && strtolower($hdrEvent) !== strtolower($bodyEvent)) {
+            self::updateWebhookLogStatus($pdo, $logId, 'event_mismatch', 'Header event tidak sesuai payload bertanda tangan');
+            Response::error('Event header webhook tidak cocok dengan payload bertanda tangan.', 'WEBHOOK_EVENT_MISMATCH', 409);
+        }
+
+        // Map signed JSON event only when body omitted explicit status
+        $evLower = strtolower($bodyEvent);
+        if (($normalized['status'] ?? 'pending') === 'pending') {
+            if ($evLower === 'payment.paid') {
+                $normalized['status'] = 'paid';
+            } elseif ($evLower === 'payment.expired') {
+                $normalized['status'] = 'expired';
+            }
         }
 
         $outcome = self::reconcileMotazrInvoice(

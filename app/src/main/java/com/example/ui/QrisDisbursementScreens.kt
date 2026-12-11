@@ -45,19 +45,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
-import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.FlashlightOff
-import androidx.compose.material.icons.rounded.FlashlightOn
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.HourglassTop
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Storefront
+import com.example.ui.theme.AccountBalanceWallet
+import com.example.ui.theme.CameraAlt
+import com.example.ui.theme.ErrorOutline
+import com.example.ui.theme.FlashlightOff
+import com.example.ui.theme.FlashlightOn
+import com.example.ui.theme.History
+import com.example.ui.theme.HourglassTop
+import com.example.ui.theme.Image
+import com.example.ui.theme.QrCodeScanner
+import com.example.ui.theme.ReceiptLong
+import com.example.ui.theme.Storefront
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -292,10 +292,16 @@ fun QrisScannerAndPayScreen(
             QrisStep.SCAN -> {
                 if (hasCameraPerm) {
                     var cameraObj by remember { mutableStateOf<Camera?>(null) }
+                    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
                     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
                     DisposableEffect(Unit) {
                         onDispose {
-                            cameraExecutor.shutdown()
+                            runCatching { cameraObj?.cameraControl?.enableTorch(false) }
+                            torchEnabled = false
+                            cameraObj = null
+                            runCatching { cameraProviderRef?.unbindAll() }
+                            cameraProviderRef = null
+                            runCatching { cameraExecutor.shutdownNow() }
                         }
                     }
                     Box(
@@ -312,8 +318,10 @@ fun QrisScannerAndPayScreen(
                                 val previewView = PreviewView(ctx)
                                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                                 cameraProviderFuture.addListener({
+                                    if (cameraExecutor.isShutdown) return@addListener
                                     runCatching {
                                         val provider = cameraProviderFuture.get()
+                                        cameraProviderRef = provider
                                         val preview = Preview.Builder().build().also {
                                             it.surfaceProvider = previewView.surfaceProvider
                                         }
@@ -396,9 +404,14 @@ fun QrisScannerAndPayScreen(
                         // Torch button
                         Surface(
                             onClick = {
-                                val next = !torchEnabled
-                                torchEnabled = next
-                                cameraObj?.cameraControl?.enableTorch(next)
+                                val cam = cameraObj
+                                if (cam?.cameraInfo?.hasFlashUnit() == true) {
+                                    val next = !torchEnabled
+                                    torchEnabled = next
+                                    runCatching { cam.cameraControl.enableTorch(next) }
+                                } else {
+                                    Toast.makeText(context, "Lampu flash tidak tersedia di perangkat ini", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             color = Color.Black.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(99.dp),
@@ -812,19 +825,56 @@ private fun QrisKvRow(label: String, value: String) {
     }
 }
 
+internal fun computeQrBitmapSampleSize(rawWidth: Int, rawHeight: Int, maxDimPx: Int = 1024): Int {
+    val maxSide = maxOf(rawWidth, rawHeight)
+    if (maxSide <= 0) return 1
+    var sample = 1
+    while (maxSide / sample > maxDimPx) {
+        sample *= 2
+    }
+    return sample
+}
+
 private fun decodeQrFromBitmapUri(context: android.content.Context, uri: android.net.Uri): String? {
     return runCatching {
-        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts) ?: return null
+        val maxImageBytes = 12 * 1024 * 1024
+        val raw = context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16384)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxImageBytes) return null
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: return null
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+        val sample = computeQrBitmapSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, 1024)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return null
         val maxDim = 1024f
         val scale = minOf(maxDim / bmp.width.toFloat(), maxDim / bmp.height.toFloat(), 1f)
         val target = if (scale < 1f) {
             Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
         } else bmp
-        val pixels = IntArray(target.width * target.height)
-        target.getPixels(pixels, 0, target.width, 0, 0, target.width, target.height)
-        val source = RGBLuminanceSource(target.width, target.height, pixels)
-        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+        try {
+            val pixels = IntArray(target.width * target.height)
+            target.getPixels(pixels, 0, target.width, 0, 0, target.width, target.height)
+            val source = RGBLuminanceSource(target.width, target.height, pixels)
+            QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+        } finally {
+            if (target !== bmp && !bmp.isRecycled) bmp.recycle()
+            if (!target.isRecycled) target.recycle()
+        }
     }.getOrNull()
 }

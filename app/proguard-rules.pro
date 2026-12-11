@@ -1,14 +1,13 @@
-# Skyzz Pedia Release R8 / Banking-Grade Obfuscation Rules
+# Skyzz Pedia Release R8 Minification, Shrinking & Obfuscation Rules
 
-# Aggressively obfuscate & repackage all application classes, fields, and methods
-# so decompiling the APK yields random/short identifiers (o.a, o.b, etc.)
--repackageclasses 'o'
--allowaccessmodification
--overloadaggressively
+# Standard R8 full-mode optimization & obfuscation (without -overloadaggressively or
+# -repackageclasses 'o', which cause VerifyError / NoSuchMethodError across Compose,
+# OneSignal, WorkManager, and AndroidX Startup under AGP 9.1.1).
+-renamesourcefileattribute SourceFile
+-keepattributes SourceFile,LineNumberTable,JavascriptInterface,Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,AnnotationDefault
 -optimizationpasses 5
--renamesourcefileattribute o
 
-# Strip all Log calls in Release builds
+# Strip verbose Log calls in Release builds (keep Log.e/wtf for fatal diagnostics)
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
     public static int v(...);
@@ -18,9 +17,6 @@
 }
 
 # Preserve WebView @JavascriptInterface bridge methods only (class internals stay obfuscated)
--keepattributes JavascriptInterface
--keepattributes *Annotation*
--keepattributes Signature,InnerClasses,EnclosingMethod
 -keepclassmembers class com.example.ui.webview.SkyzzJsBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
@@ -28,18 +24,34 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# Keep Manifest-referenced Android components only
--keep class com.example.MainActivity
--keep class com.example.core.SkyzzFirebaseMessagingService
+# Keep Manifest-referenced Android components & Startup Initializers
+-keep class com.example.SkyzzApplication { <init>(); }
+-keep class com.example.MainActivity { <init>(); }
+-keep class com.example.core.SkyzzFirebaseMessagingService { <init>(); }
+-keep class * implements androidx.startup.Initializer { <init>(...); }
+-keep class * extends androidx.work.Worker { <init>(...); }
+-keep class * extends androidx.work.CoroutineWorker { <init>(...); }
+-keep class * extends androidx.work.ListenableWorker { <init>(...); }
 
-# Keep Firebase Cloud Messaging, Play Integrity & Credential Manager runtime hooks
--keep class com.google.firebase.messaging.** { *; }
+# Keep Android reflection hooks used by DeviceKeyStoreManager & RootDetector
+-keepclassmembers class android.security.keystore.KeyInfo {
+    public boolean isInsideSecurityHardware();
+}
+-dontwarn android.security.keystore.KeyInfo
+-keepclassmembers class android.os.SystemProperties {
+    public static java.lang.String get(java.lang.String, java.lang.String);
+    public static java.lang.String get(java.lang.String);
+}
+-dontwarn android.os.SystemProperties
+
+# Rely on AAR consumer ProGuard rules for OneSignal, FCM, Play Integrity, Credentials, and GoogleID
+# (Do NOT add blanket -keep class ... { *; } rules, which disable R8 shrinking & bloat classes.dex)
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(...); }
+-keep class * implements androidx.credentials.CredentialProvider { <init>(...); }
+-dontwarn com.onesignal.**
 -dontwarn com.google.firebase.**
--keep class com.google.android.play.core.integrity.** { *; }
 -dontwarn com.google.android.play.core.**
--keep class androidx.credentials.** { *; }
 -dontwarn androidx.credentials.**
--keep class com.google.android.libraries.identity.googleid.** { *; }
 -dontwarn com.google.android.libraries.identity.googleid.**
 
 # OkHttp / Okio / Conscrypt optional warnings

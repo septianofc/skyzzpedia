@@ -69,6 +69,14 @@ object RootDetector {
 
     private val rootBinaryNames = listOf("su", "magisk", "magiskhide", "ksud", "apd")
 
+    private const val PKG_CACHE_TTL_MS = 20_000L
+
+    @Volatile
+    private var cachedRootPkgScanAtMs: Long = 0L
+
+    @Volatile
+    private var cachedRootPkgName: String? = null
+
     fun inspect(context: Context): RootCheckResult {
         val reasons = mutableListOf<String>()
 
@@ -93,8 +101,7 @@ object RootDetector {
             reasons.add("Status SELinux perangkat dalam mode Permissive")
         }
 
-        val pm = context.packageManager
-        val installedRootApp = rootManagementPackages.firstOrNull { pkg -> isPackagePresent(pm, pkg) }
+        val installedRootApp = findInstalledRootPackage(context.packageManager)
         if (installedRootApp != null) {
             reasons.add("Aplikasi manajemen atau penyembunyi root terpasang ($installedRootApp)")
         }
@@ -103,6 +110,17 @@ object RootDetector {
             isRooted = reasons.isNotEmpty(),
             reasons = reasons.distinct()
         )
+    }
+
+    private fun findInstalledRootPackage(pm: PackageManager): String? {
+        val now = System.currentTimeMillis()
+        if (cachedRootPkgScanAtMs > 0L && (now - cachedRootPkgScanAtMs) < PKG_CACHE_TTL_MS) {
+            return cachedRootPkgName
+        }
+        val found = rootManagementPackages.firstOrNull { pkg -> isPackagePresent(pm, pkg) }
+        cachedRootPkgName = found
+        cachedRootPkgScanAtMs = now
+        return found
     }
 
     private fun hasRootBinaryInPath(): Boolean {
@@ -115,19 +133,14 @@ object RootDetector {
                 }
             }
         }
-        return runCatching {
-            val proc = Runtime.getRuntime().exec(arrayOf("which", "su"))
-            val out = proc.inputStream.bufferedReader().use { it.readText().trim() }
-            proc.destroy()
-            out.isNotEmpty()
-        }.getOrDefault(false)
+        return false
     }
 
     private fun isSelinuxPermissive(): Boolean {
         return runCatching {
             val file = File("/sys/fs/selinux/enforce")
             if (file.canRead()) {
-                val valStr = file.readText().trim()
+                val valStr = file.bufferedReader().use { it.readLine()?.trim().orEmpty() }
                 return@runCatching valStr == "0"
             }
             false
@@ -148,10 +161,10 @@ object RootDetector {
 
     private fun checkSystemPropFlag(prop: String, expected: String): Boolean {
         return runCatching {
-            val process = Runtime.getRuntime().exec(arrayOf("getprop", prop))
-            val out = process.inputStream.bufferedReader().use { it.readText().trim() }
-            process.destroy()
-            out == expected
+            val sysProps = Class.forName("android.os.SystemProperties")
+            val getMethod = sysProps.getMethod("get", String::class.java, String::class.java)
+            val value = (getMethod.invoke(null, prop, "") as? String)?.trim().orEmpty()
+            value == expected
         }.getOrDefault(false)
     }
 
@@ -161,7 +174,7 @@ object RootDetector {
             val hit = runCatching {
                 val f = File(path)
                 if (!f.canRead()) return@runCatching false
-                f.useLines { lines ->
+                f.bufferedReader().useLines { lines ->
                     lines.any { line ->
                         val low = line.lowercase()
                         keywords.any { kw -> low.contains(kw) }
@@ -178,7 +191,7 @@ object RootDetector {
         return runCatching {
             val maps = File("/proc/self/maps")
             if (!maps.canRead()) return@runCatching false
-            maps.useLines { lines ->
+            maps.bufferedReader().useLines { lines ->
                 lines.any { line ->
                     val low = line.lowercase()
                     keywords.any { kw -> low.contains(kw) }

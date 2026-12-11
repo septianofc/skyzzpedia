@@ -146,7 +146,7 @@ class DagetController
     /** POST /api/v1/daget/create — Member creates a Daget funded from their real wallet */
     public static function createByMember(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'daget_create', 10);
+        Security::enforceRateLimit($pdo, 'daget_create', 10, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -263,7 +263,7 @@ class DagetController
     /** POST /api/v1/daget/{code}/claim — Atomic row-locked Daget claim */
     public static function claim(PDO $pdo, string $code): never
     {
-        Security::enforceRateLimit($pdo, 'daget_claim', 15);
+        Security::enforceRateLimit($pdo, 'daget_claim', 15, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -292,9 +292,23 @@ class DagetController
                 $pdo->rollBack();
                 Response::error('Skyzz Daget ini telah kedaluwarsa', 'DAGET_EXPIRED', 410);
             }
-            if (!empty($daget['min_membership_id']) && (int)$user['membership_id'] < (int)$daget['min_membership_id']) {
-                $pdo->rollBack();
-                Response::error('Tier membership Anda belum memenuhi syarat klaim Daget ini', 'DAGET_TIER_REQUIRED', 403);
+            if (!empty($daget['min_membership_id'])) {
+                $reqMid = (int)$daget['min_membership_id'];
+                $userMid = (int)$user['membership_id'];
+                if ($userMid !== $reqMid) {
+                    $mRankStmt = $pdo->prepare('SELECT id, min_spend FROM memberships WHERE id IN (:umid, :dmid)');
+                    $mRankStmt->execute([':umid' => $userMid, ':dmid' => $reqMid]);
+                    $ranks = [];
+                    foreach ($mRankStmt->fetchAll() as $mr) {
+                        $ranks[(int)$mr['id']] = (int)$mr['min_spend'];
+                    }
+                    $uSpend = $ranks[$userMid] ?? -1;
+                    $dSpend = $ranks[$reqMid] ?? PHP_INT_MAX;
+                    if ($uSpend < $dSpend) {
+                        $pdo->rollBack();
+                        Response::error('Tier membership Anda belum memenuhi syarat klaim Daget ini', 'DAGET_TIER_REQUIRED', 403);
+                    }
+                }
             }
             if (!empty($daget['pin_hash']) && !Security::verifyPassword($pin, (string)$daget['pin_hash'])) {
                 $pdo->rollBack();

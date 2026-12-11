@@ -9,7 +9,7 @@ class AuthController
     /** POST /api/v1/auth/register */
     public static function register(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'auth_register', 20);
+        Security::enforceRateLimit($pdo, 'auth_register', 20, true);
         Security::verifyAntiReplay($pdo, true);
         $b = Response::jsonBody();
         $app = AuthMiddleware::getAppConfig($pdo);
@@ -64,8 +64,8 @@ class AuthController
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
             return ['ok' => false, 'http_status' => 422, 'code' => 'INVALID_EMAIL', 'message' => 'Format alamat email tidak valid'];
         }
-        if (strlen($password) < 6) {
-            return ['ok' => false, 'http_status' => 422, 'code' => 'WEAK_PASSWORD', 'message' => 'Password minimal 6 karakter'];
+        if (strlen($password) < 8) {
+            return ['ok' => false, 'http_status' => 422, 'code' => 'WEAK_PASSWORD', 'message' => 'Password minimal 8 karakter'];
         }
         if ($phone !== '' && strlen($phone) < 9) {
             return ['ok' => false, 'http_status' => 422, 'code' => 'INVALID_PHONE', 'message' => 'Nomor telepon tidak valid'];
@@ -157,7 +157,7 @@ class AuthController
     {
         $app = AuthMiddleware::getAppConfig($pdo);
         $maxLogin = max(5, (int)($app['settings']['max_login_attempts'] ?? 10));
-        Security::enforceRateLimit($pdo, 'auth_login', $maxLogin);
+        Security::enforceRateLimit($pdo, 'auth_login', $maxLogin, true);
         Security::verifyAntiReplay($pdo, true);
         $headers = AuthMiddleware::getAppHeaders();
         AuthMiddleware::assertDeviceNotBlocked($pdo, (string)($headers['device_uuid'] ?? ''));
@@ -191,7 +191,10 @@ class AuthController
         $stmt->execute([':e' => $identity, ':p' => $phoneClean, ':p2' => $phoneClean]);
         $user = $stmt->fetch();
 
-        if (!$user || !Security::verifyPassword($password, $user['password_hash'])) {
+        $dummyHash = '$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG';
+        $hashToCheck = $user ? (string)$user['password_hash'] : $dummyHash;
+        $pwValid = Security::verifyPassword($password, $hashToCheck);
+        if (!$user || !$pwValid) {
             return ['ok' => false, 'http_status' => 401, 'code' => 'INVALID_CREDENTIALS', 'message' => 'Email/nomor HP atau password salah'];
         }
         if ($user['status'] === 'pending_moderation') {
@@ -309,7 +312,7 @@ class AuthController
     /** POST /api/v1/auth/google — Verifies Google ID Token via Google tokeninfo endpoint */
     public static function googleLogin(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'auth_google', 25);
+        Security::enforceRateLimit($pdo, 'auth_google', 25, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         if (($app['settings']['google_login_enabled'] ?? '1') !== '1') {
@@ -345,6 +348,10 @@ class AuthController
         if ($expectedClientId !== '' && ($info['aud'] ?? '') !== $expectedClientId) {
             Response::error('Audience token Google tidak sesuai konfigurasi server', 'GOOGLE_AUD_MISMATCH', 401);
         }
+        $emailVerifiedFlag = $info['email_verified'] ?? false;
+        if ($emailVerifiedFlag !== true && $emailVerifiedFlag !== 'true' && $emailVerifiedFlag !== '1' && $emailVerifiedFlag !== 1) {
+            Response::error('Email akun Google belum terverifikasi', 'GOOGLE_EMAIL_NOT_VERIFIED', 401);
+        }
 
         $sub = (string)$info['sub'];
         $email = strtolower((string)$info['email']);
@@ -356,6 +363,9 @@ class AuthController
         $user = $stmt->fetch();
 
         if ($user) {
+            if (!empty($user['google_sub']) && !hash_equals((string)$user['google_sub'], $sub)) {
+                Response::error('Akun email ini sudah tertaut ke akun Google lain', 'GOOGLE_SUB_MISMATCH', 403);
+            }
             if ($user['status'] === 'pending_moderation') {
                 Response::error('Akun Anda masih menunggu moderasi admin', 'ACCOUNT_PENDING', 403);
             }
@@ -409,9 +419,10 @@ class AuthController
         Response::ok($session, 'Login Google berhasil');
     }
 
-    /** POST /api/v1/auth/refresh — Rotates access & refresh tokens with strict device binding */
+    /** POST /api/v1/auth/refresh — Rotates access & refresh tokens with strict device binding & reuse detection */
     public static function refresh(PDO $pdo): never
     {
+        Security::enforceRateLimit($pdo, 'auth_refresh', 30, true);
         Security::verifyAntiReplay($pdo, false);
         $app = AuthMiddleware::getAppConfig($pdo);
         $h = AuthMiddleware::getAppHeaders();
@@ -424,15 +435,30 @@ class AuthController
 
         $hash = Security::hashToken($refreshToken);
         $stmt = $pdo->prepare(
-            'SELECT s.*, COALESCE(ud.is_blocked, 0) AS device_blocked
+            'SELECT s.*, u.status AS user_status, COALESCE(ud.is_blocked, 0) AS device_blocked
              FROM user_sessions s
+             INNER JOIN users u ON u.id = s.user_id
              LEFT JOIN user_devices ud ON ud.user_id = s.user_id AND ud.device_uuid = s.device_uuid
-             WHERE s.refresh_token_hash = :h AND s.revoked = 0 AND s.refresh_expires_at > NOW() LIMIT 1'
+             WHERE s.refresh_token_hash = :h LIMIT 1'
         );
         $stmt->execute([':h' => $hash]);
         $sess = $stmt->fetch();
         if (!$sess) {
             Response::error('Refresh token tidak valid atau kedaluwarsa', 'REFRESH_INVALID', 401);
+        }
+        if ((int)($sess['revoked'] ?? 0) === 1) {
+            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :uid')->execute([':uid' => (int)$sess['user_id']]);
+            Security::logSecurityEvent($pdo, (int)$sess['user_id'], (string)($h['device_uuid'] ?? ''), 'refresh_token_reuse_detected', 'block_login', [
+                'session_id' => (int)$sess['id'],
+            ]);
+            Response::error('Sesi dicabut karena terdeteksi penggunaan ulang refresh token. Silakan masuk kembali.', 'REFRESH_TOKEN_REUSE_DETECTED', 401);
+        }
+        if (strtotime((string)$sess['refresh_expires_at']) <= time()) {
+            Response::error('Refresh token telah kedaluwarsa. Silakan masuk kembali.', 'REFRESH_EXPIRED', 401);
+        }
+        if (($sess['user_status'] ?? '') !== 'active') {
+            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :uid')->execute([':uid' => (int)$sess['user_id']]);
+            Response::error('Akun tidak aktif.', 'ACCOUNT_INACTIVE', 403);
         }
 
         if ((int)($sess['device_blocked'] ?? 0) === 1) {
@@ -452,7 +478,13 @@ class AuthController
 
         Security::evaluateDeviceRisk($pdo, $app, $h, (int)$sess['user_id'], 'login', (int)$sess['id']);
 
-        $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :id')->execute([':id' => $sess['id']]);
+        $rev = $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :id AND revoked = 0');
+        $rev->execute([':id' => $sess['id']]);
+        if ($rev->rowCount() !== 1) {
+            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :uid')->execute([':uid' => (int)$sess['user_id']]);
+            Response::error('Refresh token sudah digunakan.', 'REFRESH_TOKEN_REUSE_DETECTED', 401);
+        }
+
         $newSession = self::issueSession($pdo, (int)$sess['user_id'], ['device_uuid' => $sess['device_uuid']]);
         Response::ok($newSession, 'Sesi diperbarui');
     }
@@ -461,8 +493,13 @@ class AuthController
     public static function logout(PDO $pdo): never
     {
         $user = AuthMiddleware::optionalUser($pdo);
+        $b = Response::jsonBody();
         if ($user) {
-            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :sid')->execute([':sid' => $user['session_id']]);
+            if (!empty($b['all_devices'])) {
+                $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :uid')->execute([':uid' => $user['id']]);
+            } else {
+                $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE id = :sid')->execute([':sid' => $user['session_id']]);
+            }
         }
         Response::ok(['logged_out' => true], 'Berhasil keluar dari akun');
     }
@@ -475,9 +512,23 @@ class AuthController
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'profile', (int)$user['session_id']);
         $devStmt = $pdo->prepare('SELECT device_uuid, device_name, app_version, last_ip, last_seen_at FROM user_devices WHERE user_id = :uid ORDER BY last_seen_at DESC LIMIT 10');
         $devStmt->execute([':uid' => $user['id']]);
+        $curDev = (string)($user['device_uuid'] ?? '');
+        $devices = array_map(static function (array $d) use ($curDev): array {
+            $du = (string)($d['device_uuid'] ?? '');
+            $len = strlen($du);
+            $masked = $len > 10 ? (substr($du, 0, 6) . '••••' . substr($du, -4)) : $du;
+            return [
+                'device_id_masked' => $masked,
+                'is_current' => $curDev !== '' && hash_equals($curDev, $du),
+                'device_name' => $d['device_name'],
+                'app_version' => $d['app_version'],
+                'last_ip' => $d['last_ip'],
+                'last_seen_at' => $d['last_seen_at'],
+            ];
+        }, $devStmt->fetchAll());
         Response::ok([
             'user' => AppController::formatUserSummary($user),
-            'devices' => $devStmt->fetchAll(),
+            'devices' => $devices,
         ]);
     }
 
@@ -516,8 +567,8 @@ class AuthController
             if (!Security::verifyPassword($curr, (string)$uPw->fetchColumn())) {
                 Response::error('Password saat ini salah', 'INVALID_CURRENT_PASSWORD', 403);
             }
-            if (strlen((string)$b['new_password']) < 6) {
-                Response::error('Password baru minimal 6 karakter', 'WEAK_PASSWORD', 422);
+            if (strlen((string)$b['new_password']) < 8) {
+                Response::error('Password baru minimal 8 karakter', 'WEAK_PASSWORD', 422);
             }
             $pdo->prepare('UPDATE users SET password_hash = :pw WHERE id = :id')
                 ->execute([':pw' => Security::hashPassword((string)$b['new_password']), ':id' => $user['id']]);
@@ -545,6 +596,7 @@ class AuthController
     /** POST /api/v1/auth/pin */
     public static function setPin(PDO $pdo): never
     {
+        Security::enforceRateLimit($pdo, 'set_pin', 15, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -552,6 +604,30 @@ class AuthController
         $b = Response::jsonBody();
         $pinType = ($b['type'] ?? 'app') === 'trx' ? 'trx_pin_hash' : 'app_pin_hash';
         $pin = trim((string)($b['pin'] ?? ''));
+
+        $credStmt = $pdo->prepare('SELECT password_hash, app_pin_hash, trx_pin_hash FROM users WHERE id = :id LIMIT 1');
+        $credStmt->execute([':id' => $user['id']]);
+        $cred = $credStmt->fetch() ?: [];
+        $existingHash = (string)($cred[$pinType] ?? '');
+
+        if ($existingHash !== '') {
+            $currPin = trim((string)($b['current_pin'] ?? ''));
+            $currPassword = (string)($b['current_password'] ?? '');
+            $otpCode = trim((string)($b['otp_code'] ?? ''));
+
+            $reauthOk = ($currPin !== '' && (
+                Security::verifyPassword($currPin, $existingHash)
+                || (!empty($cred['app_pin_hash']) && Security::verifyPassword($currPin, (string)$cred['app_pin_hash']))
+            )) || ($currPassword !== '' && Security::verifyPassword($currPassword, (string)($cred['password_hash'] ?? '')));
+
+            if (!$reauthOk && $otpCode !== '') {
+                $otpCheck = OtpController::validateCode($pdo, (string)$user['email'], 'pin_change', $otpCode, true);
+                $reauthOk = !empty($otpCheck['ok']);
+            }
+            if (!$reauthOk) {
+                Response::error('Masukkan PIN lama atau password akun Anda untuk mengubah/menghapus PIN.', 'REAUTH_REQUIRED', 403);
+            }
+        }
 
         if ($pin === '') {
             $pdo->prepare("UPDATE users SET {$pinType} = NULL WHERE id = :id")->execute([':id' => $user['id']]);
@@ -569,7 +645,7 @@ class AuthController
     /** POST /api/v1/auth/verify-pin */
     public static function verifyPin(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'verify_pin', 20);
+        Security::enforceRateLimit($pdo, 'verify_pin', 20, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -590,7 +666,7 @@ class AuthController
     /** POST /api/v1/auth/appeal — Submit account reactivation appeal for suspended accounts */
     public static function submitAppeal(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'auth_appeal', 5);
+        Security::enforceRateLimit($pdo, 'auth_appeal', 5, true);
         $b = Response::jsonBody();
         $email = strtolower(trim((string)($b['email'] ?? '')));
         $message = trim((string)($b['message'] ?? ''));
@@ -603,6 +679,11 @@ class AuthController
         if (!$u || $u['status'] !== 'suspended') {
             Response::error('Akun tidak ditemukan atau tidak dalam status dinonaktifkan', 'APPEAL_NOT_ELIGIBLE', 404);
         }
+        $dup = $pdo->prepare('SELECT COUNT(*) FROM account_appeals WHERE user_id = :uid AND status = "pending"');
+        $dup->execute([':uid' => $u['id']]);
+        if ((int)$dup->fetchColumn() > 0) {
+            Response::error('Permintaan banding Anda masih menunggu peninjauan admin.', 'APPEAL_ALREADY_PENDING', 409);
+        }
         $pdo->prepare('INSERT INTO account_appeals (user_id, email, message, status) VALUES (:uid, :e, :m, "pending")')
             ->execute([':uid' => $u['id'], ':e' => $email, ':m' => mb_substr($message, 0, 1500)]);
         Response::ok(['submitted' => true], 'Permintaan banding Anda telah dikirim dan akan ditinjau oleh admin.', 201);
@@ -611,10 +692,15 @@ class AuthController
     /** POST /api/v1/auth/device-appeal — Submit appeal for a blocked device */
     public static function submitDeviceAppeal(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'device_appeal', 5);
+        Security::enforceRateLimit($pdo, 'device_appeal', 5, true);
         $h = AuthMiddleware::getAppHeaders();
         $b = Response::jsonBody();
-        $deviceUuid = trim((string)($b['device_uuid'] ?? $h['device_uuid'] ?? ''));
+        $headerDev = trim((string)($h['device_uuid'] ?? ''));
+        $bodyDev = trim((string)($b['device_uuid'] ?? ''));
+        if ($headerDev !== '' && $bodyDev !== '' && !hash_equals($headerDev, $bodyDev)) {
+            Response::error('Identitas perangkat tidak cocok.', 'DEVICE_MISMATCH', 403);
+        }
+        $deviceUuid = $headerDev !== '' ? $headerDev : $bodyDev;
         $email = strtolower(trim((string)($b['email'] ?? '')));
         $reason = trim((string)($b['reason'] ?? $b['message'] ?? ''));
 
@@ -623,6 +709,12 @@ class AuthController
         }
         if (mb_strlen($reason) < 10) {
             Response::error('Tuliskan alasan banding perangkat minimal 10 karakter.', 'INVALID_DEVICE_APPEAL', 422);
+        }
+
+        $dup = $pdo->prepare('SELECT COUNT(*) FROM device_appeals WHERE device_uuid = :du AND status = "pending"');
+        $dup->execute([':du' => mb_substr($deviceUuid, 0, 100)]);
+        if ((int)$dup->fetchColumn() > 0) {
+            Response::error('Banding perangkat ini masih menunggu peninjauan admin.', 'APPEAL_ALREADY_PENDING', 409);
         }
 
         $userId = null;
@@ -663,7 +755,7 @@ class AuthController
      */
     public static function requestAccountDeletion(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'auth_delete', 5);
+        Security::enforceRateLimit($pdo, 'auth_delete', 5, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -785,7 +877,13 @@ class AuthController
     private static function issueSession(PDO $pdo, int $userId, array $body): array
     {
         $h = AuthMiddleware::getAppHeaders();
-        $deviceUuid = trim((string)($body['device_uuid'] ?? $h['device_uuid'] ?? ('DEV-' . bin2hex(random_bytes(6)))));
+        $headerDev = trim((string)($h['device_uuid'] ?? ''));
+        $bodyDev = trim((string)($body['device_uuid'] ?? ''));
+        if ($headerDev !== '' && $bodyDev !== '' && !hash_equals($headerDev, $bodyDev)) {
+            Response::error('Identitas perangkat sesi tidak cocok.', 'DEVICE_MISMATCH', 403);
+        }
+        $deviceUuid = $headerDev !== '' ? $headerDev : ($bodyDev !== '' ? $bodyDev : ('DEV-' . bin2hex(random_bytes(6))));
+        AuthMiddleware::assertDeviceNotBlocked($pdo, $deviceUuid);
         $deviceName = trim((string)($body['device_name'] ?? 'Android Device'));
 
         $accessToken = Security::generateToken(36);

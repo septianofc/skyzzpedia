@@ -1,7 +1,13 @@
 package com.example.security
 
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
 import java.security.MessageDigest
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -11,6 +17,10 @@ import javax.crypto.spec.SecretKeySpec
  * inside classes.dex, BuildConfig, AndroidManifest, or local SharedPreferences.
  */
 object ShieldVault {
+
+    private const val AKS_PROVIDER = "AndroidKeyStore"
+    private const val AKS_VAULT_ALIAS = "skyzz_vault_aes_v1"
+    private const val AKS_PREFIX = "aks1:"
 
     private val kA = intArrayOf(0x5A, 0xA3, 0x19, 0xC7, 0x4E, 0x92, 0x6B, 0xF1)
     private val kB = intArrayOf(0x3D, 0x84, 0xE2, 0x51, 0x79, 0x0B, 0xC4, 0x66)
@@ -81,6 +91,7 @@ object ShieldVault {
     fun trustedHost(): String = reveal(encHost)
     fun apiPathSegment(): String = reveal(encApiSeg)
     fun playStorePackage(): String = reveal(encPlayPkg)
+    fun cachePrefix(): String = reveal(encCachePrefix)
 
     fun webBase(): String = "${httpsScheme()}://${trustedHost()}"
     fun apiBase(): String = "${webBase()}${apiPathSegment()}"
@@ -144,6 +155,66 @@ object ShieldVault {
     }
 
     /**
+     * Seals sensitive tokens (access/refresh/pass tokens) using an AndroidKeyStore hardware-backed
+     * AES-256-GCM key where available, falling back to device-bound AES-256-GCM in headless JVM tests.
+     */
+    fun sealForStorage(@Suppress("UNUSED_PARAMETER") context: Context, plainText: String, deviceSalt: String): String {
+        if (plainText.isEmpty()) return ""
+        val keyStoreSealed = runCatching {
+            val key = getOrCreateKeyStoreAesKey() ?: return@runCatching null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val enc = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(1 + iv.size + enc.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(enc, 0, combined, 1 + iv.size, enc.size)
+            AKS_PREFIX + hexEncode(combined)
+        }.getOrNull()
+        return if (!keyStoreSealed.isNullOrBlank()) keyStoreSealed else seal(plainText, deviceSalt)
+    }
+
+    fun unsealForStorage(@Suppress("UNUSED_PARAMETER") context: Context, cipherText: String?, deviceSalt: String): String? {
+        if (cipherText.isNullOrBlank()) return null
+        if (cipherText.startsWith(AKS_PREFIX)) {
+            return runCatching {
+                val key = getExistingKeyStoreAesKey() ?: return null
+                val raw = hexDecode(cipherText.removePrefix(AKS_PREFIX))
+                if (raw.size <= 2) return null
+                val ivLen = raw[0].toInt() and 0xFF
+                if (ivLen < 12 || raw.size <= 1 + ivLen) return null
+                val iv = raw.copyOfRange(1, 1 + ivLen)
+                val body = raw.copyOfRange(1 + ivLen, raw.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                String(cipher.doFinal(body), Charsets.UTF_8)
+            }.getOrNull()
+        }
+        return unseal(cipherText, deviceSalt)
+    }
+
+    private fun getExistingKeyStoreAesKey(): SecretKey? {
+        val ks = KeyStore.getInstance(AKS_PROVIDER).apply { load(null) }
+        return (ks.getKey(AKS_VAULT_ALIAS, null) as? SecretKey)
+    }
+
+    private fun getOrCreateKeyStoreAesKey(): SecretKey? {
+        getExistingKeyStoreAesKey()?.let { return it }
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, AKS_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            AKS_VAULT_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        kg.init(spec)
+        return kg.generateKey()
+    }
+
+    /**
      * Encrypts local cached responses (AES-256-GCM) bound to device UUID so decoded storage
      * never exposes readable JSON or links on rooted/computer inspection.
      */
@@ -197,12 +268,17 @@ object ShieldVault {
 
     private fun hexDecode(hex: String): ByteArray {
         val len = hex.length
+        require(len % 2 == 0) { "Invalid hex length" }
         val out = ByteArray(len / 2)
         var i = 0
         while (i < len) {
-            out[i / 2] = ((Character.digit(hex[i], 16) shl 4) + Character.digit(hex[i + 1], 16)).toByte()
+            val hi = Character.digit(hex[i], 16)
+            val lo = Character.digit(hex[i + 1], 16)
+            require(hi >= 0 && lo >= 0) { "Invalid hex char" }
+            out[i / 2] = ((hi shl 4) + lo).toByte()
             i += 2
         }
         return out
     }
 }
+

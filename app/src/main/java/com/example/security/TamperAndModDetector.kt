@@ -130,12 +130,38 @@ object TamperAndModDetector {
         "com.saurik.substrate.MS"
     )
 
+    private const val PKG_CACHE_TTL_MS = 20_000L
+
+    @Volatile
+    private var cachedHookPkgAtMs: Long = 0L
+
+    @Volatile
+    private var cachedHookPkg: String? = null
+
+    @Volatile
+    private var cachedSnifferPkgAtMs: Long = 0L
+
+    @Volatile
+    private var cachedSnifferPkg: String? = null
+
+    @Volatile
+    private var cachedStaticSigPair: Pair<String, String>? = null
+
+    @Volatile
+    private var cachedStaticSourcePath: String = ""
+
+    private data class MapsScanResult(
+        val hasHookLibrary: Boolean = false,
+        val hasVirtualMapSignature: Boolean = false
+    )
+
     fun inspect(context: Context): TamperCheckResult {
         val reasons = mutableListOf<String>()
         val pm = context.packageManager
 
-        val hookedPkg = hookingAndModPackages.firstOrNull { isPackageInstalled(pm, it) }
-        val mapHook = hasHookingLibraryInMemory()
+        val mapsScan = scanProcSelfMaps()
+        val hookedPkg = findInstalledPackageCached(pm, hookingAndModPackages, isHook = true)
+        val mapHook = mapsScan.hasHookLibrary
         val stackHook = hasXposedOrFridaInStackTrace()
         val classHook = hasHookingClassLoaded()
         val fridaPort = hasFridaPortOpen()
@@ -148,7 +174,7 @@ object TamperAndModDetector {
             reasons.add("Modul injeksi memori / Xposed / LSPosed / Frida terdeteksi aktif")
         }
 
-        val snifferPkg = snifferAndMitmPackages.firstOrNull { isPackageInstalled(pm, it) }
+        val snifferPkg = findInstalledPackageCached(pm, snifferAndMitmPackages, isHook = false)
         if (snifferPkg != null) {
             reasons.add("Aplikasi penyadap paket jaringan terpasang ($snifferPkg)")
         }
@@ -192,19 +218,17 @@ object TamperAndModDetector {
         val sourcePath = context.applicationInfo.sourceDir.orEmpty()
         val dataPath = runCatching { context.filesDir.absolutePath }.getOrDefault("")
         val userProfileId = Process.myUid() / 100000
-        val cloneDetected = isClonedOrVirtualEnvironment(
+        val cloneDetected = isClonedOrVirtualEnvironmentBase(
             sourceDir = sourcePath,
             filesDirPath = dataPath,
             userProfileId = userProfileId,
-            expectedPackage = BuildConfig.APPLICATION_ID,
-            mapsText = readProcSelfMaps()
-        )
+            expectedPackage = BuildConfig.APPLICATION_ID
+        ) || mapsScan.hasVirtualMapSignature
         if (cloneDetected) {
             reasons.add("Aplikasi terdeteksi berjalan di ruang ganda / cloning / container virtual")
         }
 
-        val pmSha256 = getApkSigningSha256(context)
-        val zipSha256 = getDirectApkSigningSha256(sourcePath)
+        val (pmSha256, zipSha256) = getCachedOrReadSignatures(context, sourcePath)
         val signatureMismatch = pmSha256.isNotBlank() && zipSha256.isNotBlank() && !pmSha256.equals(zipSha256, ignoreCase = true)
         if (pmSha256.isBlank() || zipSha256.isBlank()) {
             reasons.add("Tanda tangan sertifikat APK tidak dapat diverifikasi langsung")
@@ -231,6 +255,40 @@ object TamperAndModDetector {
         )
     }
 
+    private fun findInstalledPackageCached(pm: PackageManager, candidates: List<String>, isHook: Boolean): String? {
+        val now = System.currentTimeMillis()
+        if (isHook && cachedHookPkgAtMs > 0L && (now - cachedHookPkgAtMs) < PKG_CACHE_TTL_MS) {
+            return cachedHookPkg
+        }
+        if (!isHook && cachedSnifferPkgAtMs > 0L && (now - cachedSnifferPkgAtMs) < PKG_CACHE_TTL_MS) {
+            return cachedSnifferPkg
+        }
+        val found = candidates.firstOrNull { isPackageInstalled(pm, it) }
+        if (isHook) {
+            cachedHookPkg = found
+            cachedHookPkgAtMs = now
+        } else {
+            cachedSnifferPkg = found
+            cachedSnifferPkgAtMs = now
+        }
+        return found
+    }
+
+    private fun getCachedOrReadSignatures(context: Context, sourcePath: String): Pair<String, String> {
+        val existing = cachedStaticSigPair
+        if (existing != null && cachedStaticSourcePath == sourcePath && existing.first.isNotBlank() && existing.second.isNotBlank()) {
+            return existing
+        }
+        val pmSha = getApkSigningSha256(context)
+        val zipSha = getDirectApkSigningSha256(sourcePath)
+        val pair = pmSha to zipSha
+        if (pmSha.isNotBlank() && zipSha.isNotBlank()) {
+            cachedStaticSourcePath = sourcePath
+            cachedStaticSigPair = pair
+        }
+        return pair
+    }
+
     internal fun isPackageIdentityMismatch(
         runtimePackage: String,
         applicationInfoPkg: String?,
@@ -241,21 +299,16 @@ object TamperAndModDetector {
         return false
     }
 
-    internal fun isClonedOrVirtualEnvironment(
+    private fun isClonedOrVirtualEnvironmentBase(
         sourceDir: String,
         filesDirPath: String,
         userProfileId: Int,
-        expectedPackage: String,
-        mapsText: String
+        expectedPackage: String
     ): Boolean {
         if (userProfileId != 0) return true
         val lowerData = filesDirPath.lowercase()
         val lowerSrc = sourceDir.lowercase()
-        val lowerMaps = mapsText.lowercase()
         if (virtualContainerPathSignatures.any { sig -> lowerData.contains(sig) || lowerSrc.contains(sig) }) {
-            return true
-        }
-        if (virtualContainerMapSignatures.any { sig -> lowerMaps.contains(sig) }) {
             return true
         }
         if (filesDirPath.isNotBlank() && !filesDirPath.contains("/$expectedPackage/")) {
@@ -266,6 +319,20 @@ object TamperAndModDetector {
             if (!sourceDir.contains(expectedPackage)) return true
         }
         return false
+    }
+
+    internal fun isClonedOrVirtualEnvironment(
+        sourceDir: String,
+        filesDirPath: String,
+        userProfileId: Int,
+        expectedPackage: String,
+        mapsText: String
+    ): Boolean {
+        if (isClonedOrVirtualEnvironmentBase(sourceDir, filesDirPath, userProfileId, expectedPackage)) {
+            return true
+        }
+        val lowerMaps = mapsText.lowercase()
+        return virtualContainerMapSignatures.any { sig -> lowerMaps.contains(sig) }
     }
 
     internal fun parseTracerPid(procStatusContent: String): Int {
@@ -279,19 +346,43 @@ object TamperAndModDetector {
     }
 
     internal fun hasFridaPortInProcNetTcp(procNetContent: String): Boolean {
+        return procNetContent.lineSequence().any { isFridaTcpLine(it) }
+    }
+
+    private fun isFridaTcpLine(line: String): Boolean {
         // Default frida-server ports: 27042 (0x69A2) and 27043 (0x69A3)
-        return procNetContent.lineSequence().any { line ->
-            val cols = line.trim().split(Regex("\\s+"))
-            if (cols.size < 3) return@any false
-            val localAddr = cols[1].uppercase()
-            localAddr.endsWith(":69A2") || localAddr.endsWith(":69A3")
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return false
+        val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
+        if (firstSpace < 0) return false
+        var idx = firstSpace
+        while (idx < trimmed.length && trimmed[idx].isWhitespace()) idx++
+        if (idx >= trimmed.length) return false
+        val nextSpace = trimmed.indexOfFirstFrom(idx) { it.isWhitespace() }
+        val localAddr = (if (nextSpace < 0) trimmed.substring(idx) else trimmed.substring(idx, nextSpace)).uppercase()
+        return localAddr.endsWith(":69A2") || localAddr.endsWith(":69A3")
+    }
+
+    private inline fun String.indexOfFirstFrom(startIndex: Int, predicate: (Char) -> Boolean): Int {
+        for (i in startIndex until length) {
+            if (predicate(this[i])) return i
         }
+        return -1
     }
 
     private fun readTracerPid(): Int {
         return runCatching {
             val f = File("/proc/self/status")
-            if (!f.canRead()) 0 else parseTracerPid(f.readText())
+            if (!f.canRead()) return@runCatching 0
+            f.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val trimmed = line.trim()
+                    if (trimmed.startsWith("TracerPid:", ignoreCase = true)) {
+                        return@useLines trimmed.substringAfter(':').trim().toIntOrNull() ?: 0
+                    }
+                }
+                0
+            }
         }.getOrDefault(0)
     }
 
@@ -299,7 +390,9 @@ object TamperAndModDetector {
         for (path in listOf("/proc/net/tcp", "/proc/net/tcp6")) {
             val hit = runCatching {
                 val f = File(path)
-                if (!f.canRead()) false else hasFridaPortInProcNetTcp(f.readText())
+                if (!f.canRead()) false else f.bufferedReader().useLines { lines ->
+                    lines.any { isFridaTcpLine(it) }
+                }
             }.getOrDefault(false)
             if (hit) return true
         }
@@ -316,11 +409,26 @@ object TamperAndModDetector {
         }
     }
 
-    private fun readProcSelfMaps(): String {
+    private fun scanProcSelfMaps(): MapsScanResult {
         return runCatching {
             val f = File("/proc/self/maps")
-            if (!f.canRead()) "" else f.readText()
-        }.getOrDefault("")
+            if (!f.canRead()) return@runCatching MapsScanResult()
+            var hookFound = false
+            var virtualFound = false
+            f.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val low = line.lowercase()
+                    if (!hookFound && hookLibraryKeywords.any { kw -> low.contains(kw) }) {
+                        hookFound = true
+                    }
+                    if (!virtualFound && virtualContainerMapSignatures.any { sig -> low.contains(sig) }) {
+                        virtualFound = true
+                    }
+                    if (hookFound && virtualFound) break
+                }
+            }
+            MapsScanResult(hasHookLibrary = hookFound, hasVirtualMapSignature = virtualFound)
+        }.getOrDefault(MapsScanResult())
     }
 
     fun isVpnTunnelActive(context: Context): Boolean {
@@ -377,13 +485,6 @@ object TamperAndModDetector {
             }
             false
         }.getOrDefault(false)
-    }
-
-    private fun hasHookingLibraryInMemory(): Boolean {
-        val maps = readProcSelfMaps()
-        if (maps.isBlank()) return false
-        val low = maps.lowercase()
-        return hookLibraryKeywords.any { kw -> low.contains(kw) }
     }
 
     private fun hasXposedOrFridaInStackTrace(): Boolean {

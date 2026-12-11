@@ -853,9 +853,7 @@ INSERT IGNORE INTO admin_roles (id, role_key, display_name, permissions_json) VA
 (4, 'operator',    'Operator Produk H2H', '["dashboard","products","categories","providers","transactions"]'),
 (5, 'cs',          'Customer Service',    '["dashboard","users","appeals","transactions","notifications","account_deletions"]');
 
--- Default Super Admin (Username: admin | Password: SkyzzAdmin2026! — segera ganti setelah login)
-INSERT IGNORE INTO admins (id, role_id, username, email, full_name, password_hash, is_active) VALUES
-(1, 1, 'admin', 'admin@septianfr.web.id', 'Super Administrator', '$2y$12$9cZAf4w/laz/ebQr8iODU.ACS6nOeF/6sGe8si5tSGZwYSp6is54S', 1);
+-- Default admin account is provisioned securely with a unique random/chosen password during install.php setup.
 
 INSERT IGNORE INTO app_configs (
     app_id, app_name, store_name, package_name, app_version, version_code, cache_id,

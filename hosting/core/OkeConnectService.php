@@ -14,7 +14,15 @@ class OkeConnectService
         $stmt = $pdo->prepare('SELECT * FROM providers WHERE provider_code = "okeconnect" LIMIT 1');
         $stmt->execute();
         $row = $stmt->fetch();
-        return $row ?: null;
+        if (!$row) {
+            return null;
+        }
+        foreach (['api_key_or_sign', 'pin', 'password_val', 'webhook_secret'] as $secCol) {
+            if (isset($row[$secCol]) && is_string($row[$secCol])) {
+                $row[$secCol] = Security::unsealSettingValue($row[$secCol]);
+            }
+        }
+        return $row;
     }
 
     public static function checkBalance(PDO $pdo, array $cfg): array
@@ -203,10 +211,10 @@ class OkeConnectService
             $sn = trim($m[1]);
         }
 
-        if (str_contains($lower, 'sukses') || str_contains($lower, 'berhasil')) {
-            $status = 'success';
-        } elseif (str_contains($lower, 'gagal') || str_contains($lower, 'salah') || str_contains($lower, 'saldo tidak cukup') || str_contains($lower, 'dibatalkan')) {
+        if (str_contains($lower, 'gagal') || str_contains($lower, 'salah') || str_contains($lower, 'saldo tidak cukup') || str_contains($lower, 'dibatalkan') || str_contains($lower, 'failed')) {
             $status = 'failed';
+        } elseif (str_contains($lower, 'sukses') || str_contains($lower, 'berhasil')) {
+            $status = 'success';
         } else {
             $status = 'pending';
         }

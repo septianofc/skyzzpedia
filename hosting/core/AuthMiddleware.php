@@ -92,7 +92,7 @@ class AuthMiddleware
         $hasSmtpAppPassword = false;
         foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
             $k = (string)$row['setting_key'];
-            $v = (string)$row['setting_value'];
+            $v = Security::unsealSettingValue((string)$row['setting_value']);
             if ($k === 'play_integrity_service_account_json') {
                 $hasPlayIntegritySa = trim($v) !== '';
                 continue;
@@ -141,7 +141,7 @@ class AuthMiddleware
                 $hasSmtpAppPassword = trim($v) !== '';
                 continue;
             }
-            if (in_array($k, ['open_api_token_hash', 'closed_api_token_hash'], true)) {
+            if (in_array($k, ['open_api_token_hash', 'closed_api_token_hash'], true) || Security::isSensitiveSettingKey($k)) {
                 continue;
             }
             $settings[$k] = $v;
@@ -190,7 +190,7 @@ class AuthMiddleware
         $cfRay = trim((string)($_SERVER['HTTP_CF_RAY'] ?? ''));
         $cfIp = trim((string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
         $remoteAddr = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
-        $trustedCfEdge = Security::isCloudflareIp($remoteAddr) || $remoteAddr === '127.0.0.1' || $remoteAddr === '::1';
+        $trustedCfEdge = Security::isCloudflareIp($remoteAddr);
         if ($cfRay === '' || $cfIp === '' || !$trustedCfEdge) {
             Security::logSecurityEvent($pdo, null, self::getHeader('X-Device-Uuid'), 'cloudflare_bypass_blocked', 'block', [
                 'route' => $route,
@@ -210,7 +210,7 @@ class AuthMiddleware
         $stmt = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = :k LIMIT 1');
         $stmt->execute([':k' => $key]);
         $val = $stmt->fetchColumn();
-        return $val !== false ? trim((string)$val) : '';
+        return $val !== false ? trim(Security::unsealSettingValue((string)$val)) : '';
     }
 
     /**

@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.LruCache
 import com.example.BuildConfig
 import com.example.SkyzzApplication
 import com.example.security.DeviceAttestationClient
@@ -45,7 +46,6 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
@@ -231,7 +231,13 @@ class SkyzzEngine(private val context: Context) {
     private val prefs = context.getSharedPreferences("skyzz_pedia_runtime", Context.MODE_PRIVATE)
     private val pageCachePrefs = context.getSharedPreferences("skyzz_pedia_page_cache", Context.MODE_PRIVATE)
     private val apiCachePrefs = context.getSharedPreferences("skyzz_pedia_api_cache", Context.MODE_PRIVATE)
-    private val iconMemoryCache = ConcurrentHashMap<String, Bitmap>()
+    private val iconMemoryCache = object : LruCache<String, Bitmap>(24) {}
+
+    init {
+        SkyzzApplication.registerTrimListener {
+            iconMemoryCache.evictAll()
+        }
+    }
 
     val apiBaseUrl: String get() = ShieldVault.apiBase()
     val webBaseUrl: String get() = ShieldVault.webBase()
@@ -248,24 +254,30 @@ class SkyzzEngine(private val context: Context) {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val cancelLock = Mutex()
 
-    private val deviceKeyStoreManager = DeviceKeyStoreManager()
-    private val baseHttpClient: OkHttpClient = buildHardenedHttpClientBuilder().build()
-    private val deviceAttestationClient = DeviceAttestationClient(
-        context = context,
-        baseHttpClient = baseHttpClient,
-        keyStoreManager = deviceKeyStoreManager,
-        deviceUuidProvider = ::getDeviceUuid,
-        appMetaHeaderProvider = ::buildAppMetaHeaders
-    )
-    private val httpClient: OkHttpClient = baseHttpClient.newBuilder()
-        .addInterceptor(
-            RequestSignatureInterceptor(
-                keyStoreManager = deviceKeyStoreManager,
-                attestationClient = deviceAttestationClient,
-                deviceUuidProvider = ::getDeviceUuid
-            )
+    private val deviceKeyStoreManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { DeviceKeyStoreManager() }
+    private val baseHttpClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        buildHardenedHttpClientBuilder().build()
+    }
+    private val deviceAttestationClient: DeviceAttestationClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DeviceAttestationClient(
+            context = context,
+            baseHttpClient = baseHttpClient,
+            keyStoreManager = deviceKeyStoreManager,
+            deviceUuidProvider = ::getDeviceUuid,
+            appMetaHeaderProvider = ::buildAppMetaHeaders
         )
-        .build()
+    }
+    private val httpClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        baseHttpClient.newBuilder()
+            .addInterceptor(
+                RequestSignatureInterceptor(
+                    keyStoreManager = deviceKeyStoreManager,
+                    attestationClient = deviceAttestationClient,
+                    deviceUuidProvider = ::getDeviceUuid
+                )
+            )
+            .build()
+    }
 
     private fun buildHardenedHttpClientBuilder(): OkHttpClient.Builder {
         val builder = OkHttpClient.Builder()
@@ -351,15 +363,33 @@ class SkyzzEngine(private val context: Context) {
         return fresh
     }
 
-    fun getAccessToken(): String = prefs.getString("access_token", "") ?: ""
-    fun getRefreshToken(): String = prefs.getString("refresh_token", "") ?: ""
+    private fun readSealedToken(key: String): String {
+        val raw = prefs.getString(key, null) ?: return ""
+        if (raw.isBlank()) return ""
+        val unsealed = ShieldVault.unsealForStorage(context, raw, getDeviceUuid())
+        if (unsealed != null) return unsealed
+        if (raw.startsWith("aks1:") || raw.startsWith("${ShieldVault.cachePrefix()}:")) {
+            return ""
+        }
+        // Migrate legacy unsealed value in-place
+        val sealed = ShieldVault.sealForStorage(context, raw, getDeviceUuid())
+        if (sealed.isNotBlank()) prefs.edit().putString(key, sealed).apply()
+        return raw
+    }
+
+    fun getAccessToken(): String = readSealedToken("access_token")
+    fun getRefreshToken(): String = readSealedToken("refresh_token")
     fun getCacheId(): String = prefs.getString("cache_id", "") ?: ""
     fun getSavedFcmToken(): String = prefs.getString("fcm_token", "") ?: ""
-    fun getRecaptchaPassToken(): String = prefs.getString("recaptcha_pass_token", "") ?: ""
+    fun getRecaptchaPassToken(): String = readSealedToken("recaptcha_pass_token")
 
     fun setRecaptchaPassToken(token: String) {
-        if (token.isBlank()) prefs.edit().remove("recaptcha_pass_token").apply()
-        else prefs.edit().putString("recaptcha_pass_token", token.trim()).apply()
+        if (token.isBlank()) {
+            prefs.edit().remove("recaptcha_pass_token").apply()
+        } else {
+            val sealed = ShieldVault.sealForStorage(context, token.trim(), getDeviceUuid())
+            if (sealed.isNotBlank()) prefs.edit().putString("recaptcha_pass_token", sealed).apply()
+        }
     }
 
     fun saveFcmTokenLocally(token: String) {
@@ -403,13 +433,21 @@ class SkyzzEngine(private val context: Context) {
         return runCatching {
             val outFile = File(context.filesDir, "reseller_logo.png")
             val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+            val maxRaw = maxOf(opts.outWidth, opts.outHeight)
+            var sample = 1
+            while (maxRaw / sample > 640) sample *= 2
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
             val maxDim = 320f
             val scale = minOf(maxDim / bmp.width.toFloat(), maxDim / bmp.height.toFloat(), 1f)
             val scaled = if (scale < 1f) {
                 Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
             } else bmp
+            if (scaled !== bmp) bmp.recycle()
             FileOutputStream(outFile).use { fos -> scaled.compress(Bitmap.CompressFormat.PNG, 95, fos) }
+            scaled.recycle()
             prefs.edit().putString("reseller_logo_path", outFile.absolutePath).apply()
             outFile.absolutePath
         }.getOrNull()
@@ -466,9 +504,12 @@ class SkyzzEngine(private val context: Context) {
     }
 
     fun saveSession(accessToken: String, refreshToken: String) {
+        val salt = getDeviceUuid()
+        val encAccess = if (accessToken.isBlank()) "" else ShieldVault.sealForStorage(context, accessToken, salt)
+        val encRefresh = if (refreshToken.isBlank()) "" else ShieldVault.sealForStorage(context, refreshToken, salt)
         prefs.edit()
-            .putString("access_token", accessToken)
-            .putString("refresh_token", refreshToken)
+            .putString("access_token", encAccess)
+            .putString("refresh_token", encRefresh)
             .apply()
         _isLoggedInFlow.value = accessToken.isNotBlank()
     }
@@ -477,6 +518,7 @@ class SkyzzEngine(private val context: Context) {
         prefs.edit()
             .remove("access_token")
             .remove("refresh_token")
+            .remove("recaptcha_pass_token")
             .remove("enc_bootstrap_config")
             .apply()
         pageCachePrefs.edit().clear().apply()
@@ -567,7 +609,7 @@ class SkyzzEngine(private val context: Context) {
     }
 
     private fun buildAppMetaHeaders(): Map<String, String> {
-        val audit = SecurityAuditor.collect(context)
+        val audit = SecurityAuditor.collectCached(context)
         return mapOf(
             "X-App-Name" to BuildConfig.SKYZZ_APP_NAME,
             "X-App-Id" to BuildConfig.SKYZZ_APP_ID,
@@ -831,7 +873,7 @@ class SkyzzEngine(private val context: Context) {
         } else {
             token = getSavedFcmToken()
         }
-        val audit = SecurityAuditor.collect(context)
+        val audit = SecurityAuditor.collectCached(context)
         val payload = JSONObject().apply {
             put("device_uuid", getDeviceUuid())
             put("fcm_token", token)
@@ -1031,8 +1073,12 @@ class SkyzzEngine(private val context: Context) {
         val cleanPath = if (path.startsWith("/")) path else "/$path"
         val isGet = method.equals("GET", ignoreCase = true)
 
-        if (cleanPath.contains("://") || cleanPath.contains("..")) {
-            return@withContext 400 to JSONObject(
+        val pathOnly = cleanPath.substringBefore('?').lowercase()
+        if (cleanPath.contains("://") || cleanPath.contains("..") ||
+            pathOnly == "/admin" || pathOnly.startsWith("/admin/") ||
+            pathOnly == "/closed" || pathOnly.startsWith("/closed/")
+        ) {
+            return@withContext 403 to JSONObject(
                 mapOf("success" to false, "message" to "Endpoint API tidak diizinkan")
             ).toString()
         }
@@ -1156,9 +1202,27 @@ class SkyzzEngine(private val context: Context) {
             return@withContext 0 to JSONObject(mapOf("success" to false, "message" to "Tidak ada koneksi internet")).toString()
         }
         try {
+            val cleanPath = if (endpointPath.startsWith("/")) endpointPath else "/$endpointPath"
+            if (cleanPath.contains("://") || cleanPath.contains("..")) {
+                return@withContext 403 to JSONObject(mapOf("success" to false, "message" to "Endpoint unggahan tidak diizinkan")).toString()
+            }
             val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return@withContext 400 to JSONObject(mapOf("success" to false, "message" to "Gagal membaca gambar")).toString()
+            val maxUploadBytes = 10 * 1024 * 1024
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxUploadBytes) {
+                        return@withContext 413 to JSONObject(mapOf("success" to false, "message" to "Ukuran gambar maksimal 10 MB")).toString()
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            } ?: return@withContext 400 to JSONObject(mapOf("success" to false, "message" to "Gagal membaca gambar")).toString()
 
             val ext = when (mime) {
                 "image/png" -> "png"
@@ -1173,7 +1237,6 @@ class SkyzzEngine(private val context: Context) {
                 )
             extraFields.forEach { (k, v) -> mpBuilder.addFormDataPart(k, v) }
 
-            val cleanPath = if (endpointPath.startsWith("/")) endpointPath else "/$endpointPath"
             val req = applySecurityHeaders(
                 Request.Builder().url(apiBaseUrl + cleanPath),
                 cleanPath,
@@ -1192,14 +1255,14 @@ class SkyzzEngine(private val context: Context) {
 
     suspend fun loadNavIconBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext null
-        iconMemoryCache[url]?.let { return@withContext it }
+        iconMemoryCache.get(url)?.let { return@withContext it }
 
         val iconDir = File(context.cacheDir, "nav_icons").apply { mkdirs() }
         val iconFile = File(iconDir, sha256(url).take(24) + ".img")
         if (iconFile.exists()) {
-            val diskBmp = runCatching { BitmapFactory.decodeFile(iconFile.absolutePath) }.getOrNull()
+            val diskBmp = runCatching { decodeBoundedBitmapFile(iconFile.absolutePath, 128) }.getOrNull()
             if (diskBmp != null) {
-                iconMemoryCache[url] = diskBmp
+                iconMemoryCache.put(url, diskBmp)
                 return@withContext diskBmp
             }
         }
@@ -1211,12 +1274,31 @@ class SkyzzEngine(private val context: Context) {
             httpClient.newCall(Request.Builder().url(resolved).get().build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
                 val bytes = resp.body?.bytes() ?: return@runCatching null
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bmp ->
-                    iconMemoryCache[url] = bmp
+                if (bytes.size > 2 * 1024 * 1024) return@runCatching null
+                decodeBoundedBitmap(bytes, 128)?.also { bmp ->
+                    iconMemoryCache.put(url, bmp)
                     runCatching { iconFile.writeBytes(bytes) }
                 }
             }
         }.getOrNull()
+    }
+
+    private fun decodeBoundedBitmapFile(path: String, maxDimPx: Int): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, opts)
+        val maxSide = maxOf(opts.outWidth, opts.outHeight)
+        var sample = 1
+        while (maxSide > 0 && maxSide / sample > maxDimPx) sample *= 2
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    private fun decodeBoundedBitmap(bytes: ByteArray, maxDimPx: Int): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val maxSide = maxOf(opts.outWidth, opts.outHeight)
+        var sample = 1
+        while (maxSide > 0 && maxSide / sample > maxDimPx) sample *= 2
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     private suspend fun executeWithRetry(

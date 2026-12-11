@@ -2,7 +2,9 @@ package com.example.core
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -55,9 +57,13 @@ object BluetoothPrinterManager {
         val adapter = bm?.adapter ?: return emptyList<PairedPrinter>() to "Adapter Bluetooth tidak tersedia"
         if (!adapter.isEnabled) return emptyList<PairedPrinter>() to "Aktifkan Bluetooth perangkat Anda terlebih dahulu"
 
-        val devices = adapter.bondedDevices.orEmpty().map {
-            PairedPrinter(name = it.name?.ifBlank { "Printer Bluetooth" } ?: "Printer Bluetooth", address = it.address)
-        }.sortedBy { it.name }
+        val devices = runCatching {
+            adapter.bondedDevices.orEmpty().map {
+                PairedPrinter(name = it.name?.ifBlank { "Printer Bluetooth" } ?: "Printer Bluetooth", address = it.address)
+            }.sortedBy { it.name }
+        }.getOrElse {
+            return emptyList<PairedPrinter>() to "Izin Bluetooth tidak valid atau perangkat sedang sibuk"
+        }
         return devices to null
     }
 
@@ -126,23 +132,31 @@ object BluetoothPrinterManager {
         if (!hasConnectPermission(context)) return@withContext false to "Izin Bluetooth diperlukan untuk mencetak"
         if (printerAddress.isBlank()) return@withContext false to "Pilih printer Bluetooth terlebih dahulu"
 
+        if (!BluetoothAdapter.checkBluetoothAddress(printerAddress)) {
+            return@withContext false to "Alamat MAC printer Bluetooth tidak valid"
+        }
+
         val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = bm?.adapter ?: return@withContext false to "Adapter Bluetooth tidak ditemukan"
         if (!adapter.isEnabled) return@withContext false to "Bluetooth belum diaktifkan"
 
-        runCatching {
+        var socket: BluetoothSocket? = null
+        try {
             val device = adapter.getRemoteDevice(printerAddress)
-            val socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
             runCatching { adapter.cancelDiscovery() }
             socket.connect()
             socket.outputStream.use { os ->
                 os.write(buildEscPosBytes(receipt, paperMm))
                 os.flush()
             }
-            socket.close()
             true to "Struk berhasil dicetak ke printer thermal (${paperMm}mm)"
-        }.getOrElse {
-            false to "Gagal terhubung ke printer Bluetooth: ${it.localizedMessage ?: "Pastikan printer menyala"}"
+        } catch (se: SecurityException) {
+            false to "Izin Bluetooth dicabut oleh sistem. Berikan izin ulang untuk mencetak."
+        } catch (e: Exception) {
+            false to "Gagal terhubung ke printer Bluetooth: ${e.localizedMessage ?: "Pastikan printer menyala"}"
+        } finally {
+            runCatching { socket?.close() }
         }
     }
 

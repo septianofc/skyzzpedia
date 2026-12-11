@@ -117,7 +117,7 @@ class TransactionController
     /** POST /api/v1/transactions — Strict member auth, server-side pricing, atomic ledger, Manual/Auto mode */
     public static function createTransaction(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'create_trx', 30);
+        Security::enforceRateLimit($pdo, 'create_trx', 30, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -135,11 +135,15 @@ class TransactionController
             Response::error('Produk dan nomor tujuan wajib diisi dengan benar', 'INVALID_ORDER_INPUT', 422);
         }
 
-        // Idempotency return if already created by same user
+        // Validate & honor idempotency key for same user
         if ($idempotencyKey !== '') {
+            if (!PaymentValidator::validateIdempotencyKey($idempotencyKey)) {
+                Response::error('Format X-Idempotency-Key tidak valid', 'INVALID_IDEMPOTENCY_KEY', 422);
+            }
             $ex = $pdo->prepare('SELECT * FROM transactions WHERE idempotency_key = :k AND user_id = :uid LIMIT 1');
             $ex->execute([':k' => $idempotencyKey, ':uid' => $user['id']]);
             if ($row = $ex->fetch()) {
+                unset($row['capital_price'], $row['provider_raw_response']);
                 Response::ok(['transaction' => $row, 'idempotent' => true], 'Transaksi sudah diproses sebelumnya');
             }
         }
@@ -265,6 +269,16 @@ class TransactionController
             Response::error('Gagal memproses transaksi', 'TRX_FAILED', 500);
         } catch (Throwable $e) {
             $pdo->rollBack();
+            $isDup = ($e instanceof PDOException)
+                && ($e->getCode() === '23000' || (int)($e->errorInfo[1] ?? 0) === 1062);
+            if ($isDup && $idempotencyKey !== '') {
+                $ex = $pdo->prepare('SELECT * FROM transactions WHERE idempotency_key = :k AND user_id = :uid LIMIT 1');
+                $ex->execute([':k' => $idempotencyKey, ':uid' => $user['id']]);
+                if ($row = $ex->fetch()) {
+                    unset($row['capital_price'], $row['provider_raw_response']);
+                    Response::ok(['transaction' => $row, 'idempotent' => true], 'Transaksi sudah diproses sebelumnya');
+                }
+            }
             Security::logError($pdo, 'create_trx', $e->getMessage());
             Response::error('Terjadi kesalahan sistem saat membuat transaksi', 'TRX_ERROR', 500);
         }
@@ -423,18 +437,36 @@ class TransactionController
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
         Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), (int)$user['id'], 'history', (int)$user['session_id']);
-        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r AND user_id = :uid LIMIT 1');
-        $stmt->execute([':r' => $refId, ':uid' => $user['id']]);
-        $trx = $stmt->fetch();
-        if (!$trx) {
-            Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
+
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r AND user_id = :uid LIMIT 1 FOR UPDATE');
+            $stmt->execute([':r' => $refId, ':uid' => $user['id']]);
+            $trx = $stmt->fetch();
+            if (!$trx) {
+                $pdo->rollBack();
+                Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
+            }
+            if ($trx['status'] !== 'waiting_payment') {
+                $pdo->rollBack();
+                Response::error('Hanya transaksi menunggu pembayaran yang dapat dibatalkan', 'CANNOT_CANCEL', 409);
+            }
+            $upd = $pdo->prepare('UPDATE transactions SET status = "cancelled", payment_status = "expired" WHERE id = :id AND status = "waiting_payment"');
+            $upd->execute([':id' => $trx['id']]);
+            if ($upd->rowCount() !== 1) {
+                $pdo->rollBack();
+                Response::error('Transaksi sudah berubah status', 'CANNOT_CANCEL', 409);
+            }
+            $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, "waiting_payment", "cancelled", "Dibatalkan oleh pengguna", :a)')
+                ->execute([':tid' => $trx['id'], ':a' => 'user:' . $user['id']]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Security::logError($pdo, 'cancel_trx', $e->getMessage());
+            Response::error('Gagal membatalkan transaksi', 'CANCEL_FAILED', 500);
         }
-        if ($trx['status'] !== 'waiting_payment') {
-            Response::error('Hanya transaksi menunggu pembayaran yang dapat dibatalkan', 'CANNOT_CANCEL', 409);
-        }
-        $pdo->prepare('UPDATE transactions SET status = "cancelled", payment_status = "expired" WHERE id = :id')->execute([':id' => $trx['id']]);
-        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, "waiting_payment", "cancelled", "Dibatalkan oleh pengguna", :a)')
-            ->execute([':tid' => $trx['id'], ':a' => 'user:' . $user['id']]);
         Response::ok(['status' => 'cancelled'], 'Transaksi berhasil dibatalkan');
     }
 
@@ -729,7 +761,7 @@ class TransactionController
     /** POST /api/v1/wallet/topup — Default MANUAL (or AUTO if configured by admin) */
     public static function createTopup(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'create_topup', 20);
+        Security::enforceRateLimit($pdo, 'create_topup', 20, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -888,6 +920,7 @@ class TransactionController
     /** POST /api/v1/points/convert */
     public static function convertPoints(PDO $pdo): never
     {
+        Security::enforceRateLimit($pdo, 'points_convert', 15, true);
         Security::verifyAntiReplay($pdo, true);
         $app = AuthMiddleware::getAppConfig($pdo);
         $user = AuthMiddleware::requireUser($pdo);
@@ -895,24 +928,49 @@ class TransactionController
         $rate = max(1, (int)($app['settings']['point_to_idr_rate'] ?? 10));
         $b = Response::jsonBody();
         $pts = (int)($b['points'] ?? 0);
+        $idempotencyKey = trim((string)($_SERVER['HTTP_X_IDEMPOTENCY_KEY'] ?? ($b['idempotency_key'] ?? '')));
 
-        if ($pts < 100) {
-            Response::error('Minimal penukaran 100 poin', 'MIN_POINTS', 422);
+        if ($pts < 100 || $pts > 1000000) {
+            Response::error('Jumlah penukaran poin harus antara 100 hingga 1.000.000 poin', 'INVALID_POINTS_AMOUNT', 422);
         }
-        if ($pts > (int)$user['points']) {
-            Response::error('Jumlah poin tidak mencukupi', 'INSUFFICIENT_POINTS', 400);
+        if ($idempotencyKey !== '' && !PaymentValidator::validateIdempotencyKey($idempotencyKey)) {
+            Response::error('Format X-Idempotency-Key tidak valid', 'INVALID_IDEMPOTENCY_KEY', 422);
         }
 
         $idrValue = $pts * $rate;
         $ref = Security::generateRefId('PTS');
+        $ledgerKey = $idempotencyKey !== '' ? ('PTSCONV-' . $idempotencyKey) : ('PTSCONV-' . $ref);
+
         $pdo->beginTransaction();
         try {
+            $chk = $pdo->prepare('SELECT amount, balance_after FROM wallet_ledgers WHERE idempotency_key = :k AND user_id = :uid LIMIT 1 FOR UPDATE');
+            $chk->execute([':k' => $ledgerKey, ':uid' => (int)$user['id']]);
+            if ($existing = $chk->fetch()) {
+                $pdo->commit();
+                Response::ok([
+                    'idempotent' => true,
+                    'converted_idr' => (int)$existing['amount'],
+                    'balance_after' => (int)$existing['balance_after'],
+                ], 'Penukaran poin sudah diproses sebelumnya');
+            }
+
             WalletService::addPoints($pdo, (int)$user['id'], -$pts, 'Tukar poin ke saldo Rp ' . number_format((float)$idrValue, 0, ',', '.'), $ref);
-            $res = WalletService::mutate($pdo, (int)$user['id'], $idrValue, 'point_convert', 'PTSCONV-' . $ref, "Konversi {$pts} poin ke saldo", $ref, 'user:' . $user['id']);
+            $res = WalletService::mutate($pdo, (int)$user['id'], $idrValue, 'point_convert', $ledgerKey, "Konversi {$pts} poin ke saldo", $ref, 'user:' . $user['id']);
             $pdo->commit();
             Response::ok(['converted_idr' => $idrValue, 'balance_after' => $res['balance_after']], 'Poin berhasil ditukar menjadi saldo');
+        } catch (RuntimeException $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            if ($e->getMessage() === 'POIN_TIDAK_CUKUP') {
+                Response::error('Jumlah poin tidak mencukupi', 'INSUFFICIENT_POINTS', 400);
+            }
+            Response::error('Gagal menukar poin', 'POINT_CONVERT_FAILED', 500);
         } catch (Throwable $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Security::logError($pdo, 'points_convert', $e->getMessage());
             Response::error('Gagal menukar poin', 'POINT_CONVERT_FAILED', 500);
         }
     }
@@ -964,8 +1022,20 @@ class TransactionController
                 ]);
             }
         } elseif ($res['status'] === 'success' && $user) {
-            $pts = max(1, (int)floor((int)$product['selling_price'] / 5000) * (int)round((float)($user['points_multiplier'] ?? 1)));
-            WalletService::addPoints($pdo, (int)$user['id'], $pts, 'Reward transaksi ' . $refId, $refId);
+            $pChk = $pdo->prepare('SELECT COUNT(*) FROM points WHERE user_id = :uid AND reference_id = :ref AND delta > 0');
+            $pChk->execute([':uid' => (int)$user['id'], ':ref' => $refId]);
+            if ((int)$pChk->fetchColumn() === 0) {
+                $pts = max(1, (int)floor((int)$product['selling_price'] / 5000) * (int)round((float)($user['points_multiplier'] ?? 1)));
+                $pdo->beginTransaction();
+                try {
+                    WalletService::addPoints($pdo, (int)$user['id'], $pts, 'Reward transaksi ' . $refId, $refId);
+                    $pdo->commit();
+                } catch (Throwable) {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                }
+            }
             if (class_exists('NotificationDispatcher')) {
                 NotificationDispatcher::dispatch($pdo, 'trx_success', [
                     'title' => 'Transaksi Berhasil',
@@ -1018,7 +1088,19 @@ class TransactionController
         $refId = trim((string)($_GET['refid'] ?? $_POST['refid'] ?? ''));
         if ($refId !== '') {
             $lower = strtolower($msg);
-            $st = str_contains($lower, 'sukses') ? 'sukses' : (str_contains($lower, 'gagal') ? 'gagal' : 'pending');
+            if (
+                str_contains($lower, 'gagal')
+                || str_contains($lower, 'salah')
+                || str_contains($lower, 'saldo tidak cukup')
+                || str_contains($lower, 'dibatalkan')
+                || str_contains($lower, 'failed')
+            ) {
+                $st = 'gagal';
+            } elseif (str_contains($lower, 'sukses') || str_contains($lower, 'berhasil') || str_contains($lower, 'success')) {
+                $st = 'sukses';
+            } else {
+                $st = 'pending';
+            }
             $sn = preg_match('/SN[:\s]*([^\s,.;]+)/i', $msg, $m) ? $m[1] : '';
             self::applyProviderCallback($pdo, $refId, $st, $sn, $msg, $msg);
         }
@@ -1027,40 +1109,71 @@ class TransactionController
 
     private static function applyProviderCallback(PDO $pdo, string $refId, string $rawStatus, string $sn, string $msg, string $rawBody): void
     {
-        $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r LIMIT 1');
-        $stmt->execute([':r' => $refId]);
-        $trx = $stmt->fetch();
-        if (!$trx || in_array($trx['status'], ['success', 'refunded'], true)) {
-            return;
-        }
-        $newStatus = $rawStatus === 'sukses' ? 'success' : ($rawStatus === 'gagal' ? 'failed' : 'pending');
-        $pdo->prepare('UPDATE transactions SET status = :st, provider_status = :pst, serial_number = COALESCE(NULLIF(:sn,""), serial_number), customer_message = :msg, provider_raw_response = :raw WHERE id = :id')
-            ->execute([':st' => $newStatus, ':pst' => $rawStatus, ':sn' => $sn, ':msg' => mb_substr($msg, 0, 240), ':raw' => mb_substr($rawBody, 0, 1000), ':id' => $trx['id']]);
-        $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, "webhook")')
-            ->execute([':tid' => $trx['id'], ':sf' => $trx['status'], ':st' => $newStatus, ':n' => $msg]);
+        $notifyPayload = null;
+        $notifyType = null;
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('SELECT * FROM transactions WHERE ref_id = :r LIMIT 1 FOR UPDATE');
+            $stmt->execute([':r' => $refId]);
+            $trx = $stmt->fetch();
+            if (!$trx || in_array($trx['status'], ['success', 'failed', 'refunded', 'cancelled', 'expired'], true)) {
+                $pdo->commit();
+                return;
+            }
+            $norm = strtolower(trim($rawStatus));
+            $newStatus = in_array($norm, ['sukses', 'success'], true)
+                ? 'success'
+                : (in_array($norm, ['gagal', 'failed'], true) ? 'failed' : 'pending');
 
-        if ($newStatus === 'failed' && !empty($trx['user_id']) && strtolower((string)$trx['payment_method_code']) === 'saldo') {
-            WalletService::mutate($pdo, (int)$trx['user_id'], (int)$trx['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund webhook gagal ' . $refId, $refId, 'webhook');
-            $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded", refunded_at = COALESCE(refunded_at, NOW()) WHERE id = :id')->execute([':id' => $trx['id']]);
-            if (class_exists('NotificationDispatcher')) {
-                NotificationDispatcher::dispatch($pdo, 'trx_failed', [
+            $pdo->prepare('UPDATE transactions SET status = :st, provider_status = :pst, serial_number = COALESCE(NULLIF(:sn,""), serial_number), customer_message = :msg, provider_raw_response = :raw WHERE id = :id')
+                ->execute([':st' => $newStatus, ':pst' => $rawStatus, ':sn' => $sn, ':msg' => mb_substr($msg, 0, 240), ':raw' => mb_substr($rawBody, 0, 1000), ':id' => $trx['id']]);
+            $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, "webhook")')
+                ->execute([':tid' => $trx['id'], ':sf' => $trx['status'], ':st' => $newStatus, ':n' => $msg]);
+
+            if ($newStatus === 'failed' && !empty($trx['user_id']) && strtolower((string)$trx['payment_method_code']) === 'saldo') {
+                WalletService::mutate($pdo, (int)$trx['user_id'], (int)$trx['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund webhook gagal ' . $refId, $refId, 'webhook');
+                $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded", refunded_at = COALESCE(refunded_at, NOW()) WHERE id = :id')
+                    ->execute([':id' => $trx['id']]);
+                $notifyType = 'trx_failed';
+                $notifyPayload = [
                     'title' => 'Transaksi Gagal (Saldo Kembali)',
                     'body' => $trx['product_name'] . ' (' . $refId . ') gagal. Saldo Rp ' . number_format((float)$trx['total_amount'], 0, ',', '.') . ' dikembalikan.',
                     'target_type' => 'user',
                     'target_id' => (int)$trx['user_id'],
                     'target_page_id' => 'riwayat',
                     'channel_id' => 'transactions',
-                ]);
+                ];
+            } elseif ($newStatus === 'success' && !empty($trx['user_id'])) {
+                $pChk = $pdo->prepare('SELECT COUNT(*) FROM points WHERE user_id = :uid AND reference_id = :ref AND delta > 0');
+                $pChk->execute([':uid' => (int)$trx['user_id'], ':ref' => $refId]);
+                if ((int)$pChk->fetchColumn() === 0) {
+                    $mStmt = $pdo->prepare('SELECT COALESCE(m.points_multiplier, 1) FROM users u LEFT JOIN memberships m ON m.id = u.membership_id WHERE u.id = :uid LIMIT 1');
+                    $mStmt->execute([':uid' => (int)$trx['user_id']]);
+                    $mult = max(1, (int)round((float)($mStmt->fetchColumn() ?: 1)));
+                    $pts = max(1, (int)floor((int)$trx['selling_price'] / 5000) * $mult);
+                    WalletService::addPoints($pdo, (int)$trx['user_id'], $pts, 'Reward transaksi ' . $refId, $refId);
+                }
+                $notifyType = 'trx_success';
+                $notifyPayload = [
+                    'title' => 'Transaksi Berhasil',
+                    'body' => $trx['product_name'] . ' (' . $refId . ') berhasil.' . ($sn !== '' ? ' SN: ' . $sn : ''),
+                    'target_type' => 'user',
+                    'target_id' => (int)$trx['user_id'],
+                    'target_page_id' => 'riwayat',
+                    'channel_id' => 'transactions',
+                ];
             }
-        } elseif ($newStatus === 'success' && !empty($trx['user_id']) && class_exists('NotificationDispatcher')) {
-            NotificationDispatcher::dispatch($pdo, 'trx_success', [
-                'title' => 'Transaksi Berhasil',
-                'body' => $trx['product_name'] . ' (' . $refId . ') berhasil.' . ($sn !== '' ? ' SN: ' . $sn : ''),
-                'target_type' => 'user',
-                'target_id' => (int)$trx['user_id'],
-                'target_page_id' => 'riwayat',
-                'channel_id' => 'transactions',
-            ]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            Security::logError($pdo, 'provider_callback', $e->getMessage(), ['ref_id' => $refId]);
+            return;
+        }
+
+        if ($notifyType !== null && $notifyPayload !== null && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, $notifyType, $notifyPayload);
         }
     }
 
@@ -1075,12 +1188,9 @@ class TransactionController
 
         $sigHeader = trim((string)($_SERVER['HTTP_X_SIGNATURE'] ?? $_SERVER['HTTP_X_CALLBACK_SIGNATURE'] ?? ''));
         $sigClean = preg_replace('/^sha256=/i', '', $sigHeader);
-        $secretHeader = trim((string)($_SERVER['HTTP_X_WEBHOOK_SECRET'] ?? ''));
         $expectedHmac = hash_hmac('sha256', $raw, $secret);
 
-        $sigValid = ($sigClean !== '' && hash_equals($expectedHmac, strtolower($sigClean)))
-            || ($secretHeader !== '' && hash_equals($secret, $secretHeader));
-        if (!$sigValid) {
+        if ($sigClean === '' || !hash_equals($expectedHmac, strtolower($sigClean))) {
             Response::error('Tanda tangan webhook payment gateway tidak valid', 'INVALID_GATEWAY_SIGNATURE', 401);
         }
 

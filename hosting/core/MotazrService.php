@@ -160,7 +160,7 @@ class MotazrService
         $stmt->execute($params);
         $raw = [];
         foreach ($stmt->fetchAll() as $row) {
-            $raw[(string)$row['setting_key']] = trim((string)$row['setting_value']);
+            $raw[(string)$row['setting_key']] = trim(Security::unsealSettingValue((string)$row['setting_value']));
         }
 
         $apiUrl = trim((string)($raw['motazr_api_url'] ?? ''));
@@ -373,7 +373,10 @@ class MotazrService
             $sent = trim(substr($sent, 7));
         }
 
-        if ($timestampHeader !== '' && ctype_digit($timestampHeader)) {
+        if ($timestampHeader !== '') {
+            if (!ctype_digit($timestampHeader)) {
+                return ['valid' => false, 'reason' => 'Format header X-Motazr-Timestamp tidak valid.'];
+            }
             $ts = (int)$timestampHeader;
             if (abs(time() - $ts) > 300) {
                 return ['valid' => false, 'reason' => 'Timestamp webhook melewati batas toleransi 5 menit (300 detik).'];

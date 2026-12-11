@@ -286,7 +286,7 @@ class FcmService
     {
         $settings = [];
         foreach ($pdo->query("SELECT setting_key, setting_value FROM app_settings WHERE setting_group = 'firebase'")->fetchAll() as $r) {
-            $settings[(string)$r['setting_key']] = (string)$r['setting_value'];
+            $settings[(string)$r['setting_key']] = Security::unsealSettingValue((string)$r['setting_value']);
         }
         return $settings;
     }

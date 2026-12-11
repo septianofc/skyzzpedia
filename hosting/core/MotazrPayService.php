@@ -164,7 +164,7 @@ class MotazrPayService
         $stmt->execute($params);
         $raw = [];
         foreach ($stmt->fetchAll() as $row) {
-            $raw[(string)$row['setting_key']] = trim((string)$row['setting_value']);
+            $raw[(string)$row['setting_key']] = trim(Security::unsealSettingValue((string)$row['setting_value']));
         }
 
         $apiBase = trim((string)($raw['motazr_pay_api_base'] ?? ''));

@@ -1,0 +1,1039 @@
+Cek Ini Kritikal Error Banyak Bug Dan Banyak Celah Keamanan <!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audit Business Logic Member — Skyzz Pedia (repo terbaru 11 Des 2026)</title>
+<style>
+  :root{--ink:#0f172a;--mut:#64748b;--line:#e2e8f0;--bg:#f6f8fb;--card:#fff;--red:#dc2626;--amber:#d97706;--green:#059669;--blue:#2563eb;--purple:#7c3aed}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif}
+  a{color:var(--blue);text-decoration:none}
+  .wrap{max-width:1150px;margin:0 auto;padding:0 20px 70px}
+  header{background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;padding:38px 0 32px;margin-bottom:24px}
+  header .wrap{padding-bottom:0}
+  h1{font-size:28px;margin:6px 0}
+  .sub{color:#cbd5e1}
+  section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px 26px;margin-bottom:20px}
+  h2{font-size:21px;border-bottom:2px solid var(--line);padding-bottom:8px;margin-top:0}
+  h3{font-size:17px;margin-top:24px}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin:14px 0}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:#f1f5f9}
+  code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;word-break:break-all}
+  pre{background:#0f172a;color:#e2e8f0;padding:14px;border-radius:10px;overflow:auto;font-size:12px;line-height:1.5}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800;margin-right:4px}
+  .crit{background:#fef2f2;color:var(--red);border:1px solid #fecaca}
+  .high{background:#fff1f2;color:#e11d48;border:1px solid #fecdd3}
+  .med{background:#fffbeb;color:var(--amber);border:1px solid #fde68a}
+  .low{background:#eff6ff;color:var(--blue);border:1px solid #bfdbfe}
+  .ok{background:#ecfdf5;color:var(--green);border:1px solid #a7f3d0}
+  .finding{border:1px solid var(--line);border-left:5px solid var(--blue);border-radius:10px;padding:16px 20px;margin:16px 0}
+  .finding.crit{border-left-color:var(--red)}
+  .finding.high{border-left-color:#e11d48}
+  .finding.med{border-left-color:var(--amber)}
+  .finding.low{border-left-color:var(--blue)}
+  .finding h4{margin:0 0 8px;font-size:16px}
+  .note{border-left:4px solid var(--green);background:#ecfdf5;padding:14px 18px;border-radius:0 10px 10px 0;margin:16px 0}
+  .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:12px 0}
+  .kv div{background:#f8fafc;border-radius:8px;padding:10px 12px;font-size:13px}
+  .kv b{display:block;color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div style="font-size:12px;letter-spacing:.14em;color:#93c5fd;font-weight:700">AUDIT BUSINESS LOGIC · REPO TERBARU</div>
+  <h1>Skyzz Pedia — Bug Transaksi, Deposit, Refund &amp; Perilaku Member</h1>
+  <p class="sub">Sumber: <code>github.com/septianofc/skyzzpedia</code> commit <code>572a8d15</code> (11 Des 2026 04:18 UTC) · audit statis + verifikasi baris kode · tanpa akun uji live.</p>
+</div></header>
+
+<div class="wrap">
+
+<section>
+  <h2>1. Ringkasan</h2>
+  <p>Audit menemukan <strong>2 kerentanan kritis</strong>, <strong>2 high</strong>, dan sejumlah medium/low. Sebagian besar kontrol memang sudah baik (harga dihitung server, `FOR UPDATE` di wallet, refund via idempotency ledger, tidak ada IDOR). Namun ada dua jalur yang bisa menghasilkan <strong>kredit saldo tanpa pembayaran</strong>.</p>
+  <table>
+    <thead><tr><th>ID</th><th>Severity</th><th>Judul</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>BL-01</td><td><span class="badge crit">CRITICAL</span></td><td>Konversi poin → saldo dua kali (TOCTOU, kredit tanpa potongan riil)</td><td>Verified kode</td></tr>
+      <tr><td>BL-02</td><td><span class="badge crit">CRITICAL</span></td><td>Header <code>X-Motazr-Event</code> tidak ikut di-HMAC → status webhook dipaksa <code>paid</code></td><td>Verified kode</td></tr>
+      <tr><td>BL-03</td><td><span class="badge high">HIGH</span></td><td>Google login me-link akun password hanya lewat kecocokan email → ATO</td><td>Verified kode</td></tr>
+      <tr><td>BL-04</td><td><span class="badge high">HIGH</span></td><td>Reward poin H2H bisa diulang lewat <code>dispatch_h2h</code></td><td>Verified kode</td></tr>
+      <tr><td>BL-05</td><td><span class="badge med">MEDIUM</span></td><td>Device binding: UUID dicek dari header, diikat dari body</td><td>Verified kode</td></tr>
+      <tr><td>BL-06</td><td><span class="badge med">MEDIUM</span></td><td>Jalur alternatif <code>X-WEBHOOK_SECRET</code> menggantikan HMAC body</td><td>Verified kode</td></tr>
+      <tr><td>BL-07</td><td><span class="badge med">MEDIUM</span></td><td>Role <code>operator</code> bisa mengubah <code>webhook_secret</code> provider</td><td>Verified kode</td></tr>
+      <tr><td>BL-08</td><td><span class="badge med">MEDIUM</span></td><td><code>applyProviderCallback</code> tanpa lock → race status/refund</td><td>Verified kode</td></tr>
+      <tr><td>BL-09</td><td><span class="badge med">MEDIUM</span></td><td>PIN bisa diganti tanpa re-auth → hapus akun permanen</td><td>Verified kode</td></tr>
+      <tr><td>BL-10</td><td><span class="badge med">MEDIUM</span></td><td>Idempotensi <code>createTransaction</code> TOCTOU</td><td>Verified kode</td></tr>
+      <tr><td>BL-11</td><td><span class="badge med">MEDIUM</span></td><td>Transisi status mundur &amp; tanpa state machine</td><td>Verified kode</td></tr>
+      <tr><td>BL-12</td><td><span class="badge med">MEDIUM</span></td><td>Refresh token: tanpa status user &amp; reuse detection</td><td>Verified kode</td></tr>
+      <tr><td>BL-13</td><td><span class="badge med">MEDIUM</span></td><td>Password 6 karakter &amp; validator dead code</td><td>Verified kode</td></tr>
+      <tr><td>BL-14</td><td><span class="badge med">MEDIUM</span></td><td>Appeal publik tanpa bukti kepemilikan</td><td>Verified kode</td></tr>
+      <tr><td>BL-15</td><td><span class="badge med">MEDIUM</span></td><td>Rate limiter fail-open saat DB error</td><td>Verified kode</td></tr>
+      <tr><td>BL-16..24</td><td><span class="badge low">LOW</span></td><td>Dedup delivery_id, IP allowlist, enum, phone, logout, dll.</td><td>Lihat §4</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>2. Temuan kritis &amp; high</h2>
+
+  <div class="finding crit">
+    <h4>BL-01 — Konversi poin mengkredit saldo tanpa benar-benar memotong poin <span class="badge crit">CRITICAL</span></h4>
+    <div class="kv"><div><b>Lokasi</b><code>TransactionController.php:889-918</code><br><code>WalletService.php:99-112</code></div><div><b>Dampak</b>Inflasi saldo tanpa batas</div><div><b>Prasyarat</b>Akun member + 2 request konkuren</div></div>
+    <pre>// 902 — cek memakai snapshot dari requireUser(), SEBELUM beginTransaction
+if ($pts > (int)$user['points']) Response::error('INSUFFICIENT_POINTS',400);
+$idrValue = $pts * $rate;
+$pdo->beginTransaction();
+WalletService::addPoints($pdo, $id, -$pts, ...);      // return DIABAIKAN
+WalletService::mutate($pdo, $id, $idrValue, 'point_convert',
+                      'PTSCONV-'.$ref, ...);           // key unik per request
+
+// WalletService.php:105
+$after = max(0, $before + $delta);                     // CLAMP, bukan error</pre>
+    <p><b>Root cause:</b> pengecekan kecukupan poin memakai nilai dari token/snapshot, bukan baris terkunci. Di dalam transaksi, <code>addPoints</code> hanya meng-clamp ke 0 dan nilainya diabaikan; <code>mutate</code> tetap mengkredit <code>$idrValue</code> penuh. Tidak ada <code>enforceRateLimit()</code> di endpoint ini, dan kunci idempotensi <code>PTSCONV-&lt;ref&gt;</code> berbeda tiap request.</p>
+    <p><b>Eksploitasi:</b> kirim 2+ <code>POST /api/v1/points/convert</code> bersamaan (nonce berbeda), masing-masing <code>points=100</code>. Request A mengunci baris, poin 100→0, saldo +100×rate. Request B menunggu <code>FOR UPDATE</code>, membaca before=0, <code>after=max(0,-100)=0</code>, tetap mengkredit 100×rate. Ulangi → saldo tidak terbatas.</p>
+    <p><b>Fix:</b> lock baris wallet dulu, hitung <code>actual = before - after</code>, tolak bila <code>actual !== pts</code>, kreditkan <code>actual*rate</code>; gunakan idempotency key deterministik per akun+periode; tambahkan rate limit.</p>
+  </div>
+
+  <div class="finding crit">
+    <h4>BL-02 — Header webhook tidak ditandatangani → status dipaksa paid <span class="badge crit">CRITICAL</span></h4>
+    <div class="kv"><div><b>Lokasi</b><code>PaymentController.php:488,507,574-580</code><br><code>MotazrService.php:365-390</code></div><div><b>Dampak</b>Topup/saldo dikredit tanpa bayar</div></div>
+    <pre>$event = AuthMiddleware::getHeader('X-Motazr-Event');       // TIDAK masuk HMAC
+$sigCheck = MotazrService::verifyWebhookSignature($rawBody, $signature, $secret, $timestamp);
+...
+if ($evLower === 'payment.paid') { $normalized['status'] = 'paid'; }</pre>
+    <p><b>Root cause:</b> HMAC hanya menutup <code>rawBody</code> (+ timestamp), tetapi status final diambil dari header <code>X-Motazr-Event</code> yang bebas diubah. <code>reconcileMotazrInvoice()</code> memakai <code>$remotePayment</code> = array hasil normalisasi (status sudah ditimpa dari header), tidak melakukan verifikasi ulang ke provider.</p>
+    <p><b>Eksploitasi:</b> ambil satu body webhook bertanda tangan sah (mis. event <code>payment.pending</code>, atau dari <code>payment_webhook_logs.payload_json</code>), kirim ulang dengan header <code>X-Motazr-Event: payment.paid</code> dan <code>delivery_id</code> baru. Signature tetap lolos (body utuh), status jadi <code>paid</code>, invoice &amp; saldo dikredit. Berlaku juga untuk <code>bill.paid</code> dan <code>transfer.success</code>.</p>
+    <p><b>Fix:</b> masukkan event &amp; delivery_id ke canonical payload HMAC, atau ambil status hanya dari field body yang ditandatangani; tambahkan toleransi waktu untuk mode <code>hmac_sha256_raw_body</code>.</p>
+  </div>
+
+  <div class="finding high">
+    <h4>BL-03 — Google login me-link akun password lewat email → ATO <span class="badge high">HIGH</span></h4>
+    <div class="kv"><div><b>Lokasi</b><code>AuthController.php:354-356, 379</code></div><div><b>Dampak</b>Ambil alih akun</div></div>
+    <pre>$stmt = $pdo->prepare('SELECT * FROM users WHERE google_sub = :sub OR email = :e LIMIT 1');
+$stmt->execute([':sub' => $sub, ':e' => $email]);
+...
+UPDATE users SET google_sub = COALESCE(NULLIF(google_sub,""),:sub),
+                 email_verified = 1 WHERE id = :id</pre>
+    <p><b>Root cause:</b> akun password yang sudah ada di-link hanya karena email cocok, tanpa bukti akun itu sebelumnya terhubung ke Google. <code>email_verified</code> ditulis 1 tanpa memeriksa klaim verifikasi dari Google. <code>otp_register_enabled</code> default 0.</p>
+    <p><b>Eksploitasi:</b> attacker mendaftar akun password dengan email korban yang belum terdaftar → korban login Google memakai email itu → korban masuk ke akun milik attacker, yang masih diketahui passwordnya oleh attacker.</p>
+    <p><b>Fix:</b> hanya link bila <code>google_sub</code> sudah ada atau email terverifikasilewat OTP; jangan set <code>email_verified=1</code> otomatis.</p>
+  </div>
+
+  <div class="finding high">
+    <h4>BL-04 — Reward poin H2H bisa diulang <span class="badge high">HIGH</span></h4>
+    <div class="kv"><div><b>Lokasi</b><code>TransactionController.php:966-968</code> vs <code>AdminController.php:817-827</code></div><div><b>Dampak</b>Poin tidak terbatas (butuh akses admin)</div></div>
+    <pre>WalletService::addPoints($pdo, ..., $pts, 'Reward transaksi '.$refId, $refId);
+// tanpa guard COUNT(*) FROM points WHERE reference_id = ...</pre>
+    <p>Jalur admin/rekonsiliasi lain sudah memakai guard duplikat; <code>dispatchToProvider</code> tidak. Update transaksi berulang dengan <code>dispatch_h2h=1</code> menambah poin tiap kali. Dampak terbatas pada poin, bukan saldo.</p>
+  </div>
+</section>
+
+<section>
+  <h2>3. Temuan medium</h2>
+
+  <div class="finding med"><h4>BL-05 — Device binding: header vs body</h4>
+    <p><code>AuthController.php:162-164</code> memeriksa blokir/risk memakai <code>X-Device-Uuid</code> dari header, tetapi <code>:787-789</code> mengikat sesi memakai <code>body.device_uuid</code> yang prioritasnya lebih tinggi. Attacker kirim header bersih + body UUID lain → perangkat diblokir tetap login, binding sesi attacker-controlled.</p></div>
+
+  <div class="finding med"><h4>BL-06 — <code>X-WEBHOOK_SECRET</code> menggantikan HMAC</h4>
+    <p><code>TransactionController.php:1071-1085</code>: <code>$sigValid = HMAC(...) || hash_equals($secret, $secretHeader)</code>. Secret statis yang bocor (log/proxy) cukup untuk kirim callback <code>{"topup_code":"...","status":"paid"}</code> tanpa HMAC.</p></div>
+
+  <div class="finding med"><h4>BL-07 — Role operator bisa mengubah webhook_secret</h4>
+    <p><code>AdminController.php:678,703-708</code>: <code>requireAdmin(['operator','admin'], true)</code> mencakup field <code>webhook_secret</code>. Operator bisa set secret yang ia tahu lalu kirim callback <code>sukses</code> untuk transaksi siapa pun, atau <code>gagal</code> → refund korban.</p></div>
+
+  <div class="finding med"><h4>BL-08 — <code>applyProviderCallback</code> TOCTOU</h4>
+    <p><code>TransactionController.php:1028-1044</code>: SELECT tanpa <code>FOR UPDATE</code>, guard hanya memblokir <code>success</code>/<code>refunded</code>. Callback <code>sukses</code>+<code>gagal</code> konkuren → hasil tergantung urutan commit. Double-credit refund dicegah UNIQUE ledger, tapi status bisa race. Heuristik <code>str_contains('sukses')</code> di <code>:1021</code> juga mendahulukan 'sukses' dari 'gagal'.</p></div>
+
+  <div class="finding med"><h4>BL-09 — PIN diganti tanpa re-auth → hapus akun</h4>
+    <p><code>AuthController.php:545-567</code> tidak meminta password/PIN lama (kontras dengan <code>updateProfile:512-523</code>). Dengan access token curi, attacker set PIN baru lalu <code>:683-688</code> <code>/auth/account-deletion</code> lolos verifikasi → akun dihapus permanen.</p></div>
+
+  <div class="finding med"><h4>BL-10 — Idempotensi transaksi TOCTOU</h4>
+    <p><code>TransactionController.php:139-145,194-243</code>: pre-check duplikat sebelum transaksi; UNIQUE constraint di <code>schema.sql:394</code> baru bertindak saat INSERT. Dua request konkuren dengan kunci sama → satu rollback 500, bukan respons idempoten. Tidak double-debit (rollback), tapi UX/keandalan buruk. Kunci juga tidak divalidasi (<code>validateIdempotencyKey()</code> dead code) dan UNIQUE bersifat global lintas-user.</p></div>
+
+  <div class="finding med"><h4>BL-11 — Tidak ada state machine status</h4>
+    <p><code>TransactionController.php:1033</code> hanya memblokir <code>success</code>/<code>refunded</code>; <code>failed</code> bisa ditulis ulang ke <code>pending</code>/<code>success</code>. Admin/closed API menerima status arbitrer, memungkinkan <code>refunded → success</code>.</p></div>
+
+  <div class="finding med"><h4>BL-12..15 — Ringkas</h4>
+    <ul>
+      <li><b>Refresh token</b> (<code>AuthController.php:425-457</code>): query tidak join <code>users</code>, user suspended masih bisa refresh; tidak ada deteksi reuse/family revoke.</li>
+      <li><b>Password</b> (<code>:67-69,519-521</code>): minimal 6 karakter; <code>AuthValidator</code>/<code>DeviceValidator</code> dead code; phone bisa diubah tanpa OTP (<code>:494,508</code>).</li>
+      <li><b>Appeal</b> (<code>:591-609,611-657</code>): endpoint publik, email bebas dari body tanpa verifikasi kepemilikan, hanya rate limit 5/menit, tanpa anti-replay.</li>
+      <li><b>Rate limiter</b> (<code>Security.php:133-149</code>): exception DB ditelan → fail-open.</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2>4. Temuan low</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Temuan</th><th>Lokasi</th></tr></thead>
+    <tbody>
+      <tr><td>BL-16</td><td><code>delivery_id</code> hanya INDEX, bukan UNIQUE → dedup race</td><td><code>schema.sql:553</code></td></tr>
+      <tr><td>BL-17</td><td>IP allowlist kosong = izinkan semua; <code>CF-Connecting-IP</code> dipercaya dari proxy lokal</td><td><code>IpAccessControl.php:98-103</code></td></tr>
+      <tr><td>BL-18</td><td><code>cancelTransaction</code> bisa dua kali konkuren → duplikat log (tanpa dampak saldo)</td><td><code>TransactionController.php:426-438</code></td></tr>
+      <tr><td>BL-19</td><td>Enumerasi user/status: <code>USER_EXISTS</code>, <code>EMAIL_ALREADY_EXISTS</code>, timing oracle di login</td><td><code>AuthController.php:74,194</code>, <code>OtpController.php:41</code></td></tr>
+      <tr><td>BL-20</td><td>Email terdaftar tidak diverifikasi OTP saat register (default)</td><td><code>AuthController.php:67</code></td></tr>
+      <tr><td>BL-21</td><td>Logout hanya mencabut satu sesi</td><td><code>AuthController.php:461-468</code></td></tr>
+      <tr><td>BL-22</td><td><code>/auth/me</code> mengembalikan device_uuid semua perangkat</td><td><code>AuthController.php:476-481</code></td></tr>
+      <tr><td>BL-23</td><td>Daget syarat tier pakai perbandingan ID numerik, bukan level</td><td><code>DagetController.php:295</code></td></tr>
+      <tr><td>BL-24</td><td><code>verifyOtp</code> memakai <code>@consume=false</code> → gate no-op</td><td><code>OtpController.php:95</code></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>5. Yang sudah AMAN (audit negatif)</h2>
+  <div class="note">
+    <b>Kontrol yang terverifikasi benar</b>
+    <ul>
+      <li>Harga, diskon, dan <code>capital_price</code> dihitung server dari tabel produk — tidak ada client-controlled price.</li>
+      <li><code>WalletService::mutate()</code> memakai <code>SELECT ... FOR UPDATE</code>, menolak <code>after &lt; 0</code>, dan idempotency key UNIQUE → tidak ada race saldo di transaksi normal.</li>
+      <li>Refund memakai key ledger <code>REFUND-&lt;ref_id&gt;</code> yang sama di semua jalur + guard <code>payment_status='paid'</code> &amp; <code>status !== 'refunded'</code> → tidak ada refund ganda sequential.</li>
+      <li>Topup: amount dibatasi min/max, approval atomik (<code>FOR UPDATE</code> + guard status), proof upload hanya mengubah status → tidak mengkredit, tidak ada endpoint member yang bisa set <code>approved</code>.</li>
+      <li>Daget: PIN transaksi, <code>FOR UPDATE</code>, <code>UNIQUE(daget_id,user_id)</code>, payout &lt;= remaining → aman dari claim ganda.</li>
+      <li>Subscription: harga dari DB, <code>client_ref</code> UNIQUE, expiry dihitung server.</li>
+      <li>Tidak ada IDOR di endpoint member (semua pakai <code>$user['id']</code> dari sesi).</li>
+      <li>Tidak ada SQL injection di file audit (prepared statement, identifiers di-<code>preg_replace</code>).</li>
+      <li>Callback gagal-closed saat secret kosong, <code>hash_equals</code>, tidak ada SSRF (host provider di-allowlist).</li>
+      <li>Token acak <code>random_bytes</code>, password/PIN argon2id/bcrypt.</li>
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2>6. Prioritas perbaikan</h2>
+  <ol>
+    <li><b>P0 — BL-01:</b> lock baris poin, hitung potongan riil, kredit sesuai potongan, idempotency deterministik, rate limit.</li>
+    <li><b>P0 — BL-02:</b> masukkan event/delivery ke payload HMAC atau ambil status hanya dari body signed.</li>
+    <li><b>P0 — BL-03:</b> perbaiki logika link Google; verifikasi email sebelum link.</li>
+    <li><b>P1 — BL-06/07:</b> hapus jalur <code>X-WEBHOOK_SECRET</code>; naikkan RBAC webhook secret ke admin.</li>
+    <li><b>P1 — BL-08/11:</b> bungkus callback dengan transaksi + <code>FOR UPDATE</code>; terapkan state machine status.</li>
+    <li><b>P1 — BL-05/09:</b> satukan UUID header/body; minta re-auth untuk ganti PIN.</li>
+    <li><b>P2 — BL-10/12/13/14/15:</b> idempotensi atomik, refresh reuse detection, validator aktif, appeal berbasis bukti, rate limiter fail-closed.</li>
+  </ol>
+</section>
+
+<section>
+  <h2>7. Keterbatasan</h2>
+  <p>Audit murni statis. Tidak ada akun uji member, sehingga eksploitasi konkuren (BL-01, BL-08) dan ATO (BL-03) belum dibuktikan secara runtime — statusnya <em>verified by code</em>, bukan <em>exploited</em>. Tidak ada perubahan pada server produksi.</p>
+</section>
+
+</div>
+</body>
+</html> CoreDex:
+udh lmyan aman itu. cuman sisa ubah beberapa aja. termasuk repo mu itu. mending repo km amankan dlu. klo di clone org, bisa dibaca alur backend mu
+
+trs table setting, itu datanya jngn tulis teks biasa. km jadiin data hash, 
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laporan Assessment Keamanan — Skyzz Pedia (app-release.apk)</title>
+<style>
+  :root{
+    --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f6f8fb; --card:#fff;
+    --blue:#2563eb; --blue-soft:#eff6ff; --green:#059669; --green-soft:#ecfdf5;
+    --amber:#d97706; --amber-soft:#fffbeb; --red:#dc2626; --red-soft:#fef2f2;
+    --purple:#7c3aed; --purple-soft:#f5f3ff; --gray-soft:#f1f5f9;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  a{color:var(--blue);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 22px 80px}
+  header.hero{background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#fff;padding:46px 0 40px;margin-bottom:28px}
+  header.hero .wrap{padding-bottom:0}
+  .eyebrow{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#93c5fd;font-weight:700}
+  h1{font-size:34px;line-height:1.2;margin:8px 0 10px}
+  .subtitle{color:#cbd5e1;font-size:16px;max-width:800px}
+  .meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:26px}
+  .meta{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:12px 14px}
+  .meta b{display:block;color:#93c5fd;font-size:11px;letter-spacing:.08em;text-transform:uppercase;margin-bottom:3px}
+  .meta span{font-size:14px;color:#f1f5f9;word-break:break-all}
+  nav.toc{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 22px;margin-bottom:26px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  nav.toc b{display:block;margin-bottom:10px;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+  nav.toc ol{columns:3;column-gap:32px;margin:0;padding-left:20px}
+  nav.toc li{margin:4px 0;break-inside:avoid}
+  section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:26px 28px;margin-bottom:22px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  h2{font-size:23px;margin:0 0 6px;padding-bottom:10px;border-bottom:2px solid var(--line)}
+  h3{font-size:18px;margin:26px 0 8px;color:#1e293b}
+  h4{font-size:15px;margin:18px 0 6px}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:22px}
+  li{margin:5px 0}
+  code{background:var(--gray-soft);padding:2px 6px;border-radius:5px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#0f172a;word-break:break-all}
+  pre{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:16px 18px;overflow:auto;font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;margin:12px 0}
+  pre code{background:none;color:inherit;padding:0}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+  th{background:var(--gray-soft);font-weight:700;color:#334155}
+  tr:nth-child(even) td{background:#fbfcfe}
+  .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.03em;white-space:nowrap}
+  .b-high{background:var(--red-soft);color:var(--red);border:1px solid #fecaca}
+  .b-medium{background:var(--amber-soft);color:var(--amber);border:1px solid #fde68a}
+  .b-low{background:var(--blue-soft);color:var(--blue);border:1px solid #bfdbfe}
+  .b-info{background:var(--purple-soft);color:var(--purple);border:1px solid #ddd6fe}
+  .b-ok{background:var(--green-soft);color:var(--green);border:1px solid #a7f3d0}
+  .callout{border-left:4px solid var(--blue);background:var(--blue-soft);padding:14px 18px;border-radius:0 10px 10px 0;margin:16px 0}
+  .callout.warn{border-color:var(--amber);background:var(--amber-soft)}
+  .callout.danger{border-color:var(--red);background:var(--red-soft)}
+  .callout.good{border-color:var(--green);background:var(--green-soft)}
+  .callout b{display:block;margin-bottom:4px}
+  .finding{border:1px solid var(--line);border-left:5px solid var(--blue);border-radius:10px;padding:16px 20px;margin:16px 0;background:#fff}
+  .finding.high{border-left-color:var(--red)}
+  .finding.medium{border-left-color:var(--amber)}
+  .finding.low{border-left-color:var(--blue)}
+  .finding.info{border-left-color:var(--purple)}
+  .finding.ok{border-left-color:var(--green)}
+  .finding .fh{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:6px}
+  .finding .fh strong{font-size:16px}
+  .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:12px 0}
+  .kv div{background:var(--gray-soft);border-radius:8px;padding:10px 12px;font-size:13px}
+  .kv b{color:var(--muted);display:block;font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+  .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:16px 0}
+  .metric{background:linear-gradient(180deg,#fff,#f8fafc);border:1px solid var(--line);border-radius:12px;padding:16px;text-align:center}
+  .metric .n{font-size:28px;font-weight:800;color:var(--blue)}
+  .metric .l{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  .chain{background:var(--gray-soft);border-radius:10px;padding:14px 18px;margin:12px 0;font:13px/1.8 ui-monospace,Menlo,monospace;overflow:auto;white-space:pre-wrap}
+  .small{font-size:12.5px;color:var(--muted)}
+  footer{text-align:center;color:var(--muted);font-size:12.5px;padding:26px 0 0;border-top:1px solid var(--line);margin-top:24px}
+  .tag{display:inline-block;background:var(--gray-soft);border:1px solid var(--line);border-radius:6px;padding:1px 7px;font-size:11.5px;margin:2px}
+  @media(max-width:760px){nav.toc ol{columns:1}h1{font-size:27px}section{padding:20px 18px}table{font-size:12px}}
+  @media print{
+    body{background:#fff;font-size:11pt}
+    header.hero{background:#0f172a!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    section,nav.toc{box-shadow:none;break-inside:avoid;border-color:#cbd5e1}
+    pre{background:#fff;color:#000;border:1px solid #cbd5e1}
+    a{color:#000;text-decoration:none}
+    .badge,.callout,.kv,.metric{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">Laporan Assessment Keamanan · Revision 2</div>
+    <h1>Skyzz Pedia — Reverse Engineering &amp; Backend Security Assessment</h1>
+    <p class="subtitle">Analisis statis APK, rekonstruksi endpoint backend, pengujian.backend terbatas, korelasi attack chain, dan rekomendasi perbaikan.</p>
+    <div class="meta-grid">
+      <div class="meta"><b>Target</b><span>app-release.apk · 3.005.376 bytes</span></div>
+      <div class="meta"><b>Package</b><span>com.skyzzpediapay.app.id</span></div>
+      <div class="meta"><b>Versi</b><span>v1.0.0.0 (code 1)</span></div>
+      <div class="meta"><b>Backend</b><span>https://app.septianfr.web.id/api/v1</span></div>
+      <div class="meta"><b>Tanggal</b><span>11 Desember 2026</span></div>
+      <div class="meta"><b>Metode</b><span>Static + bounded active probes</span></div>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+<nav class="toc">
+  <b>Daftar isi</b>
+  <ol>
+    <li><a href="#summary">Ringkasan eksekutif</a></li>
+    <li><a href="#scope">Scope &amp; metodologi</a></li>
+    <li><a href="#stack">Technology stack</a></li>
+    <li><a href="#surface">Attack surface</a></li>
+    <li><a href="#endpoints">Inventory endpoint</a></li>
+    <li><a href="#android">Analisis Android</a></li>
+    <li><a href="#traffic">Analisis traffic</a></li>
+    <li><a href="#backend">Pengujian backend</a></li>
+    <li><a href="#findings">Temuan lengkap</a></li>
+    <li><a href="#chains">Attack chain</a></li>
+    <li><a href="#remediation">Remediasi</a></li>
+    <li><a href="#limits">Keterbatasan</a></li>
+    <li><a href="#appendix">Lampiran bukti</a></li>
+  </ol>
+</nav>
+
+<!-- ===================== SUMMARY ===================== -->
+<section id="summary">
+  <h2>1. Ringkasan eksekutif</h2>
+
+  <div class="callout good">
+    <b>Konteks penting</b>
+    Aplikasi ini adalah <em>WebView shell</em> berbasis Jetpack Compose, bukan aplikasi native penuh. Seluruh halaman, navigasi, fitur, tema, dan URL dikendalikan oleh konfigurasi JSON dari server (<code>/api/v1/app/config</code>). Hal ini menggeser sebagian besar risiko ke relasi antara WebView, JS bridge, dan backend.
+  </div>
+
+  <p>Reverse engineering berhasil memulihkan alamat backend meskipun URL disembunyikan sebagai array integer terenkripsi. Backend terbukti aktif. Pengujian lanjutan menemukan satu kerentanan berdampak tinggi pada layanan <code>sfrdroid.septianfr.web.id</code>, satu kelemahan pada mekanisme anti-tamper yang dapat direplay, dan satu subdomain yang tidak terproksi Cloudflare. Di sisi lain, sejumlah kontrol keamanan terbukti bekerja dengan baik.</p>
+
+  <div class="metrics">
+    <div class="metric"><div class="n">31</div><div class="l">Endpoint ditemukan</div></div>
+    <div class="metric"><div class="n">41</div><div class="l">Menu admin terpapar</div></div>
+    <div class="metric"><div class="n">1100</div><div class="l">Record terekspos (sfrdroid)</div></div>
+    <div class="metric"><div class="n">23</div><div class="l">Metode JS bridge</div></div>
+    <div class="metric"><div class="n">0</div><div class="l">Secret hardcoded aktif</div></div>
+  </div>
+
+  <h3>Temuan utama</h3>
+  <table>
+    <thead><tr><th>ID</th><th>Severity</th><th>Status</th><th>Ringkasan</th></tr></thead>
+    <tbody>
+      <tr><td><b>B-01</b></td><td><span class="badge b-high">HIGH</span></td><td>Confirmed</td><td>POST tanpa auth ke <code>sfrdroid</code> menulis data arbitrer dan membocorkan seluruh 1100 record (839 KB), termasuk 745 record terenkripsi milik pihak lain.</td></tr>
+      <tr><td><b>F-02</b></td><td><span class="badge b-high">HIGH</span></td><td>Potential</td><td>JS bridge <code>Skyzz</code> dengan 23 metode privileged, tanpa origin binding; berpotensi menjadi confused deputy jika JS attacker-controlled berhasil berjalan di WebView.</td></tr>
+      <tr><td><b>B-02</b></td><td><span class="badge b-medium">MEDIUM</span></td><td>Confirmed</td><td><code>X-App-Signature</code> diterima server meski dihitung dari sertifikat APK publik → proteksi anti-tamper dapat direplay.</td></tr>
+      <tr><td><b>B-03</b></td><td><span class="badge b-medium">MEDIUM</span></td><td>Confirmed</td><td><code>server.septianfr.web.id</code> tidak terproksi, mengarah ke <code>163.128.212.67:8080</code> dengan CORS ke domain eksternal.</td></tr>
+      <tr><td><b>F-03</b></td><td><span class="badge b-medium">MEDIUM</span></td><td>Confirmed</td><td>Token &amp; data sensitif disimpan plaintext di SharedPreferences.</td></tr>
+      <tr><td><b>F-04</b></td><td><span class="badge b-medium">MEDIUM</span></td><td>Confirmed</td><td>Kunci enkripsi cache API diturunkan dari <code>device_uuid</code> yang dikirim ke jaringan.</td></tr>
+      <tr><td><b>F-05</b></td><td><span class="badge b-medium">MEDIUM</span></td><td>Confirmed</td><td>Tidak ada certificate pinning / network security config.</td></tr>
+      <tr><td><b>F-06</b></td><td><span class="badge b-medium">MEDIUM</span></td><td>Confirmed</td><td>Play Integrity dikumpulkan client tetapi tidak diverifikasi server.</td></tr>
+      <tr><td><b>F-07</b></td><td><span class="badge b-low">LOW</span></td><td>Confirmed</td><td>WebView menggunakan mixed-content compatibility mode.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <b>Kesimpulan singkat</b>
+    Prioritas tertinggi adalah mengamankan endpoint <code>sfrdroid</code>, mengganti kepercayaan pada hash sertifikat statis dengan attestation server-side, dan membatasi kemampuan JS bridge. Kontrol anti-abuse lain (anti-replay, Turnstile, auth admin, CORS, file sensitif) sudah berfungsi dan tidak perlu dirombak.
+  </div>
+</section>
+
+<!-- ===================== SCOPE ===================== -->
+<section id="scope">
+  <h2>2. Scope &amp; metodologi</h2>
+  <h3>Target</h3>
+  <table>
+    <tbody>
+      <tr><th>File</th><td><code>C:\DATA\PROJECT\SNIF\SFR\app-release.apk</code></td></tr>
+      <tr><th>Ukuran / entry</th><td>3.005.376 bytes · 412 entry ZIP · ~4,8 MB uncompressed</td></tr>
+      <tr><th>Package / versi</th><td><code>com.skyzzpediapay.app.id</code> · v1.0.0.0 (code 1)</td></tr>
+      <tr><th>SDK</th><td>minSdk 24 · targetSdk 36 · compileSdk 36</td></tr>
+      <tr><th>Backend</th><td><code>https://app.septianfr.web.id</code> · PHP 8.5.13 · Cloudflare</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Tools yang digunakan</h3>
+  <table>
+    <thead><tr><th>Tool</th><th>Kegunaan</th></tr></thead>
+    <tbody>
+      <tr><td><code>apkanalyzer</code></td><td>Decode AndroidManifest.xml</td></tr>
+      <tr><td><code>jadx</code></td><td>Dekompilasi classes.dex → 4.054 file Java</td></tr>
+      <tr><td><code>apksigner</code></td><td>Ekstraksi sertifikat penandatanganan APK</td></tr>
+      <tr><td>Python 3</td><td>Byte-scan ZIP, dekode XOR <code>int[]</code>, probe HTTP terbatas</td></tr>
+      <tr><td><code>curl.exe</code></td><td>Verifikasi host, CORS, header, file sensitif</td></tr>
+      <tr><td>DNS-over-HTTPS</td><td>Enumerasi A/CNAME, pencarian origin</td></tr>
+      <tr><td>crt.sh / hackertarget</td><td>Certificate transparency &amp; hostsearch</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Tahapan</h3>
+  <ol>
+    <li>Inventaris ZIP &amp; decode manifest.</li>
+    <li>Dekompilasi DEX, ekstraksi seluruh string literal.</li>
+    <li>Byte-scan semua entry APK untuk URL (tidak ditemukan URL backend literal).</li>
+    <li>Identifikasi pola obfuskasi <code>int[]</code> + fungsi dekode <code>vw2.I()</code>, reproduksi di Python.</li>
+    <li>Trace alur <code>Skyzz.api()</code> → <code>h81</code> → <code>s92.i()</code> → URL assembly &amp; header injection.</li>
+    <li>Verifikasi pasif host dan konfigurasi.</li>
+    <li>Pengujian backend aktif terbatas: admin, upload, register, injection, origin IP.</li>
+    <li>Korelasi temuan menjadi attack chain &amp; prioritas perbaikan.</li>
+  </ol>
+
+  <div class="callout warn">
+    <b>Batasan etis</b>
+    Tidak ada flood/spam registrasi sungguhan, brute-force password, eksploitasi upload, modifikasi data destruktif, atau port scan luas. Semua payload bersifat jinak dan jumlah permintaan dibatasi.
+  </div>
+</section>
+
+<!-- ===================== STACK ===================== -->
+<section id="stack">
+  <h2>3. Technology stack</h2>
+  <div class="kv">
+    <div><b>Client</b>Android · Jetpack Compose (Kotlin) · R8 minified</div>
+    <div><b>Transport</b>OkHttp3 + publicsuffix database</div>
+    <div><b>UI Runtime</b>WebView + <code>JavascriptInterface "Skyzz"</code></div>
+    <div><b>Messaging</b>Firebase Cloud Messaging · Installations · Datatransport</div>
+    <div><b>Integrity</b>Google Play Integrity API (client collector)</div>
+    <div><b>Native</b>4 ABI: image_processing_util_jni, graphics.path, surface_util, datastore</div>
+    <div><b>Server</b>PHP 8.5.13 · Cloudflare (NEL, Report-To, cf-cache-status: DYNAMIC)</div>
+    <div><b>Storage</b>3 SharedPreferences: runtime, page_cache, api_cache</div>
+  </div>
+
+  <h3>Skema obfuskasi string (kunci penemuan backend)</h3>
+  <p>Konstanta sensitif tidak disimpan sebagai string, melainkan array <code>int[]</code> di <code>o/vw2.java</code>. Fungsi dekodenya:</p>
+  <pre><code>public static String I(int[] iArr) {
+    StringBuilder sb = new StringBuilder(iArr.length);
+    for (int i = 0; i &lt; iArr.length; i++) {
+        sb.append((char) ((((M[i % 8] ^ N[(i * 3) % 8])
+                    ^ (((i * 29) + 11) &amp; 255)) &amp; 255) ^ iArr[i]));
+    }
+    return sb.toString();
+}
+M = [90,163,25,199,78,146,107,241]
+N = [61,132,226,81,121,11,196,102]</code></pre>
+  <p>Base URL dirakit sebagai <code>I(O) + "://" + I(P)</code> = <code>https://app.septianfr.web.id</code>, lalu endpoint <code>I(Q)</code> = <code>/api/v1</code>.</p>
+</section>
+
+<!-- ===================== SURFACE ===================== -->
+<section id="surface">
+  <h2>4. Attack surface</h2>
+  <h3>Komponen Android</h3>
+  <table>
+    <thead><tr><th>Komponen</th><th>Exported</th><th>Proteksi</th><th>Catatan</th></tr></thead>
+    <tbody>
+      <tr><td><code>com.example.MainActivity</code></td><td>Ya</td><td>Launcher</td><td>Hosting Jetpack Compose</td></tr>
+      <tr><td><code>SkyzzFirebaseMessagingService</code></td><td>Tidak</td><td>—</td><td>Memproses field FCM <code>url</code>, <code>target_page_id</code></td></tr>
+      <tr><td><code>FirebaseInstanceIdReceiver</code></td><td>Ya</td><td><code>c2dm.permission.SEND</code></td><td>Standar</td></tr>
+      <tr><td><code>ProfileInstallReceiver</code></td><td>Ya</td><td><code>android.permission.DUMP</code></td><td>Standar</td></tr>
+      <tr><td>FileProvider / FirebaseInitProvider / InitializationProvider</td><td>Tidak</td><td>—</td><td>Standar</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Metode JS bridge <code>Skyzz</code></h3>
+  <p>
+    <span class="tag">api</span><span class="tag">copy</span><span class="tag">goBack</span><span class="tag">logout</span>
+    <span class="tag">openAccountDeletion</span><span class="tag">openDaget</span><span class="tag">openExternalUrl</span>
+    <span class="tag">openLink</span><span class="tag">openNative</span><span class="tag">openPage</span>
+    <span class="tag">openPermissions</span><span class="tag">openPinSetup</span><span class="tag">openReceipt</span>
+    <span class="tag">pickProfilePhoto</span><span class="tag">pickProof</span><span class="tag">refreshConfig</span>
+    <span class="tag">setRecaptchaPass</span><span class="tag">setSession</span><span class="tag">share</span>
+    <span class="tag">showToast</span><span class="tag">switchTab</span><span class="tag">syncDeviceFcm</span>
+    <span class="tag">verifyTrxPinAndRun</span>
+  </p>
+  <p>Metode paling sensitif: <code>api()</code> (request API dengan Bearer token otomatis), <code>setSession()</code>, <code>verifyTrxPinAndRun()</code>, dan <code>openAccountDeletion()</code>.</p>
+
+  <h3>Permukaan web/admin</h3>
+  <ul>
+    <li><code>/admin/</code> → SPA publik (HTML + 3 file JS) dengan 41 menu.</li>
+    <li><code>/login</code>, <code>/register</code>, <code>/turnstile-gate</code> → halaman publik.</li>
+    <li><code>/api/v1/admin/*</code> → 41 endpoint administrasi, dilindungi 401.</li>
+    <li><code>/api/v1/app/config</code> dan <code>/api/v1/app/health</code> → publik.</li>
+    <li><code>sfrdroid.septianfr.web.id</code> → endpoint POST tanpa autentikasi.</li>
+    <li><code>server.septianfr.web.id</code> → layanan langsung non-Cloudflare di port 8080.</li>
+  </ul>
+
+  <div class="chain">/app/config (server-driven URL + HTML/CSS/JS)
+   ├─ website_url / /pages/{id} ──► WebView ──► JS bridge "Skyzz"
+   │                                   ├─ api() ──► /api/v1/* + Bearer + integrity headers
+   │                                   ├─ setSession() ──► SharedPreferences
+   │                                   └─ openExternalUrl() ──► Intent VIEW
+   ├─ security_risk ──► decision block/allow ──► client UI
+   └─ features ──► flag PIN / biometrik / Turnstile / reCAPTCHA / Play Integrity</div>
+</section>
+
+<!-- ===================== ENDPOINTS ===================== -->
+<section id="endpoints">
+  <h2>5. Inventory endpoint</h2>
+  <p>Base: <code>https://app.septianfr.web.id/api/v1</code>. Method bersifat dinamis untuk endpoint yang dipanggil dari JS bridge, sehingga tidak hardcode di DEX.</p>
+
+  <table>
+    <thead><tr><th>#</th><th>Path</th><th>Fungsi</th><th>Sumber</th><th>Status uji</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td><code>/app/config</code></td><td>Konfigurasi &amp; security_risk</td><td><code>vw2.S</code></td><td><span class="badge b-ok">GET 200</span></td></tr>
+      <tr><td>2</td><td><code>/auth/login</code></td><td>Login member</td><td><code>vw2.g0</code></td><td>Pending</td></tr>
+      <tr><td>3</td><td><code>/auth/register</code></td><td>Registrasi</td><td><code>vw2.h0</code></td><td><span class="badge b-info">Probe 3x</span></td></tr>
+      <tr><td>4</td><td><code>/auth/google</code></td><td>Login Google</td><td><code>vw2.i0</code></td><td>Pending</td></tr>
+      <tr><td>5</td><td><code>/auth/logout</code></td><td>Logout</td><td><code>vw2.j0</code></td><td>Pending</td></tr>
+      <tr><td>6</td><td><code>/auth/refresh</code></td><td>Refresh token</td><td><code>vw2.W</code></td><td>Pending</td></tr>
+      <tr><td>7</td><td><code>/auth/pin</code></td><td>PIN aplikasi</td><td><code>vw2.l0</code></td><td>Pending</td></tr>
+      <tr><td>8</td><td><code>/auth/verify-pin</code></td><td>Verifikasi PIN</td><td><code>vw2.m0</code></td><td>Pending</td></tr>
+      <tr><td>9</td><td><code>/auth/account-deletion</code></td><td>Hapus akun</td><td><code>vw2.k0</code></td><td>Pending</td></tr>
+      <tr><td>10</td><td><code>/auth/appeal</code></td><td>Banding akun</td><td><code>vw2.n0</code></td><td>Pending</td></tr>
+      <tr><td>11</td><td><code>/device/fcm-token</code></td><td>Sync FCM</td><td><code>vw2.U</code></td><td>Pending</td></tr>
+      <tr><td>12</td><td><code>/notifications/pending</code></td><td>Notifikasi pending</td><td><code>vw2.V</code></td><td>Pending</td></tr>
+      <tr><td>13</td><td><code>/deeplinks/resolve</code></td><td>Resolusi deep link</td><td><code>vw2.p0</code></td><td>Pending (SSRF)</td></tr>
+      <tr><td>14</td><td><code>/pages/</code></td><td>Halaman dinamis WebView</td><td><code>vw2.T</code></td><td>Pending (XSS)</td></tr>
+      <tr><td>15</td><td><code>/security/challenge</code></td><td>Challenge integritas</td><td><code>vw2.X</code></td><td>Pending</td></tr>
+      <tr><td>16</td><td><code>/payments</code></td><td>Transaksi</td><td><code>vw2.c0</code></td><td>Pending</td></tr>
+      <tr><td>17</td><td><code>/payments/gateways</code></td><td>Gateway pembayaran</td><td><code>vw2.q0</code></td><td>Pending</td></tr>
+      <tr><td>18</td><td><code>/payments/motazr</code></td><td>Motazr</td><td><code>vw2.d0</code></td><td>Pending</td></tr>
+      <tr><td>19</td><td><code>/payments/motazr-pay</code></td><td>Motazr Pay</td><td><code>vw2.r0</code></td><td>Pending</td></tr>
+      <tr><td>20</td><td><code>/open/motazr-pay-return</code></td><td>Return URL</td><td><code>vw2.v0</code></td><td>Pending</td></tr>
+      <tr><td>21</td><td><code>/payment-methods</code></td><td>Metode pembayaran</td><td><code>vw2.e0</code></td><td>Pending</td></tr>
+      <tr><td>22</td><td><code>/qris/inquiry</code></td><td>Inquiry QRIS</td><td><code>vw2.s0</code></td><td>Pending</td></tr>
+      <tr><td>23</td><td><code>/qris/pay</code></td><td>Bayar QRIS</td><td><code>vw2.t0</code></td><td>Pending</td></tr>
+      <tr><td>24</td><td><code>/qris/transfers</code></td><td>Transfer QRIS</td><td><code>vw2.u0</code></td><td>Pending</td></tr>
+      <tr><td>25</td><td><code>/wallet/history</code></td><td>Riwayat saldo</td><td><code>vw2.Z</code></td><td>Pending</td></tr>
+      <tr><td>26</td><td><code>/wallet/topup</code></td><td>Top up</td><td><code>vw2.a0</code></td><td>Pending</td></tr>
+      <tr><td>27</td><td><code>/wallet/topups</code></td><td>Daftar top up</td><td><code>vw2.b0</code></td><td>Pending</td></tr>
+      <tr><td>28</td><td><code>/transactions</code></td><td>Transaksi</td><td><code>vw2.Y</code></td><td>Pending</td></tr>
+      <tr><td>29</td><td><code>/points/convert</code></td><td>Konversi poin</td><td><code>vw2.o0</code></td><td>Pending</td></tr>
+      <tr><td>30</td><td><code>/daget</code></td><td>Fitur Daget</td><td><code>vw2.f0</code></td><td>Pending</td></tr>
+      <tr><td>31</td><td><code>/{resource}/status</code></td><td>Status resource</td><td><code>vw2.c0</code></td><td>Pending</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Endpoint admin (dari JS, prefix <code>/api/v1</code>)</h3>
+  <p>
+    <code>/admin/bootstrap</code>, <code>/admin/login</code>, <code>/admin/logout</code>,
+    <code>/admin/cache/bump</code>, <code>/admin/admins/</code>, <code>/admin/users/</code>,
+    <code>/admin/pages/</code>, <code>/admin/navigation/</code>, <code>/admin/deeplinks/</code>,
+    <code>/admin/announcements/</code>, <code>/admin/dagets/</code>, <code>/admin/categories/</code>,
+    <code>/admin/products/</code>, <code>/admin/products/bulk-add</code>,
+    <code>/admin/payment-methods/</code>, <code>/admin/payment-methods/upload-qris</code>,
+    <code>/admin/memberships/</code>, <code>/admin/providers/save</code>,
+    <code>/admin/providers/digiflazz/sync</code>, <code>/admin/providers/okeconnect/sync</code>,
+    <code>/admin/points/adjust</code>, <code>/admin/wallets/adjust</code>,
+    <code>/admin/motazr/test</code>, <code>/admin/motazr-pay/test</code>,
+    <code>/admin/motazr-pay/test-disbursement</code>, <code>/admin/motazr-pay/config-check</code>,
+    <code>/admin/settings/save</code>, <code>/admin/tokens/rotate</code>,
+    <code>/admin/notifications/send</code>, <code>/admin/logs/clear</code>,
+    <code>/admin/system-diagnostics</code>, <code>/admin/versions/save</code>,
+    <code>/admin/backup/export</code>.
+  </p>
+</section>
+
+<!-- ===================== ANDROID ===================== -->
+<section id="android">
+  <h2>6. Analisis Android</h2>
+
+  <h3>Konfigurasi WebView</h3>
+  <pre><code>settings.setJavaScriptEnabled(true);
+settings.setDomStorageEnabled(true);
+settings.setAllowFileAccess(false);          // baik
+settings.setAllowContentAccess(false);       // baik
+settings.setAllowFileAccessFromFileURLs(false);
+settings.setAllowUniversalAccessFromFileURLs(false);
+settings.setMixedContentMode(1);             // COMPATIBILITY_MODE
+webView.addJavascriptInterface(new u92(im0Var), "Skyzz");</code></pre>
+  <p><code>o/hm0.shouldOverrideUrlLoading</code> membatasi navigasi keluar host, dengan allowlist: <code>challenges.cloudflare.com</code>, <code>google.com</code>, <code>gstatic.com</code>, <code>recaptcha.net</code>.</p>
+
+  <h3>Penyimpanan lokal</h3>
+  <table>
+    <thead><tr><th>SharedPreferences</th><th>Isi</th><th>Proteksi</th></tr></thead>
+    <tbody>
+      <tr><td><code>skyzz_pedia_runtime</code></td><td><code>access_token</code>, <code>refresh_token</code>, <code>fcm_token</code>, <code>device_uuid</code>, <code>recaptcha_pass_token</code></td><td><span class="badge b-medium">Plaintext</span></td></tr>
+      <tr><td><code>skyzz_pedia_page_cache</code></td><td>Halaman HTML WebView</td><td><span class="badge b-medium">Plaintext</span></td></tr>
+      <tr><td><code>skyzz_pedia_api_cache</code></td><td>Response API</td><td>AES/GCM, kunci dari <code>device_uuid</code></td></tr>
+    </tbody>
+  </table>
+  <pre><code>AES key = SHA256( "app.septianfr.web.id" | sum(M) | device_uuid | sum(N) )
+device_uuid = "AND-" + SHA256(AndroidID | package).toUpperCase()</code></pre>
+
+  <h3>Anti-tamper client</h3>
+  <p><code>o/b42.a(Context)</code> mengumpulkan: root, test-keys, debugger, hooking, VPN/proxy, MITM cert, emulator, non-Play-Store, signature SHA256, ZIP signature SHA256, APK source path, tracer pid, installer, Play Integrity token/challenge/request hash. Semua dikirim sebagai header pada setiap request API.</p>
+
+  <div class="callout good">
+    <b>Observasi positif Android</b>
+    Tidak ada JWT, AWS/GCP/Stripe/Slack/GitHub key, atau password hardcoded. Site key reCAPTCHA/Turnstile bersifat publik by design. <code>allowBackup=false</code>, <code>usesCleartextTraffic=false</code>, file access WebView dinonaktifkan, tidak ada <code>setWebContentsDebuggingEnabled(true)</code>.
+  </div>
+</section>
+
+<!-- ===================== TRAFFIC ===================== -->
+<section id="traffic">
+  <h2>7. Analisis traffic</h2>
+  <p>Permintaan pasif: <code>GET https://app.septianfr.web.id/api/v1/app/config</code> → 200 JSON. Respons menyertakan:</p>
+  <ul>
+    <li><code>website_url</code>, <code>privacy_policy_url</code>, <code>terms_url</code>, <code>account_deletion_url</code>, <code>turnstile_gate_url</code>, <code>download_url</code> — semuanya server-controlled.</li>
+    <li><code>features</code>: Turnstile aktif, reCAPTCHA v3 aktif (score 0.8), PIN/biometrik aktif, <code>strict_register_play_integrity: false</code>.</li>
+    <li><code>security_risk</code> untuk request tanpa header: <code>decision: block</code>, <code>risk_score: 100</code>, <code>triggers: ["signature_missing"]</code>, <code>integrity_verdict: not_configured</code>, <code>play_integrity_project_number: 0</code>.</li>
+    <li><code>navigation</code> &amp; <code>pages_index</code> — 5 tab utama + halaman dinamis.</li>
+  </ul>
+
+  <h3>Header keamanan yang teramati</h3>
+  <table>
+    <thead><tr><th>Header</th><th>Nilai / status</th></tr></thead>
+    <tbody>
+      <tr><td><code>x-content-type-options</code></td><td>nosniff ✅</td></tr>
+      <tr><td><code>referrer-policy</code></td><td>strict-origin-when-cross-origin ✅</td></tr>
+      <tr><td><code>x-xss-protection</code></td><td>1; mode=block ✅</td></tr>
+      <tr><td><code>access-control-allow-origin</code></td><td>Tidak ada; tidak mereflect <code>Origin: https://evil.example.com</code> ✅</td></tr>
+      <tr><td><code>Content-Security-Policy</code></td><td>Tidak terlihat ⚠️</td></tr>
+      <tr><td><code>Strict-Transport-Security</code></td><td>Tidak terlihat ⚠️</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout warn">
+    <b>Catatan</b>
+    Endpoint <code>/app/config</code> tetap mengembalikan konfigurasi lengkap meski <code>security_risk.decision = block</code>. Artinya keputusan blokir dikirim ke client; enforcement di endpoint lain belum diverifikasi tanpa akun uji.
+  </div>
+</section>
+
+<!-- ===================== BACKEND ===================== -->
+<section id="backend">
+  <h2>8. Pengujian backend (sesi kedua)</h2>
+
+  <h3>8.1 Pencarian origin IP</h3>
+  <table>
+    <thead><tr><th>Sumber</th><th>Hasil</th></tr></thead>
+    <tbody>
+      <tr><td>A record <code>app.septianfr.web.id</code></td><td><code>104.21.26.248</code>, <code>172.67.139.175</code> (Cloudflare)</td></tr>
+      <tr><td>crt.sh</td><td>Hanya wildcard <code>*.septianfr.web.id</code> + <code>www</code></td></tr>
+      <tr><td>hackertarget hostsearch</td><td><code>app</code>, <code>download</code>, <code>panel</code>, <code>sfrdroid</code>, <code>www</code> — semua Cloudflare</td></tr>
+      <tr><td>ViewDNS / Robtex / WhoisFreaks / OTX</td><td>403 / butuh login / kosong — tidak ada histori</td></tr>
+      <tr><td>DNS brute 60 nama</td><td><code>server.septianfr.web.id</code> → CNAME <code>basic-3.alstore.space</code> → <code>163.128.212.67</code></td></tr>
+    </tbody>
+  </table>
+  <p>IP <code>163.128.212.67</code> hanya merespon di <strong>port 8080/HTTPS</strong> dengan <code>401 Bearer</code> dan header:</p>
+  <pre><code>Access-Control-Allow-Origin: https://panel.alstore.space
+Access-Control-Allow-Credentials: true
+Www-Authenticate: Bearer
+X-Request-Id: fb003991-3ebe-4a4a-99b1-c6d4f4aea0d5</code></pre>
+  <p>Ini adalah layanan langsung dari zona DNS target, tetapi <strong>bukan</strong> origin PHP Skyzz Pedia (stack berbeda). Origin PHP tidak berhasil diidentifikasi.</p>
+
+  <h3>8.2 Rantai anti-abuse registrasi</h3>
+  <table>
+    <thead><tr><th>Permintaan</th><th>Respons</th><th>Kesimpulan</th></tr></thead>
+    <tbody>
+      <tr><td>POST register tanpa <code>X-Request-Timestamp</code>/<code>Nonce</code></td><td><code>400 REPLAY_HEADERS_MISSING</code></td><td>Anti-replay aktif</td></tr>
+      <tr><td>+ anti-replay, tanpa signature</td><td><code>403 SECURITY_POLICY_BLOCKED / signature_missing</code></td><td>Signature gate aktif</td></tr>
+      <tr><td>+ signature valid</td><td><code>403 TURNSTILE_GATE_REQUIRED</code></td><td>Gate Turnstile aktif</td></tr>
+      <tr><td>POST gate dengan token kosong</td><td><code>422 TURNSTILE_FAILED</code></td><td>Token asli diverifikasi server</td></tr>
+    </tbody>
+  </table>
+  <p>Tidak ada akun yang berhasil dibuat; tidak ada spam sungguhan yang saya lakukan.</p>
+
+  <h3>8.3 Admin dashboard</h3>
+  <ul>
+    <li><code>/admin/</code> → 200, SPA dengan 41 menu; JS dapat dibaca tanpa auth (<code>admin-core.js</code>, <code>admin-commerce.js</code>, <code>admin-system.js</code>).</li>
+    <li><code>/api/v1/admin/bootstrap</code>, <code>/backup/export</code>, <code>/system-diagnostics</code>, <code>/payment-methods/upload-qris</code> → <strong>401 ADMIN_AUTH_REQUIRED</strong>.</li>
+    <li>Login admin dengan marker SQLi → <code>401 INVALID_ADMIN_CREDS</code>, tidak ada bypass.</li>
+    <li>File sensitif <code>.env</code>, <code>.git/config</code>, <code>backup.sql</code>, <code>storage/</code>, <code>uploads/</code> → <strong>403</strong>.</li>
+  </ul>
+
+  <h3>8.4 Upload file</h3>
+  <ul>
+    <li>User: <code>POST /transactions/{refId}/proof</code> dan <code>/wallet/topup/{id}/proof</code> — multipart, butuh <code>Bearer Member</code>; tidak diuji.</li>
+    <li>Admin: <code>POST /api/v1/admin/payment-methods/upload-qris</code> — tanpa auth → 401 (kontrol aktif).</li>
+    <li>Tidak ada upload publik yang dapat disalahgunakan pada pengujian ini.</li>
+  </ul>
+
+  <h3>8.5 Injection (non-destruktif)</h3>
+  <ul>
+    <li><code>/api/v1/products?q=' OR '1'='1</code> → 200 <code>data: []</code>, tanpa error SQL.</li>
+    <li><code>/api/v1/categories?q=' OR '1'='1</code> → 200 daftar normal.</li>
+    <li><code>/api/v1/app/config?debug=1&amp;__proto__=x</code> → 200 config normal.</li>
+    <li>Tidak ada bukti SQLi/prototype pollution; ini <strong>bukan</strong> pembuktian bahwa endpoint aman.</li>
+  </ul>
+<h4>Analisis dekripsi <code>ENC_V1:</code></h4>
+    <p>Algoritma diperoleh dari source publik <code>github.com/septianofc/SFR-Droid</code> → <code>EncryptionHelper.kt</code>: <strong>AES-256-CBC/PKCS7</strong>, <code>key = SHA256(secret_key)</code>, IV 16 byte acak, format <code>ENC_V1:&lt;iv_b64&gt;:&lt;ct_b64&gt;</code>.</p>
+    <p><code>secret_key</code> adalah kunci yang diatur pengguna di aplikasi SFR Droid (32 hex dari <code>SecureRandom</code>), tersimpan di perangkat pengirim. Upaya 236 kandidat kunci, kunci turunan-IV, seluruh 1843 string di <code>data.json</code>, dan pola 32-hex <strong>semua gagal</strong>. Tanpa kunci tersebut, dekripsi AES-256 tidak memungkinkan.</p>
+    <p>Skrip siap pakai: <code>decrypt_sfrdroid.py</code> (sudah diverifikasi round-trip). Perintah: <code>python decrypt_sfrdroid.py &lt;secret_key&gt; sfrdroid_data.json hasil.json</code>.</p>
+    <div class='callout warn'><b>Temuan tambahan</b> Seluruh source backend &amp; Android — termasuk controller, migrasi DB, workflow CI, dan dokumentasi API — tersedia publik di GitHub <code>septianofc/skyzzpedia</code> dan <code>septianofc/SFR-Droid</code>.</div>
+</section>
+
+<!-- ===================== FINDINGS ===================== -->
+<section id="findings">
+  <h2>9. Temuan lengkap</h2>
+
+  <div class="finding high">
+    <div class="fh"><strong>A-01 — Kredensial Super Admin default terekspos di source publik</strong><span class="badge b-high">CRITICAL</span><span class="badge b-ok">CONFIRMED</span></div>
+    <div class="kv"><div><b>Source</b><code>hosting/database/schema.sql:837</code></div><div><b>Login</b><code>admin</code> / <code>SkyzzAdmin2026!</code></div><div><b>Hasil</b>200 + token <code>super_admin</code></div></div>
+    <p>Repo GitHub <code>septianofc/skyzzpedia</code> bersifat publik dan <code>schema.sql</code> menuliskan password admin secara eksplisit di komentar. Password tersebut <strong>masih aktif</strong> di server: <code>POST /api/v1/admin/login</code> mengembalikan 200 dengan token &amp; CSRF, lalu <code>GET /api/v1/admin/bootstrap</code> mengembalikan seluruh data (users, transaksi, saldo, device, sesi, log) sebesar 202 KB.</p>
+    <p>Login admin sendiri sudah paranoid (SQL parameterized, <code>password_verify</code>, token HMAC 40 byte, expiry, rate limit 15/menit) — tidak ada auth bypass teknis. Masalahnya murni kredensial default yang tidak diganti.</p>
+    <p><b>Dampak:</b> akses Super Admin penuh — ubah saldo/poin, suspend/hapus user, kirim notifikasi, rotate token, publish halaman, buat admin baru.</p>
+    <p><b>Perbaikan segera:</b> ganti password, hapus seed/komentar dari repo, paksa ganti password pada login pertama, audit admin log, dan private-kan repo.</p>
+  </div>
+
+  <div class="finding high">
+    <div class="fh"><strong>A-03 — Secret plaintext terekspos lewat backup admin</strong><span class="badge b-high">CRITICAL</span><span class="badge b-ok">CONFIRMED</span></div>
+    <p>Rantai: kredensial admin default (A-01) → <code>GET /api/v1/admin/backup/export</code> → SQL dump 98,5 KB berisi <code>app_settings</code> dengan secret plaintext: <code>motazr_api_key</code> (64), <code>motazr_webhook_secret</code> (54), <code>motazr_pay_api_key</code> (64), <code>motazr_pay_disbursement_api_key</code> (64), <code>turnstile_secret_key</code> (35), <code>recaptcha_v3_secret_key</code> (40), <code>google_web_client_id</code> (72), dan <code>fcm_service_account_json</code> (2456 karakter, memuat private key Google). Nilai sengaja tidak ditampilkan.</p>
+    <p><b>Kredensial H2H</b> (<code>api_key_or_sign</code>, <code>pin</code>, <code>password_val</code>, <code>webhook_secret</code> di tabel <code>providers</code>) <strong>tidak</strong> muncul di bootstrap maupun backup — tidak ada endpoint GET yang mengembalikannya. Detail &amp; prioritas rotasi: <code>credential-exposure.md</code>.</p>
+  </div>
+
+<div class="finding info">
+    <div class="fh"><strong>A-02 — Upload PHP / RCE tidak feasible</strong><span class="badge b-ok">CONFIRMED</span></div>
+    <p>Audit seluruh <code>hosting/**/*.php</code>: tidak ada <code>eval</code>, <code>assert</code>, <code>include $var</code>, dynamic dispatch, atau endpoint file-write dengan nama file dari user. <code>Security::saveUploadedImage()</code> memakai <code>finfo</code> + allowlist jpg/png/webp, nama file random, <code>realpath</code> check, dan <code>uploads/.htaccess</code> mematikan <code>php_flag engine off</code> serta menolak extensi script. Polyglot PNG+PHP ditolak 403 oleh Cloudflare WAF.</p>
+    <p>Upaya bypass lanjutan (detail: <code>rce-bypass-attempts.md</code>): polyglot PNG dengan short-tag <code>&lt;?= ?&gt;</code> <strong>berhasil diunggah</strong> (<code>/uploads/qris/20261211_102116_43fbf5e324594ac0.png</code>) tetapi GET menampilkan byte mentah — PHP <strong>tidak dieksekusi</strong>. Path-info <code>/x.php</code> dan <code>/index.php</code> → 404. HTTP PUT → 404. Custom page / shortcode / theme / settings hanya menulis DB, tidak ada <code>eval</code>/<code>include</code> dinamis.</p>
+    <p>Upload gambar resmi <strong>berhasil</strong> diuji: <code>/uploads/qris/20261211_101511_cd7445f1be44c83a.png</code> (70 byte, <code>image/png</code>) — bagian 8.4 selesai. Detail: <code>admin-access-and-upload.md</code>.</p>
+  </div>
+
+  <div class="finding high">
+    <div class="fh"><strong>B-01 — Tulis &amp; baca data tanpa autentikasi di <code>sfrdroid</code></strong><span class="badge b-high">HIGH</span><span class="badge b-ok">CONFIRMED</span></div>
+    <div class="kv"><div><b>Endpoint</b>POST https://sfrdroid.septianfr.web.id/</div><div><b>Dampak</b>Spam data + kebocoran lintas-user</div><div><b>Bukti</b>2 POST jinak, 1100 record</div></div>
+    <p><code>GET</code> menghasilkan 405. <code>POST {}</code> menghasilkan 200 dengan <code>total_records: 1099</code>. <code>POST</code> dengan marker jinak menghasilkan <code>total_records: 1100</code>, marker muncul di <code>received</code> <em>dan</em> di seluruh daftar <code>data</code>. Respons ≈ 838.565 karakter, mengembalikan semua record tanpa paginasi, termasuk 745 record <code>encrypted: true</code> berformat <code>ENC_V1:</code> sejak 2026-10-29.</p>
+    <p><b>Rekomendasi:</b> autentikasi + otorisasi, paginasi, jangan kembalikan record milik pengirim lain, batasi ukuran/frekuensi, rate limiting, audit kepemilikan data.</p>
+
+    <h4>Bukti terperinci (B-01)</h4>
+    <p>File bukti: <code>sfrdroid_resp.json</code> (862.894 byte), hasil dari dua POST jinak. Endpoint ini ternyata adalah <strong>log penyadap notifikasi Android</strong>, bukan sekadar colokan data.</p>
+    <table>
+      <thead><tr><th>Aspek</th><th>Bukti teramati</th></tr></thead>
+      <tbody>
+        <tr><td>Respons</td><td><code>status: success</code>, <code>code: 200</code>, <code>total_records: 1100</code>, <code>data: 1100</code> (tanpa paginasi)</td></tr>
+        <tr><td>Ukuran</td><td>838.565 karakter per respons</td></tr>
+        <tr><td>Rentang waktu</td><td>2026-10-29T06:48:50Z → 2026-12-11T02:21:40Z (43 hari)</td></tr>
+        <tr><td>Komposisi</td><td>1099 objek + 1 array; <strong>745</strong> ber-<code>encrypted: true</code> dengan format <code>ENC_V1:</code>; 354 plaintext</td></tr>
+        <tr><td>Aplikasi sumber</td><td>Telegram <strong>294</strong> (<code>org.telegram.messenger</code>), WhatsApp <strong>31</strong> (<code>com.whatsapp</code>), SFR Droid <strong>24</strong></td></tr>
+        <tr><td>Jenis event</td><td><code>notification</code> 325, <code>heartbeat</code> 19, <code>test</code> 5</td></tr>
+        <tr><td>Field dominan</td><td><code>timestamp</code> 1094; <code>event</code>, <code>app</code>, <code>package</code>, <code>title</code>, <code>message</code>, <code>key</code>, <code>id</code> masing-masing 325</td></tr>
+        <tr><td>Tautan di pesan</td><td>19 URL unik; host antara lain <code>t.me</code>, <code>whatsapp.com</code>, <code>webdigitalku.web.id</code>, <code>kiospedia.web.id</code>, <code>afortuna.id</code>, <code>amientopup.biz.id</code>, <code>elvorapoint.my.id</code>, dll.</td></tr>
+        <tr><td>Pola angka</td><td>80 pesan mengandung runcitan 4 digit (11 unik); tidak ada keyword OTP/verifikasi</td></tr>
+        <tr><td>Pola rahasia</td><td><strong>0</strong> JWT, 0 <code>AKIA</code>, 0 <code>AIza</code>, 0 <code>Bearer</code>, 0 email → bukan kebocoran kredensial</td></tr>
+      </tbody>
+    </table>
+    <p><b>Bukti tulis + baca lintas-user:</b></p>
+    <pre><code>POST https://sfrdroid.septianfr.web.id/
+{"test_marker":"PENTEST_BOUNDED_20261211","note":"authorized bounded probe"}
+
+HTTP 200
+received  : {"id":"post_6b1b5e34094d95.40923501",
+             "created_at":"2026-12-11T02:21:40+00:00",
+             "method":"POST",
+             "data":{"test_marker":"PENTEST_BOUNDED_20261211",
+                     "note":"authorized bounded probe"}}
+total_records: 1099 -> 1100
+marker ditemukan: 1 record, di dalam array "data" bersama 1099 record milik pihak lain</code></pre>
+    <p>Nilai <code>title</code>/<code>message</code>/<code>key</code> milik pihak lain sengaja <strong>tidak</strong> saya tampilkan apa adanya; hanya panjang, tipe, dan jumlah yang saya laporkan. Kesimpulan: kebocoran ini adalah <strong>konten notifikasi privat</strong> (identitas pengirim, cuplikan pesan, tautan, dan 745 payload terenkripsi), bukan kredensial.</p>
+
+    <h4>Eskalasi B-01 — unggah file nyata (bukti)</h4>
+    <p>Karena endpoint ini menerima JSON arbitrer, saya berhasil mengunggah dua file jinak sebagai base64 lalu mengunduhnya lagi dari dump:</p>
+    <pre><code>POST https://sfrdroid.septianfr.web.id/
+{"file_upload_test":{"filename":"bounded-probe.txt","content_type":"text/plain",
+ "size":73,"sha256":"6dfec424f87653eff75d4d1ac5a9fbfb0e583f18865e753671b29b19e14f3cf5",
+ "data_base64":"...","note":"authorized bounded upload probe"}}
+
+→ 200 success · id post_6b1b64547bf195.76915507 · total_records 1103
+
+POST file PNG 70 bytes → id post_6b1b6455c15e85.48083952 · total_records 1104
+
+Verifikasi dari POST kosong:
+  filename  bounded-probe.txt / bounded-probe.png
+  SHA-256   cocok (MATCH True) untuk kedua file
+  preview   "PENTEST-BOUNDED-FILE-20261211..." dan \x89PNG\r\n\x1a\n...</code></pre>
+    <p><b>Catatan:</b> ini adalah unggah file melalui endpoint data terbuka (B-01), <strong>bukan</strong> melalui fitur upload resmi. Endpoint upload resmi (<code>/api/v1/admin/payment-methods/upload-qris</code> dan <code>/transactions/{refId}/proof</code>) tetap menolak tanpa sesi admin/member.</p>
+
+    <h4>Lokasi penyimpanan &amp; feasibility RCE</h4>
+    <div class="callout danger">
+      <b>Temuan baru: file penyimpanan terbuka</b>
+      <code>GET https://sfrdroid.septianfr.web.id/data.json</code> → <strong>200</strong>, <code>application/json</code>, 801.320 byte, <strong>1107 record</strong>. Seluruh database dapat diunduh tanpa POST sama sekali. File ini adalah satu-satunya tempat data "terupload" disimpan.
+    </div>
+    <table>
+      <thead><tr><th>Pertanyaan</th><th>Jawaban berdasarkan bukti</th></tr></thead>
+      <tbody>
+        <tr><td>Apakah file ditulis ke disk?</td><td><strong>Tidak.</strong> Data hanya menjadi nilai string di dalam <code>data.json</code>. File base64 saya muncul sebagai field <code>file_upload_test.data_base64</code>, bukan sebagai file di web root.</td></tr>
+        <tr><td>Apakah multipart diproses?</td><td><strong>Tidak.</strong> POST multipart dengan file PHP jinak menghasilkan <code>received.data = {"file": ""}</code>; byte file dibuang seluruhnya.</td></tr>
+        <tr><td>Apakah ada direktori upload?</td><td><strong>Tidak ditemukan.</strong> <code>/uploads/</code>, <code>/files/</code>, <code>/storage/</code>, <code>/post_&lt;id&gt;</code>, <code>/bounded-probe.php</code>, <code>/bounded-probe.txt</code> → 404.</td></tr>
+        <tr><td>Apakah PHP bisa dijalankan?</td><td><strong>Tidak bisa dibuktikan, dan sangat kecil kemungkinannya.</strong> <code>data.json</code> dilayani sebagai <code>application/json</code>, bukan dieksekusi; tidak ada mekanisme yang menulis file .php ke web root.</td></tr>
+        <tr><td>Dimana file "tersimpan"?</td><td>Di dalam <code>https://sfrdroid.septianfr.web.id/data.json</code> — satu file JSON statis yang bisa diunduh siapa pun.</td></tr>
+      </tbody>
+    </table>
+    <p>File pendukung: <code>sfrdroid_data.json</code> (copy lokal dari <code>/data.json</code>). Rekomendasi tambahan: <code>data.json</code> wajib dipindahkan ke luar web root atau dilindungi, dan akses tulis dibatasi.</p>
+  </div>
+
+  <div class="finding high">
+    <div class="fh"><strong>F-02 — JS bridge <code>Skyzz</code> privileged tanpa origin binding</strong><span class="badge b-high">HIGH</span><span class="badge b-info">POTENTIAL</span></div>
+    <div class="kv"><div><b>Komponen</b><code>o/y30.java</code>, <code>o/u92.java</code></div><div><b>Metode</b>23 <code>@JavascriptInterface</code></div><div><b>Prasyarat</b>XSS / config manipulation</div></div>
+    <p>Bridge tidak memeriksa origin saat dipanggil. Halaman WebView adalah HTML/CSS/JS dinamis dari server. Jika JS attacker-controlled berhasil berjalan, <code>Skyzz.api()</code> dapat memanggil API dengan Bearer token otomatis, <code>setSession()</code> menulis token, <code>verifyTrxPinAndRun()</code> memicu verifikasi PIN.</p>
+    <p><b>Rekomendasi:</b> hapus <code>api()</code> generik, ganti method eksplisit per aksi; validasi origin; CSP ketat pada halaman; minimumkan metode bridge.</p>
+  </div>
+
+  <div class="finding medium">
+    <div class="fh"><strong>B-02 — Signature anti-tamper dapat direplay dari APK publik</strong><span class="badge b-medium">MEDIUM</span><span class="badge b-ok">CONFIRMED</span></div>
+    <div class="kv"><div><b>Nilai</b>SHA-256 sertifikat, format <code>80:9d:...:c2</code></div><div><b>Hasil</b>Gate signature lolos, lanjut ke Turnstile</div><div><b>Sumber</b><code>apksigner --print-certs</code></div></div>
+    <p>Server menolak format hex tanpa <code>:</code>, uppercase hex, dan base64 sebagai <code>signature_spoofed, signature_mismatch</code>, tetapi menerima format colon-separated (huruf kecil maupun kapital). Nilai ini sepenuhnya dapat dihitung dari APK publik.</p>
+    <p><b>Rekomendasi:</b> gunakan Play Integrity server-side + attestation + binding ke nonce; jangan jadikan hash statis satu-satunya sinyal.</p>
+  </div>
+
+  <div class="finding medium">
+    <div class="fh"><strong>B-03 — Subdomain tidak terproksi ke layanan pihak ketiga</strong><span class="badge b-medium">MEDIUM</span><span class="badge b-ok">CONFIRMED</span></div>
+    <p><code>server.septianfr.web.id</code> → CNAME <code>basic-3.alstore.space</code> → <code>163.128.212.67:8080</code>. Port 80/443 tertutup; port 8080 HTTPS merespon 401 Bearer dengan <code>Access-Control-Allow-Origin: https://panel.alstore.space</code> dan <code>Access-Control-Allow-Credentials: true</code>.</p>
+    <p><b>Rekomendasi:</b> audit kepemilikan subdomain, proxy melalui Cloudflare, terapkan Authenticated Origin Pull / allowlist IP Cloudflare.</p>
+  </div>
+
+  <div class="finding medium">
+    <div class="fh"><strong>F-03 — Token plaintext di SharedPreferences</strong><span class="badge b-medium">MEDIUM</span><span class="badge b-ok">CONFIRMED</span></div>
+    <p><code>skyzz_pedia_runtime</code> menyimpan <code>access_token</code>, <code>refresh_token</code>, <code>fcm_token</code>, <code>recaptcha_pass_token</code>, <code>device_uuid</code> tanpa enkripsi. Perangkat rooted/forensik dapat membaca token dan melakukan replay.</p>
+    <p><b>Rekomendasi:</b> Android Keystore + EncryptedSharedPreferences, rotasi token, hapus saat logout.</p>
+  </div>
+
+  <div class="finding medium">
+    <div class="fh"><strong>F-04 — Kunci enkripsi cache API bukan rahasia</strong><span class="badge b-medium">MEDIUM</span><span class="badge b-ok">CONFIRMED</span></div>
+    <p>Kunci AES-GCM = SHA256(host | konstanta | <code>device_uuid</code> | konstanta). <code>device_uuid</code> dikirim sebagai header <code>X-Device-Uuid</code>. Siapa pun yang mengetahui nilai tersebut dapat mendekripsi response cache.</p>
+    <p><b>Rekomendasi:</b> kunci hardware-backed dari Android Keystore.</p>
+  </div>
+
+  <div class="finding medium">
+    <div class="fh"><strong>F-05 — Tidak ada certificate pinning</strong><span class="badge b-medium">MEDIUM</span><span class="badge b-ok">CONFIRMED</span></div>
+    <p>Tidak ada <code>network_security_config.xml</code> maupun sertifikat pin. Deteksi MITM bersifat client-side dan dapat di-hook. Server memblokir request tanpa signature, tetapi ini bukan pengganti pinning.</p>
+    <p><b>Rekomendasi:</b> pinning dengan backup pin + <code>cleartextTrafficPermitted=false</code>.</p>
+  </div>
+
+  <div class="finding medium">
+    <div class="fh"><strong>F-06 — Play Integrity belum diverifikasi server</strong><span class="badge b-medium">MEDIUM</span><span class="badge b-ok">CONFIRMED</span></div>
+    <p>Client mengirim <code>X-Play-Integrity-Token</code>, <code>X-Integrity-Challenge</code>, <code>X-Integrity-Request-Hash</code>, tetapi config live menunjukkan <code>play_integrity_project_number: 0</code>, <code>integrity_verdict: not_configured</code>, <code>strict_register_play_integrity: false</code>.</p>
+    <p><b>Rekomendasi:</b> verifikasi token di server, binding ke request hash &amp; nonce, tolak verdict yang tidak memenuhi syarat untuk aksi sensitif.</p>
+  </div>
+
+  <div class="finding low">
+    <div class="fh"><strong>F-07 — Mixed content compatibility mode</strong><span class="badge b-low">LOW</span><span class="badge b-ok">CONFIRMED</span></div>
+    <p><code>setMixedContentMode(1)</code> pada WebView pembayaran mengizinkan sebagian subresource HTTP.</p>
+    <p><b>Rekomendasi:</b> <code>MIXED_CONTENT_NEVER_ALLOW</code> (nilai 2).</p>
+  </div>
+
+  <div class="finding info">
+    <div class="fh"><strong>F-08 / F-09 — FCM URL &amp; advisory risk decision</strong><span class="badge b-info">UNVERIFIED</span></div>
+    <p>Payload FCM <code>data["url"]</code> diteruskan ke layer WebView; <code>openExternalUrl</code> sudah membatasi skema ke <code>https://</code>, <code>mailto:</code>, <code>tel:</code>. Endpoint config tetap mengembalikan data meski <code>decision: block</code>. Keduanya belum dieksploitasi.</p>
+  </div>
+
+  <div class="finding ok">
+    <div class="fh"><strong>Kontrol positif</strong><span class="badge b-ok">POSITIF</span></div>
+    <ul>
+      <li>Tidak ada secret/JWT/kunci privat hardcoded.</li>
+      <li>Manifest aman: <code>allowBackup=false</code>, <code>usesCleartextTraffic=false</code>, komponen exported minimal.</li>
+      <li>CORS tidak mereflect origin arbitrer pada API utama.</li>
+      <li>Server memiliki anti-tamper aktif + anti-replay + Turnstile + auth admin.</li>
+      <li>File sensitif web root ditolak (403).</li>
+      <li>File access WebView dinonaktifkan; tidak ada WebView debugging.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ===================== CHAINS ===================== -->
+<section id="chains">
+  <h2>10. Attack chain</h2>
+
+  <h3>Chain 1 — Obfuskasi → API surface</h3>
+  <div class="chain">APK → dekode int[] XOR → https://app.septianfr.web.id/api/v1 + 30 endpoint   [CONFIRMED]
+     → endpoint auth/transaksi                                            [NOT TESTED]
+     → akun/saldo korban                                                  [UNVERIFIED]</div>
+
+  <h3>Chain 2 — WebView → JS bridge → authenticated API</h3>
+  <div class="chain">/app/config → website_url + /pages/{id} (HTML/CSS/JS dinamis)
+ → WebView memuat halaman
+ → [JIKA XSS / injeksi JS] window.Skyzz.api(method, endpoint, body, ...)
+ → native menambahkan Bearer token + integrity headers
+ → /api/v1/* atas nama korban                                            [UNVERIFIED]</div>
+
+  <h3>Chain 3 — Signature replay → client integrity bypass</h3>
+  <div class="chain">APK publik → apksigner → SHA-256 sertifikat
+ → format "80:9d:...:c2" → X-App-Signature                                [CONFIRMED]
+ → server menerima → lanjut ke gate Turnstile                            [CONFIRMED]
+ → root/hook/MITM tetap bisa mengirim header yang sama                   [INFERRED]</div>
+
+  <h3>Chain 4 — sfrdroid — spam &amp; data exposure</h3>
+  <div class="chain">siapa pun → POST https://sfrdroid.septianfr.web.id/
+ → data arbitrer tersimpan (spam)                                        [CONFIRMED]
+ → respons mengembalikan 1100 record / 839 KB                            [CONFIRMED]
+ → 745 record ENC_V1 milik pihak lain terekspos                          [CONFIRMED]</div>
+
+  <h3>Chain 5 — Token lokal → replay</h3>
+  <div class="chain">akses lokal/root → SharedPreferences skyzz_pedia_runtime
+ → access_token / refresh_token plaintext                                [CONFIRMED]
+ → replay ke API                                                         [NOT TESTED]</div>
+
+  <h3>Klasifikasi tautan</h3>
+  <table>
+    <thead><tr><th>Tautan</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>APK → base URL &amp; endpoint</td><td><span class="badge b-ok">Confirmed</span></td></tr>
+      <tr><td>WebView → JS bridge</td><td><span class="badge b-ok">Confirmed</span></td></tr>
+      <tr><td>Bridge → Bearer otomatis</td><td><span class="badge b-ok">Confirmed</span></td></tr>
+      <tr><td>Token plaintext</td><td><span class="badge b-ok">Confirmed</span></td></tr>
+      <tr><td>Signature replay</td><td><span class="badge b-ok">Confirmed</span></td></tr>
+      <tr><td>sfrdroid write + dump</td><td><span class="badge b-ok">Confirmed</span></td></tr>
+      <tr><td>XSS → bridge abuse</td><td><span class="badge b-info">Unverified</span></td></tr>
+      <tr><td>IDOR / BOLA / business logic</td><td><span class="badge b-info">Not tested</span></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ===================== REMEDIATION ===================== -->
+<section id="remediation">
+  <h2>11. Remediation plan</h2>
+
+  <h3>P0 — Segera</h3>
+  <ol>
+    <li><b>Amankan <code>sfrdroid</code>:</b> autentikasi, otorisasi, paginasi, jangan kembalikan record lintas-user, rate limit, audit siapa yang berhak menulis.</li>
+    <li><b>Aktifkan Play Integrity server-side:</b> verifikasi token, request hash, nonce; tolak verdict yang tidak memenuhi syarat untuk aksi sensitif.</li>
+    <li><b>Kunci JS bridge:</b> hapus <code>api()</code> generik, ganti method eksplisit; validasi origin; CSP ketat pada halaman dinamis.</li>
+    <li><b>Rotasi &amp; amankan token:</b> Android Keystore + EncryptedSharedPreferences; hapus saat logout; binding token ke device + integritas.</li>
+  </ol>
+
+  <h3>P1 — Pendek</h3>
+  <ol>
+    <li>Certificate pinning + <code>network_security_config.xml</code>.</li>
+    <li>Kunci cache API dari hardware-backed Keystore.</li>
+    <li><code>setMixedContentMode(MIXED_CONTENT_NEVER_ALLOW)</code>.</li>
+    <li>Audit/fix <code>server.septianfr.web.id</code>; allowlist Cloudflare + Authenticated Origin Pull.</li>
+    <li>Enforce <code>security_risk.decision</code> di middleware server, bukan hanya kirim ke client.</li>
+  </ol>
+
+  <h3>P2 — Lanjutan</h3>
+  <ol>
+    <li>Uji API mendalam dengan akun uji: auth flow, IDOR/BOLA, idempotency, negative amount, SSRF <code>/deeplinks/resolve</code>, stored XSS <code>/pages/{id}</code>, rate limiting.</li>
+    <li>Uji upload dengan kredensial resmi (type validation, path traversal, malware scan).</li>
+    <li>Tambahkan <code>Content-Security-Policy</code> dan <code>Strict-Transport-Security</code>.</li>
+    <li>Hapus/private-kan tautan <code>/admin/</code> dari halaman 404 publik jika tidak disengaja.</li>
+  </ol>
+
+  <div class="callout good">
+    <b>Yang tidak perlu diubah</b>
+    Obfuskasi URL boleh tetap (bukan rahasia). Site key reCAPTCHA/Turnstile memang publik. Konfigurasi manifest, CORS utama, dan auth admin sudah baik.
+  </div>
+</section>
+
+<!-- ===================== LIMITS ===================== -->
+<section id="limits">
+  <h2>12. Keterbatasan &amp; disklaimer</h2>
+  <ul>
+    <li>Pengujian bersifat <strong>statis + aktif terbatas</strong>; tidak ada brute-force, flood, atau eksploitasi destruktif.</li>
+    <li>Tidak ada akun uji member/admin; oleh karena itu IDOR/BOLA, business logic, dan upload tidak diuji.</li>
+    <li>Temuan bertanda <em>potential/unverified</em> adalah kondisi kode yang terkonfirmasi secara statis, bukan kerentanan tervalidasi.</li>
+    <li>Satu marker jinak ditulis ke <code>sfrdroid</code> (<code>PENTEST_BOUNDED_20261211</code>) dan dapat dibersihkan oleh pemilik.</li>
+    <li>Origin IP PHP tidak ditemukan dari sumber gratis; <code>163.128.212.67</code> bukan origin PHP melainkan layanan lain pada zona DNS yang sama.</li>
+    <li>Backend tampaknya milik target; tetap disarankan konfirmasi tertulis sebelum pengujian aktif lanjutan.</li>
+  </ul>
+</section>
+
+<!-- ===================== APPENDIX ===================== -->
+<section id="appendix">
+  <h2>13. Lampiran bukti</h2>
+
+  <h3>A. Konstanta yang berhasil didekode</h3>
+  <pre><code>https          -> https
+app.septianfr.web.id -> host
+/api/v1        -> prefix API
+/app/config    -> config endpoint
+/auth/login / /auth/register / /auth/google / /auth/logout
+/auth/refresh / /auth/pin / /auth/verify-pin
+/auth/account-deletion / /auth/appeal
+/device/fcm-token / /notifications/pending
+/deeplinks/resolve / /pages/ /security/challenge
+/payments / /payments/gateways / /payments/motazr / /payments/motazr-pay
+/open/motazr-pay-return / /payment-methods
+/qris/inquiry / /qris/pay / /qris/transfers
+/wallet/history / /wallet/topup / /wallet/topups
+/transactions / /points/convert / /daget</code></pre>
+
+  <h3>B. Identitas signing</h3>
+  <pre><code>Signer #1 certificate DN: CN=Skyzz Pedia, OU=Mobile, O=Skyzz Pedia,
+                           L=Jakarta, ST=DKI Jakarta, C=ID
+SHA-256: 809db330d5f1c4f414801bdf217a2a3ef691e0185b4f996de44c709296e4a3c2
+SHA-1:   4add7a20f6d54f3bbe2d256c79ec25e0df5c6056
+Format diterima server (colon-separated):
+80:9d:b3:30:d5:f1:c4:f4:14:80:1b:df:21:7a:2a:3e:f6:91:e0:18:5b:4f:99:6d:e4:4c:70:92:96:e4:a3:c2</code></pre>
+
+  <h3>C. Contoh respons gate &amp; proteksi</h3>
+  <pre><code>POST /api/v1/auth/register (tanpa anti-replay)
+400 {"error":{"code":"REPLAY_HEADERS_MISSING"}}
+
+POST /api/v1/auth/register (tanpa signature)
+403 {"error":{"code":"SECURITY_POLICY_BLOCKED",
+     "details":{"triggers":["signature_missing"],"risk_score":100}}}
+
+POST /api/v1/auth/register (signature valid)
+403 {"error":{"code":"TURNSTILE_GATE_REQUIRED"}}
+
+POST /turnstile-gate/?mode=register (token kosong)
+422 {"error_code":"TURNSTILE_FAILED","message":"Token Cloudflare Turnstile kosong."}</code></pre>
+
+  <h3>D. Bukti sfrdroid</h3>
+  <pre><code>POST https://sfrdroid.septianfr.web.id/
+{"test_marker":"PENTEST_BOUNDED_20261211","note":"authorized bounded probe"}
+
+HTTP 200 · response 838.565 chars
+total_records : 1100
+data          : 1100 record (1099 dict + 1 list)
+encrypted     : 745 record "ENC_V1:..."
+marker found  : 1</code></pre>
+
+  <h3>E. Artefak laporan lain</h3>
+  <ul>
+    <li><code>executive-summary.md</code>, <code>scope.md</code>, <code>technology-stack.md</code>, <code>attack-surface.md</code></li>
+    <li><code>endpoint-inventory.md</code>, <code>android-analysis.md</code>, <code>traffic-analysis.md</code></li>
+    <li><code>vulnerability-findings.md</code>, <code>attack-chain-analysis.md</code>, <code>remediation-plan.md</code></li>
+    <li><code>backend-assessment.md</code>, <code>final-report.md</code></li>
+  </ul>
+</section>
+
+<footer>
+  Laporan dibuat untuk keperluan assessment keamanan internal · 11 Desember 2026 ·
+  Semua temuan berdasarkan bukti statis dan probe terbatas; tidak ada klaim eksploitasi tervalidasi tanpa penjelasan status.
+</footer>
+
+</div>
+</body>
+</html>
+, Diatas Laporan Lengkap Bug, Security, Dll, Serta Banyak Bug Forceclose Juga, Dll

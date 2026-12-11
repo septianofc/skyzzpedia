@@ -140,37 +140,71 @@ fun PinLockScreen(
 @Composable
 fun PinSetupDialog(
     hasAppPin: Boolean,
+    hasTrxPin: Boolean = false,
     biometricEnabled: Boolean,
     onDismiss: () -> Unit,
-    onSaveAppPin: (String) -> Unit,
-    onSaveTrxPin: (String) -> Unit,
+    onSaveAppPin: (String, String) -> Unit,
+    onSaveTrxPin: (String, String) -> Unit,
     onToggleBiometric: (Boolean) -> Unit
 ) {
     var appPin by remember { mutableStateOf("") }
     var trxPin by remember { mutableStateOf("") }
+    var currentCredential by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     var bio by remember { mutableStateOf(biometricEnabled) }
+    val needsReauth = hasAppPin || hasTrxPin
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Keamanan PIN & Biometrik", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (needsReauth) {
+                    OutlinedTextField(
+                        value = currentCredential,
+                        onValueChange = {
+                            currentCredential = it
+                            errorMsg = null
+                        },
+                        label = { Text("PIN Lama (6 digit) atau Password Akun") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("pin_setup_reauth_input")
+                    )
+                }
                 OutlinedTextField(
                     value = appPin,
-                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) appPin = it },
+                    onValueChange = {
+                        if (it.length <= 6 && it.all(Char::isDigit)) {
+                            appPin = it
+                            errorMsg = null
+                        }
+                    },
                     label = { Text(if (hasAppPin) "Ganti PIN Aplikasi (6 digit)" else "Buat PIN Aplikasi (6 digit)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("pin_setup_app_input")
                 )
                 OutlinedTextField(
                     value = trxPin,
-                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) trxPin = it },
-                    label = { Text("PIN Transaksi Saldo (6 digit)") },
+                    onValueChange = {
+                        if (it.length <= 6 && it.all(Char::isDigit)) {
+                            trxPin = it
+                            errorMsg = null
+                        }
+                    },
+                    label = { Text(if (hasTrxPin) "Ganti PIN Transaksi Saldo (6 digit)" else "PIN Transaksi Saldo (6 digit)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("pin_setup_trx_input")
                 )
+                if (!errorMsg.isNullOrBlank()) {
+                    Text(
+                        text = errorMsg!!,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -183,15 +217,35 @@ fun PinSetupDialog(
         },
         confirmButton = {
             Button(onClick = {
-                if (appPin.length == 6) onSaveAppPin(appPin)
-                if (trxPin.length == 6) onSaveTrxPin(trxPin)
+                if (appPin.isNotEmpty() && appPin.length != 6) {
+                    errorMsg = "PIN Aplikasi harus 6 digit angka."
+                    return@Button
+                }
+                if (trxPin.isNotEmpty() && trxPin.length != 6) {
+                    errorMsg = "PIN Transaksi harus 6 digit angka."
+                    return@Button
+                }
+                if (((hasAppPin && appPin.length == 6) || (hasTrxPin && trxPin.length == 6)) && currentCredential.isBlank()) {
+                    errorMsg = "Masukkan PIN lama atau password akun untuk verifikasi."
+                    return@Button
+                }
+                val cred = currentCredential.trim()
+                if (appPin.length == 6) onSaveAppPin(appPin, cred)
+                if (trxPin.length == 6) onSaveTrxPin(trxPin, cred)
                 onDismiss()
             }) { Text("Simpan") }
         },
         dismissButton = {
             Row {
                 if (hasAppPin) {
-                    TextButton(onClick = { onSaveAppPin(""); onDismiss() }) { Text("Hapus PIN") }
+                    TextButton(onClick = {
+                        if (currentCredential.isBlank()) {
+                            errorMsg = "Masukkan PIN lama atau password akun untuk menghapus PIN."
+                            return@TextButton
+                        }
+                        onSaveAppPin("", currentCredential.trim())
+                        onDismiss()
+                    }) { Text("Hapus PIN") }
                 }
                 TextButton(onClick = onDismiss) { Text("Tutup") }
             }

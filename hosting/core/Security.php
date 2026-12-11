@@ -42,6 +42,89 @@ class Security
         return hash_hmac('sha256', $token, $secret);
     }
 
+    public static function isSensitiveSettingKey(string $key): bool
+    {
+        $k = strtolower(trim($key));
+        if ($k === '' || str_starts_with($k, 'has_') || str_ends_with($k, '_prefix')) {
+            return false;
+        }
+        $explicit = [
+            'play_integrity_service_account_json',
+            'fcm_service_account_json',
+            'onesignal_rest_api_key',
+            'smtp_app_password',
+            'payment_gateway_webhook_secret',
+            'motazr_api_key',
+            'motazr_webhook_secret',
+            'motazr_pay_api_key',
+            'motazr_pay_disbursement_api_key',
+            'motazr_pay_webhook_secret',
+            'turnstile_secret_key',
+            'recaptcha_v3_secret_key',
+            'open_api_token_hash',
+            'closed_api_token_hash',
+        ];
+        if (in_array($k, $explicit, true)) {
+            return true;
+        }
+        return str_ends_with($k, '_secret')
+            || str_ends_with($k, '_secret_key')
+            || str_ends_with($k, '_api_key')
+            || str_ends_with($k, '_app_password')
+            || str_ends_with($k, '_service_account_json');
+    }
+
+    private static function settingsEncryptionKey(): string
+    {
+        $master = (string)(Database::config()['security']['token_secret'] ?? '');
+        if ($master === '') {
+            $master = (string)($_SERVER['HTTP_HOST'] ?? 'skyzzpedia_local_master');
+        }
+        return hash_hmac('sha256', 'skyzz_app_settings_aes_v1', $master, true);
+    }
+
+    public static function sealSettingValue(string $plain): string
+    {
+        if ($plain === '' || str_starts_with($plain, 'enc:v1:')) {
+            return $plain;
+        }
+        if (!function_exists('openssl_encrypt')) {
+            return $plain;
+        }
+        try {
+            $key = self::settingsEncryptionKey();
+            $iv = random_bytes(12);
+            $tag = '';
+            $ct = openssl_encrypt($plain, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, 'app_settings_v1', 16);
+            if ($ct === false || strlen($tag) !== 16) {
+                return $plain;
+            }
+            return 'enc:v1:' . base64_encode($iv . $tag . $ct);
+        } catch (Throwable) {
+            return $plain;
+        }
+    }
+
+    public static function unsealSettingValue(string $stored): string
+    {
+        if (!str_starts_with($stored, 'enc:v1:')) {
+            return $stored;
+        }
+        if (!function_exists('openssl_decrypt')) {
+            return '';
+        }
+        $raw = base64_decode(substr($stored, 7), true);
+        if (!is_string($raw) || strlen($raw) < 29) {
+            return '';
+        }
+        $iv = substr($raw, 0, 12);
+        $tag = substr($raw, 12, 16);
+        $ct = substr($raw, 28);
+        $key = self::settingsEncryptionKey();
+        $plain = openssl_decrypt($ct, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, 'app_settings_v1');
+        return is_string($plain) ? $plain : '';
+    }
+
     public static function generateReferralCode(string $name): string
     {
         $prefix = strtoupper(preg_replace('/[^A-Za-z]/', '', $name) ?: 'SKZ');
@@ -124,13 +207,13 @@ class Security
     {
         $remote = trim((string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'));
         $cfIp = trim((string)($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''));
-        if ($cfIp !== '' && filter_var($cfIp, FILTER_VALIDATE_IP) && (self::isCloudflareIp($remote) || $remote === '127.0.0.1' || $remote === '::1')) {
+        if ($cfIp !== '' && filter_var($cfIp, FILTER_VALIDATE_IP) && self::isCloudflareIp($remote)) {
             return $cfIp;
         }
         return filter_var($remote, FILTER_VALIDATE_IP) ? $remote : '0.0.0.0';
     }
 
-    public static function enforceRateLimit(PDO $pdo, string $scope, int $maxPerMinute = 120): void
+    public static function enforceRateLimit(PDO $pdo, string $scope, int $maxPerMinute = 120, bool $failClosed = false): void
     {
         $bucket = $scope . ':' . self::clientIp() . ':' . date('YmdHi');
         try {
@@ -145,6 +228,9 @@ class Security
                 Response::error('Terlalu banyak permintaan. Coba lagi dalam 1 menit.', 'RATE_LIMITED', 429);
             }
         } catch (Throwable) {
+            if ($failClosed) {
+                Response::error('Layanan pembatas permintaan sementara tidak tersedia. Coba lagi sesaat.', 'RATE_LIMIT_UNAVAILABLE', 503);
+            }
         }
     }
 

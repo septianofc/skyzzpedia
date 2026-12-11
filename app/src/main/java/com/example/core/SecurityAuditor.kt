@@ -61,6 +61,21 @@ object SecurityAuditor {
         "signature_spoofed"
     )
 
+    @Volatile
+    private var cachedReport: SecurityAuditReport? = null
+
+    @Volatile
+    private var cachedAtMs: Long = 0L
+
+    fun collectCached(context: Context, maxAgeMs: Long = 4_000L): SecurityAuditReport {
+        val now = System.currentTimeMillis()
+        val snap = cachedReport
+        if (snap != null && (now - cachedAtMs) <= maxAgeMs) {
+            return snap
+        }
+        return collect(context)
+    }
+
     fun collect(context: Context): SecurityAuditReport {
         val flags = mutableListOf<String>()
         val violations = mutableListOf<SecurityViolation>()
@@ -239,7 +254,7 @@ object SecurityAuditor {
         val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(90)
         val osVer = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 
-        return SecurityAuditReport(
+        val report = SecurityAuditReport(
             flags = sanitizeFlags(flags),
             violations = violations,
             signatureSha256 = modRes.signatureSha256,
@@ -253,6 +268,9 @@ object SecurityAuditor {
             deviceModel = model,
             osVersion = osVer
         )
+        cachedReport = report
+        cachedAtMs = System.currentTimeMillis()
+        return report
     }
 
     fun sanitizeFlags(raw: List<String>): List<String> {

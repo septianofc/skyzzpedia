@@ -333,6 +333,9 @@ class AdminSystemController
                         }
                     }
                 }
+                if (Security::isSensitiveSettingKey($safeKey) && trim($valStr) !== '') {
+                    $valStr = Security::sealSettingValue($valStr);
+                }
                 $stmt->execute([':k' => $safeKey, ':v' => $valStr, ':g' => $group]);
             }
 
@@ -850,6 +853,21 @@ class AdminSystemController
                 }
                 $sql .= "-- Table: {$t}\n";
                 foreach ($rows as $row) {
+                    if ($t === 'app_settings') {
+                        $sKey = (string)($row['setting_key'] ?? '');
+                        $sVal = (string)($row['setting_value'] ?? '');
+                        if (Security::isSensitiveSettingKey($sKey)
+                            || in_array($sKey, ['open_api_token_hash', 'closed_api_token_hash'], true)
+                            || str_starts_with($sVal, 'enc:v1:')) {
+                            $row['setting_value'] = '[REDACTED_SECRET]';
+                        }
+                    } elseif ($t === 'providers') {
+                        foreach (['api_key_or_sign', 'pin', 'password_val', 'webhook_secret'] as $secCol) {
+                            if (!empty($row[$secCol])) {
+                                $row[$secCol] = '[REDACTED_SECRET]';
+                            }
+                        }
+                    }
                     $cols = array_map(static fn ($c) => "`{$c}`", array_keys($row));
                     $vals = array_map(static fn ($v) => $v === null ? 'NULL' : $pdo->quote((string)$v), array_values($row));
                     $sql .= "REPLACE INTO `{$t}` (" . implode(',', $cols) . ") VALUES (" . implode(',', $vals) . ");\n";

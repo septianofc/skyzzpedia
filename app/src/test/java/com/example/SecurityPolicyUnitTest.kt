@@ -512,4 +512,37 @@ class SecurityPolicyUnitTest {
         val proof = builder.buildChallengeProofPayload("chal99", "AND-001", "kid01")
         assertEquals("chal99|AND-001|kid01", proof)
     }
+
+    @Test
+    fun shieldVault_sealAndUnsealRoundTripsAndRejectsWrongSaltOrTamper() {
+        val salt = "AND-0011223344556677"
+        val secret = "eyJhbGciOiJSUzI1NiJ9.token_payload.sig"
+        val sealed = ShieldVault.seal(secret, salt)
+        assertTrue(sealed.startsWith("${ShieldVault.cachePrefix()}:"))
+        assertFalse(sealed.contains(secret))
+        assertEquals(secret, ShieldVault.unseal(sealed, salt))
+        assertEquals(null, ShieldVault.unseal(sealed, "AND-DIFFERENT-SALT"))
+        assertEquals(null, ShieldVault.unseal("${ShieldVault.cachePrefix()}:deadbeef", salt))
+        assertEquals(null, ShieldVault.unseal(secret, salt))
+    }
+
+    @Test
+    fun webView_isTrustedBridgeUrlRestrictsPrivilegedOriginStrictly() {
+        assertTrue(com.example.ui.webview.isTrustedBridgeUrl("https://app.septianfr.web.id/pages/home", "app.septianfr.web.id"))
+        assertTrue(com.example.ui.webview.isTrustedBridgeUrl("about:blank", "app.septianfr.web.id"))
+
+        assertFalse(com.example.ui.webview.isTrustedBridgeUrl("http://app.septianfr.web.id/pages/home", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isTrustedBridgeUrl("https://evil.example.com/phish", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isTrustedBridgeUrl("https://app.septianfr.web.id.evil.test/", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isTrustedBridgeUrl("javascript:alert(1)", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isTrustedBridgeUrl("", "app.septianfr.web.id"))
+    }
+
+    @Test
+    fun qrisScanner_computeQrBitmapSampleSizeCapsLargePhotosSafely() {
+        assertEquals(1, com.example.ui.computeQrBitmapSampleSize(800, 600, 1024))
+        assertEquals(2, com.example.ui.computeQrBitmapSampleSize(2048, 1536, 1024))
+        assertEquals(4, com.example.ui.computeQrBitmapSampleSize(4000, 3000, 1024))
+        assertEquals(1, com.example.ui.computeQrBitmapSampleSize(0, 0, 1024))
+    }
 }

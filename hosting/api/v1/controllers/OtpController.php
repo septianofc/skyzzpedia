@@ -9,7 +9,7 @@ class OtpController
     /** POST /api/v1/auth/otp/send */
     public static function sendOtp(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'otp_send', 12);
+        Security::enforceRateLimit($pdo, 'otp_send', 12, true);
         Security::verifyAntiReplay($pdo, true);
         $b = Response::jsonBody();
 
@@ -41,11 +41,15 @@ class OtpController
         if ($purpose === 'register' && $existingUser) {
             Response::error('Email tersebut sudah terdaftar. Silakan masuk ke akun Anda.', 'EMAIL_ALREADY_EXISTS', 409);
         }
-        if ($purpose === 'login' && !$existingUser) {
-            Response::error('Akun dengan email tersebut belum terdaftar.', 'ACCOUNT_NOT_FOUND', 404);
-        }
-
         $ttlMinutes = max(3, min(30, (int)(AuthMiddleware::getSettingRaw($pdo, 'otp_expiry_minutes') ?: 10)));
+        if (in_array($purpose, ['login', 'reset'], true) && !$existingUser) {
+            Response::ok([
+                'sent' => true,
+                'email' => $email,
+                'purpose' => $purpose,
+                'expires_in_minutes' => $ttlMinutes,
+            ], 'Jika email terdaftar, kode OTP 6-digit telah dikirim ke email ' . $email);
+        }
         $code = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
         $otpHash = hash('sha256', $email . '|' . $purpose . '|' . $code . '|' . (string)(Database::config()['security']['token_secret'] ?? 'skyzz'));
 
@@ -81,7 +85,7 @@ class OtpController
     /** POST /api/v1/auth/otp/verify */
     public static function verifyOtp(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'otp_verify', 20);
+        Security::enforceRateLimit($pdo, 'otp_verify', 20, true);
         $b = Response::jsonBody();
 
         $email = strtolower(trim((string)($b['email'] ?? '')));
@@ -116,34 +120,57 @@ class OtpController
             return ['ok' => false, 'code' => 'OTP_REQUIRED', 'status' => 422, 'message' => 'Kode OTP 6-digit wajib diisi.'];
         }
 
-        $stmt = $pdo->prepare(
-            'SELECT * FROM email_otps
-             WHERE email = :em AND purpose = :pur AND verified_at IS NULL AND expires_at >= NOW()
-             ORDER BY id DESC LIMIT 1'
-        );
-        $stmt->execute([':em' => $cleanEmail, ':pur' => $cleanPurpose]);
-        $row = $stmt->fetch();
-        if (!$row) {
-            return ['ok' => false, 'code' => 'OTP_EXPIRED', 'status' => 400, 'message' => 'Kode OTP tidak ditemukan atau sudah kedaluwarsa.'];
+        $ownsTx = !$pdo->inTransaction();
+        if ($ownsTx) {
+            $pdo->beginTransaction();
         }
-
-        if ((int)$row['attempts'] >= 5) {
-            return ['ok' => false, 'code' => 'OTP_MAX_ATTEMPTS', 'status' => 429, 'message' => 'Terlalu banyak percobaan OTP salah. Silakan minta kode baru.'];
-        }
-
-        $expectedHash = hash('sha256', $cleanEmail . '|' . $cleanPurpose . '|' . $cleanCode . '|' . (string)(Database::config()['security']['token_secret'] ?? 'skyzz'));
-        if (!hash_equals((string)$row['otp_hash'], $expectedHash)) {
-            $pdo->prepare('UPDATE email_otps SET attempts = attempts + 1 WHERE id = :id')->execute([':id' => (int)$row['id']]);
-            return ['ok' => false, 'code' => 'OTP_INVALID', 'status' => 422, 'message' => 'Kode OTP tidak sesuai.'];
-        }
-
-        if ($consume) {
-            $pdo->prepare('UPDATE email_otps SET verified_at = NOW() WHERE id = :id')->execute([':id' => (int)$row['id']]);
-            try {
-                $pdo->prepare('UPDATE users SET email_verified = 1 WHERE email = :em')->execute([':em' => $cleanEmail]);
-            } catch (Throwable) {
+        try {
+            $stmt = $pdo->prepare(
+                'SELECT * FROM email_otps
+                 WHERE email = :em AND purpose = :pur AND verified_at IS NULL AND expires_at >= NOW()
+                 ORDER BY id DESC LIMIT 1 FOR UPDATE'
+            );
+            $stmt->execute([':em' => $cleanEmail, ':pur' => $cleanPurpose]);
+            $row = $stmt->fetch();
+            if (!$row) {
+                if ($ownsTx && $pdo->inTransaction()) {
+                    $pdo->commit();
+                }
+                return ['ok' => false, 'code' => 'OTP_EXPIRED', 'status' => 400, 'message' => 'Kode OTP tidak ditemukan atau sudah kedaluwarsa.'];
             }
+
+            if ((int)$row['attempts'] >= 5) {
+                if ($ownsTx && $pdo->inTransaction()) {
+                    $pdo->commit();
+                }
+                return ['ok' => false, 'code' => 'OTP_MAX_ATTEMPTS', 'status' => 429, 'message' => 'Terlalu banyak percobaan OTP salah. Silakan minta kode baru.'];
+            }
+
+            $expectedHash = hash('sha256', $cleanEmail . '|' . $cleanPurpose . '|' . $cleanCode . '|' . (string)(Database::config()['security']['token_secret'] ?? 'skyzz'));
+            if (!hash_equals((string)$row['otp_hash'], $expectedHash)) {
+                $pdo->prepare('UPDATE email_otps SET attempts = attempts + 1 WHERE id = :id')->execute([':id' => (int)$row['id']]);
+                if ($ownsTx && $pdo->inTransaction()) {
+                    $pdo->commit();
+                }
+                return ['ok' => false, 'code' => 'OTP_INVALID', 'status' => 422, 'message' => 'Kode OTP tidak sesuai.'];
+            }
+
+            if ($consume) {
+                $pdo->prepare('UPDATE email_otps SET verified_at = NOW() WHERE id = :id')->execute([':id' => (int)$row['id']]);
+                try {
+                    $pdo->prepare('UPDATE users SET email_verified = 1 WHERE email = :em')->execute([':em' => $cleanEmail]);
+                } catch (Throwable) {
+                }
+            }
+            if ($ownsTx && $pdo->inTransaction()) {
+                $pdo->commit();
+            }
+            return ['ok' => true, 'otp_id' => (int)$row['id']];
+        } catch (Throwable $e) {
+            if ($ownsTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
         }
-        return ['ok' => true, 'otp_id' => (int)$row['id']];
     }
 }

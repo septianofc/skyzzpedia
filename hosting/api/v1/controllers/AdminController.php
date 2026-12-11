@@ -10,7 +10,7 @@ class AdminController
     /** POST /api/v1/admin/login */
     public static function login(PDO $pdo): never
     {
-        Security::enforceRateLimit($pdo, 'admin_login', 15);
+        Security::enforceRateLimit($pdo, 'admin_login', 15, true);
         $b = Response::jsonBody();
         $identity = strtolower(trim((string)($b['username'] ?? $b['email'] ?? '')));
         $password = (string)($b['password'] ?? '');
@@ -359,15 +359,19 @@ class AdminController
                 )->execute([':n' => $fullName, ':p' => $phone ?: null, ':mid' => $membershipId, ':st' => $status, ':id' => $id]);
             }
             if (!empty($b['password'])) {
+                $newPassword = (string)$b['password'];
+                if (strlen($newPassword) < 8) {
+                    Response::error('Password pengguna minimal 8 karakter', 'WEAK_PASSWORD', 422);
+                }
                 $pdo->prepare('UPDATE users SET password_hash = :pw WHERE id = :id')
-                    ->execute([':pw' => Security::hashPassword((string)$b['password']), ':id' => $id]);
+                    ->execute([':pw' => Security::hashPassword($newPassword), ':id' => $id]);
             }
             AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'user_update', "Update user #{$id} ({$status})");
             Response::ok(['id' => $id], 'Data pengguna diperbarui');
         }
 
-        if ($fullName === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen((string)($b['password'] ?? '')) < 6) {
-            Response::error('Nama, email valid, dan password minimal 6 karakter wajib diisi', 'INVALID_USER_INPUT', 422);
+        if ($fullName === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen((string)($b['password'] ?? '')) < 8) {
+            Response::error('Nama, email valid, dan password minimal 8 karakter wajib diisi', 'INVALID_USER_INPUT', 422);
         }
         $pdo->prepare(
             'INSERT INTO users (full_name, email, phone, password_hash, referral_code, membership_id, status)
@@ -452,6 +456,15 @@ class AdminController
             $pdo->commit();
             AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'points_adjust', "User #{$userId} " . ($direction > 0 ? '+' : '-') . "{$points} poin ({$reason})");
             Response::ok(['user_id' => $userId, 'points_after' => $after, 'delta' => $direction * $points], 'Poin member berhasil diperbarui');
+        } catch (RuntimeException $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            if ($e->getMessage() === 'POIN_TIDAK_CUKUP') {
+                Response::error('Poin pengguna tidak mencukupi untuk dikurangi', 'INSUFFICIENT_POINTS', 400);
+            }
+            Security::logError($pdo, 'admin_points_adjust', $e->getMessage(), ['user_id' => $userId]);
+            Response::error('Gagal memperbarui poin member', 'POINTS_ADJUST_FAILED', 400);
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
@@ -682,6 +695,32 @@ class AdminController
             Response::error('Provider tidak didukung', 'INVALID_PROVIDER', 422);
         }
 
+        $baseUrl = trim((string)($b['base_url'] ?? ''));
+        $existingStmt = $pdo->prepare('SELECT base_url FROM providers WHERE provider_code = :pc LIMIT 1');
+        $existingStmt->execute([':pc' => $code]);
+        $existingBaseUrl = (string)($existingStmt->fetchColumn() ?: '');
+
+        $isOperatorOnly = ($admin['role'] ?? '') === 'operator';
+        if ($isOperatorOnly) {
+            if ($baseUrl !== '' && $baseUrl !== $existingBaseUrl) {
+                Response::error('Role operator tidak diizinkan mengubah base URL provider', 'ADMIN_FORBIDDEN', 403);
+            }
+            foreach (['api_key_or_sign', 'pin', 'password_val', 'webhook_secret'] as $secCol) {
+                if (isset($b[$secCol]) && trim((string)$b[$secCol]) !== '') {
+                    Response::error('Role operator tidak diizinkan mengubah kredensial rahasia provider', 'ADMIN_FORBIDDEN', 403);
+                }
+            }
+        }
+
+        if ($baseUrl !== '') {
+            try {
+                $allowedHosts = $code === 'digiflazz' ? ['api.digiflazz.com'] : ['h2h.okeconnect.com'];
+                $baseUrl = Security::assertExternalProviderUrl($baseUrl, $allowedHosts);
+            } catch (RuntimeException $e) {
+                Response::error($e->getMessage(), 'INVALID_PROVIDER_URL', 422);
+            }
+        }
+
         $procMode = in_array($b['processing_mode'] ?? 'inherit', ['inherit', 'manual', 'auto'], true) ? $b['processing_mode'] : 'inherit';
         $sets = [
             'display_name = :dn', 'base_url = :bu', 'auth_mode = :am',
@@ -690,7 +729,7 @@ class AdminController
         ];
         $params = [
             ':dn' => trim((string)($b['display_name'] ?? ucfirst($code))),
-            ':bu' => trim((string)($b['base_url'] ?? '')),
+            ':bu' => $baseUrl,
             ':am' => trim((string)($b['auth_mode'] ?? 'sign')),
             ':mid' => trim((string)($b['member_id'] ?? '')),
             ':un' => trim((string)($b['username'] ?? '')),
@@ -700,11 +739,11 @@ class AdminController
             ':en' => !empty($b['enabled']) ? 1 : 0,
             ':pc' => $code,
         ];
-        // Update sensitive secrets only if non-empty in payload
+        // Update sensitive secrets only if non-empty in payload and encrypt at rest
         foreach (['api_key_or_sign' => ':ak', 'pin' => ':pin', 'password_val' => ':pw', 'webhook_secret' => ':ws'] as $col => $ph) {
             if (isset($b[$col]) && trim((string)$b[$col]) !== '') {
                 $sets[] = "{$col} = {$ph}";
-                $params[$ph] = trim((string)$b[$col]);
+                $params[$ph] = Security::sealSettingValue(trim((string)$b[$col]));
             }
         }
         $pdo->prepare('UPDATE providers SET ' . implode(', ', $sets) . ' WHERE provider_code = :pc')->execute($params);
@@ -760,6 +799,15 @@ class AdminController
             if (!$trx) {
                 $pdo->rollBack();
                 Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
+            }
+
+            if (in_array($trx['status'], ['refunded', 'cancelled', 'expired'], true) && $newStatus !== $trx['status']) {
+                $pdo->rollBack();
+                Response::error('Transaksi yang sudah berstatus final (' . $trx['status'] . ') tidak dapat diubah kembali', 'INVALID_STATUS_TRANSITION', 409);
+            }
+            if ($trx['status'] === 'success' && in_array($newStatus, ['waiting_payment', 'waiting_confirmation', 'pending', 'processing', 'pending_review'], true)) {
+                $pdo->rollBack();
+                Response::error('Transaksi yang sudah sukses tidak dapat dikembalikan ke status menunggu', 'INVALID_STATUS_TRANSITION', 409);
             }
 
             if ($newStatus === 'refunded' && $trx['payment_status'] !== 'paid') {
@@ -907,7 +955,7 @@ class AdminController
             $lockStmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id FOR UPDATE');
             $lockStmt->execute([':id' => $id]);
             $locked = $lockStmt->fetch();
-            if ($locked && $locked['status'] !== 'refunded') {
+            if ($locked && !in_array($locked['status'], ['success', 'refunded', 'cancelled', 'expired'], true)) {
                 if ($finalStatus === 'failed' && !empty($locked['user_id']) && $locked['payment_status'] === 'paid' && strtolower((string)$locked['payment_method_code']) === 'saldo') {
                     WalletService::mutate($pdo, (int)$locked['user_id'], (int)$locked['total_amount'], 'refund', 'REFUND-' . $locked['ref_id'], 'Refund otomatis cek H2H gagal ' . $locked['ref_id'], $locked['ref_id'], 'admin:' . $admin['username']);
                     $finalStatus = 'refunded';

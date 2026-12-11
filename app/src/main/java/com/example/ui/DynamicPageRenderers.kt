@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.http.SslError
 import android.view.MotionEvent
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -11,6 +12,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.net.URI
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -210,10 +213,29 @@ fun EmbeddedExternalPageScreen(
         val u = page.externalUrl.trim()
         if (u.startsWith("https://", ignoreCase = true)) u else ""
     }
+    val initialHost = remember(safeUrl) {
+        runCatching { URI(safeUrl).host?.lowercase()?.trimEnd('.') }.getOrNull().orEmpty()
+    }
     var progress by remember { mutableIntStateOf(15) }
     var loading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var viewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val wv = viewRef
+            viewRef = null
+            if (wv != null) {
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.clearHistory()
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         if (loading) {
@@ -256,93 +278,123 @@ fun EmbeddedExternalPageScreen(
                     AndroidView(
                         modifier = Modifier.fillMaxSize().testTag("external_page_${page.pageId}"),
                         factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.apply {
-                                    javaScriptEnabled = true
-                                    domStorageEnabled = true
-                                    cacheMode = WebSettings.LOAD_DEFAULT
-                                    allowFileAccess = false
-                                    allowContentAccess = false
-                                    @Suppress("DEPRECATION")
-                                    allowFileAccessFromFileURLs = false
-                                    @Suppress("DEPRECATION")
-                                    allowUniversalAccessFromFileURLs = false
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                    useWideViewPort = true
-                                    loadWithOverviewMode = true
-                                }
-                                var downY = 0f
-                                var triggered = false
-                                setOnTouchListener { v, ev ->
-                                    when (ev.actionMasked) {
-                                        MotionEvent.ACTION_DOWN -> {
-                                            downY = ev.y
-                                            triggered = false
-                                        }
-                                        MotionEvent.ACTION_MOVE -> {
-                                            if (!triggered && v.scrollY == 0 && (ev.y - downY) > 190f) {
-                                                triggered = true
-                                                onPullRefresh()
+                            val created = runCatching {
+                                WebView(ctx).apply {
+                                    settings.apply {
+                                        javaScriptEnabled = true
+                                        domStorageEnabled = true
+                                        cacheMode = WebSettings.LOAD_DEFAULT
+                                        allowFileAccess = false
+                                        allowContentAccess = false
+                                        @Suppress("DEPRECATION")
+                                        allowFileAccessFromFileURLs = false
+                                        @Suppress("DEPRECATION")
+                                        allowUniversalAccessFromFileURLs = false
+                                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        useWideViewPort = true
+                                        loadWithOverviewMode = true
+                                    }
+                                    var downY = 0f
+                                    var triggered = false
+                                    setOnTouchListener { v, ev ->
+                                        when (ev.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                downY = ev.y
+                                                triggered = false
+                                            }
+                                            MotionEvent.ACTION_MOVE -> {
+                                                if (!triggered && v.scrollY == 0 && (ev.y - downY) > 190f) {
+                                                    triggered = true
+                                                    onPullRefresh()
+                                                }
                                             }
                                         }
+                                        false
                                     }
-                                    false
-                                }
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        progress = newProgress
-                                        loading = newProgress < 100
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                            progress = newProgress
+                                            loading = newProgress < 100
+                                        }
                                     }
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        loading = true
-                                        errorMsg = null
-                                    }
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                            loading = true
+                                            errorMsg = null
+                                        }
 
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        loading = false
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                        val url = request?.url?.toString() ?: return false
-                                        if (request.isForMainFrame == false && isAllowedTurnstileSubframeUrl(url, trustedHost)) {
-                                            return false
-                                        }
-                                        val parsed = SkyzzPageLinkParser.parse(url, baseUrl)
-                                        if (parsed != null) {
-                                            onOpenCustomLink(parsed)
-                                            return true
-                                        }
-                                        if (url.startsWith("https://", ignoreCase = true)) {
-                                            return false
-                                        }
-                                        if (url.startsWith("mailto:") || url.startsWith("tel:")) {
-                                            onOpenExternalUrl(url)
-                                            return true
-                                        }
-                                        return true
-                                    }
-
-                                    override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                                        if (request?.isForMainFrame == true) {
+                                        override fun onPageFinished(view: WebView?, url: String?) {
                                             loading = false
-                                            errorMsg = error?.description?.toString()?.ifBlank { "Halaman gagal dimuat." } ?: "Halaman gagal dimuat."
+                                        }
+
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            val url = request?.url?.toString() ?: return false
+                                            if (request.isForMainFrame == false && isAllowedTurnstileSubframeUrl(url, trustedHost)) {
+                                                return false
+                                            }
+                                            val parsed = SkyzzPageLinkParser.parse(url, baseUrl)
+                                            if (parsed != null) {
+                                                onOpenCustomLink(parsed)
+                                                return true
+                                            }
+                                            if (url.startsWith("https://", ignoreCase = true)) {
+                                                val targetHost = runCatching { URI(url).host?.lowercase()?.trimEnd('.') }.getOrNull().orEmpty()
+                                                val trusted = trustedHost.lowercase().trimEnd('.')
+                                                if (targetHost.isNotBlank() && (targetHost == trusted || (initialHost.isNotBlank() && targetHost == initialHost))) {
+                                                    return false
+                                                }
+                                                onOpenExternalUrl(url)
+                                                return true
+                                            }
+                                            if (url.startsWith("mailto:") || url.startsWith("tel:")) {
+                                                onOpenExternalUrl(url)
+                                                return true
+                                            }
+                                            return true
+                                        }
+
+                                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                            if (request?.isForMainFrame == true) {
+                                                loading = false
+                                                errorMsg = error?.description?.toString()?.ifBlank { "Halaman gagal dimuat." } ?: "Halaman gagal dimuat."
+                                            }
+                                        }
+
+                                        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                                            handler?.cancel()
+                                            loading = false
+                                            errorMsg = "Sertifikat keamanan halaman tidak valid."
+                                        }
+
+                                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                            if (view != null && viewRef === view) {
+                                                viewRef = null
+                                            }
+                                            runCatching {
+                                                view?.removeAllViews()
+                                                view?.destroy()
+                                            }
+                                            loading = false
+                                            errorMsg = "Tampilan halaman terhenti. Tekan Coba Lagi untuk memuat ulang."
+                                            return true
                                         }
                                     }
-
-                                    override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-                                        handler?.cancel()
-                                        loading = false
-                                        errorMsg = "Sertifikat keamanan halaman tidak valid."
-                                    }
+                                    tag = safeUrl
+                                    loadUrl(safeUrl)
                                 }
-                                tag = safeUrl
-                                loadUrl(safeUrl)
-                                viewRef = this
+                            }.getOrNull()
+
+                            if (created != null) {
+                                viewRef = created
+                                created
+                            } else {
+                                loading = false
+                                errorMsg = "Komponen browser sistem tidak tersedia atau sedang diperbarui."
+                                android.view.View(ctx)
                             }
                         },
-                        update = { wv ->
+                        update = { view ->
+                            val wv = view as? WebView ?: return@AndroidView
                             if (wv.tag != safeUrl && safeUrl.isNotBlank()) {
                                 wv.tag = safeUrl
                                 wv.loadUrl(safeUrl)

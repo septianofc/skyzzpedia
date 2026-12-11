@@ -23,8 +23,7 @@
    - Installer akan mengecek environment PHP, menulis `config/config.php` dengan secret 64-karakter acak, mengimpor `database/schema.sql`, membuat akun Super Admin, dan langsung mengunci installer (`.installed.lock`).
    - **Upgrade Instalasi Lama:** Jika database sudah pernah dipasang sebelumnya, jalankan file migrasi SQL **`database/migrations/2026_12_upgrade.sql`** (atau khusus tambahan MotaZR: **`database/migrations/motazr_direct_payment.sql`**) melalui phpMyAdmin (kompatibel MySQL 5.7/8.0 & MariaDB, aman & idempoten).
 5. *(Opsional keamanan tambahan)* Hapus file `install.php` setelah selesai.
-6. Login ke Admin Panel di **`https://app.septianfr.web.id/admin/`**.
-   - Jika memakai import manual `schema.sql` tanpa installer, kredensial default adalah username `admin` dan password `SkyzzAdmin2026!` *(segera ganti melalui menu Admin & Hak Akses)*.
+6. Login ke Admin Panel di **`https://app.septianfr.web.id/admin/`** menggunakan akun Super Admin yang Anda buat saat menjalankan `install.php` (atau buat akun admin pertama melalui CLI/SQL dengan `password_hash(..., PASSWORD_ARGON2ID)` jika mengimpor `schema.sql` secara manual).
 
 ## 2. Pengaturan Cron Job cPanel
 Tambahkan Cron Job baru di menu **Cron Jobs** cPanel (interval setiap 1 menit `* * * * *`):

@@ -70,7 +70,7 @@ import com.example.core.GoogleAuthHelper
 import com.example.core.ParsedCustomLink
 import com.example.core.ReceiptPayload
 import com.example.core.RenderedPage
-import com.example.core.SecurityAuditor
+import com.example.core.SecurityAuditReport
 import com.example.core.SecurityViolation
 import com.example.core.SkyzzEngine
 import com.example.core.SkyzzFirebaseMessagingService
@@ -114,10 +114,12 @@ import com.example.ui.security.SecurityRejectedScreen
 import com.example.ui.theme.SkyzzPediaTheme
 import com.example.ui.webview.FullCustomWebView
 import com.example.ui.webview.SkyzzJsBridgeActions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URI
 
@@ -154,13 +156,15 @@ private enum class PickerMode { PROOF, PROFILE_PHOTO, RESELLER_LOGO }
 
 class MainActivity : ComponentActivity() {
     private val pendingIntentState = mutableStateOf<Intent?>(null)
+    private val engine: SkyzzEngine by lazy(LazyThreadSafetyMode.NONE) {
+        SkyzzEngine(applicationContext)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        SkyzzFirebaseMessagingService.ensureChannels(applicationContext)
+        runCatching { SkyzzFirebaseMessagingService.ensureChannels(applicationContext) }
         pendingIntentState.value = intent
-        val engine = SkyzzEngine(applicationContext)
         setContent {
             SkyzzPediaApp(
                 engine = engine,
@@ -188,34 +192,23 @@ private fun SkyzzPediaApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val initialCache = remember { engine.loadCachedBootstrap() }
-    val initialHomeId = remember(initialCache) {
-        initialCache?.navigation?.firstOrNull()?.target ?: initialCache?.features?.homePageId ?: "beranda"
-    }
-    val initialNavKey = remember(initialCache) {
-        initialCache?.navigation?.firstOrNull()?.navKey ?: "beranda"
-    }
-    val initialPage = remember(initialCache) {
-        if (initialCache != null) engine.loadCachedPage(initialHomeId) else null
-    }
-
     var bootState by remember {
-        mutableStateOf<BootState>(
-            if (initialCache != null) BootState.Ready(initialCache)
-            else BootState.Loading("Memuat Skyzz Pedia...")
-        )
+        mutableStateOf<BootState>(BootState.Loading("Memuat Skyzz Pedia..."))
     }
     var isRetrying by remember { mutableStateOf(false) }
-    var securityAudit by remember { mutableStateOf(engine.refreshSecurityState()) }
+    var securityAudit by remember { mutableStateOf<SecurityAuditReport?>(null) }
     val liveSecurityThreat by engine.securityThreat.collectAsStateWithLifecycle()
-    var appUnlocked by remember { mutableStateOf(!engine.hasLocalAppPin()) }
+    var appUnlocked by remember { mutableStateOf(false) }
     var pinLockError by remember { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                securityAudit = engine.refreshSecurityState()
+                scope.launch {
+                    val fresh = withContext(Dispatchers.IO) { engine.refreshSecurityState() }
+                    securityAudit = fresh
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -229,14 +222,10 @@ private fun SkyzzPediaApp(
     }
 
     // Navigation stacks: WebView Custom Pages + Native Fintech Overlays
-    val pageStack = remember {
-        mutableStateListOf<PageEntry>().apply {
-            if (initialCache != null) add(PageEntry(initialHomeId, "{}"))
-        }
-    }
+    val pageStack = remember { mutableStateListOf<PageEntry>() }
     val nativeStack = remember { mutableStateListOf<NativeOverlay>() }
-    var activeNavKey by remember { mutableStateOf(initialNavKey) }
-    var activePage by remember { mutableStateOf<RenderedPage?>(initialPage) }
+    var activeNavKey by remember { mutableStateOf("beranda") }
+    var activePage by remember { mutableStateOf<RenderedPage?>(null) }
     var pageLoading by remember { mutableStateOf(false) }
     var pageError by remember { mutableStateOf<ConnectionError?>(null) }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
@@ -258,9 +247,11 @@ private fun SkyzzPediaApp(
     var pendingUploadCallback by remember { mutableStateOf("") }
     var resellerLogoVersion by remember { mutableStateOf(0) }
 
-    // Android 13+ POST_NOTIFICATIONS runtime permission request
+    // Android 13+ POST_NOTIFICATIONS runtime permission request (deferred until boot config is ready)
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) {
+    val readyCfg = (bootState as? BootState.Ready)?.config
+    LaunchedEffect(readyCfg != null) {
+        if (readyCfg == null) return@LaunchedEffect
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
@@ -280,18 +271,26 @@ private fun SkyzzPediaApp(
     }
 
     fun copyText(text: String) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Skyzz Pedia", text))
-        Toast.makeText(context, "Disalin ke clipboard", Toast.LENGTH_SHORT).show()
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            cm.setPrimaryClip(ClipData.newPlainText("Skyzz Pedia", text))
+            Toast.makeText(context, "Disalin ke clipboard", Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(context, "Gagal menyalin teks", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun shareText(title: String, text: String) {
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, text)
+        runCatching {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, title))
+        }.onFailure {
+            Toast.makeText(context, "Tidak ada aplikasi untuk membagikan", Toast.LENGTH_SHORT).show()
         }
-        context.startActivity(Intent.createChooser(sendIntent, title))
     }
 
     fun openExternalSafe(url: String) {
@@ -318,10 +317,11 @@ private fun SkyzzPediaApp(
             Toast.makeText(context, "Mengunggah gambar...", Toast.LENGTH_SHORT).show()
             val (code, body) = when (pickerMode) {
                 PickerMode.PROOF -> {
+                    val encodedTarget = Uri.encode(pendingUploadTarget.trim())
                     val endpoint = if (pendingUploadTarget.startsWith("TRX")) {
-                        "${ShieldVault.pathTransactions()}/$pendingUploadTarget/proof"
+                        "${ShieldVault.pathTransactions()}/$encodedTarget/proof"
                     } else {
-                        "${ShieldVault.pathWalletTopup()}/$pendingUploadTarget/proof"
+                        "${ShieldVault.pathWalletTopup()}/$encodedTarget/proof"
                     }
                     engine.uploadImageUri(
                         endpointPath = endpoint,
@@ -598,14 +598,30 @@ private fun SkyzzPediaApp(
     }
 
     LaunchedEffect(Unit) {
-        if (initialCache != null && activePage == null) {
-            loadPageEntry(PageEntry(initialHomeId, "{}"))
+        val (cachedCfg, cachedHomeId, cachedNavKey, cachedHomePage, initialAudit, pinFree) = withContext(Dispatchers.IO) {
+            val audit = engine.refreshSecurityState()
+            val hasPin = engine.hasLocalAppPin()
+            val cfg = engine.loadCachedBootstrap()
+            val homeId = cfg?.navigation?.firstOrNull()?.target ?: cfg?.features?.homePageId ?: "beranda"
+            val navKey = cfg?.navigation?.firstOrNull()?.navKey ?: "beranda"
+            val page = if (cfg != null) engine.loadCachedPage(homeId) else null
+            ColdStartSnapshot(cfg, homeId, navKey, page, audit, !hasPin)
         }
-        runOnlineBootstrap(silent = initialCache != null)
+        securityAudit = initialAudit
+        appUnlocked = pinFree
+        if (cachedCfg != null) {
+            activeNavKey = cachedNavKey
+            if (pageStack.isEmpty()) pageStack.add(PageEntry(cachedHomeId, "{}"))
+            if (cachedHomePage != null) activePage = cachedHomePage
+            bootState = BootState.Ready(cachedCfg)
+            if (cachedHomePage == null) {
+                loadPageEntry(PageEntry(cachedHomeId, "{}"))
+            }
+        }
+        runOnlineBootstrap(silent = cachedCfg != null)
     }
 
     // Cold-start & warm-start notification intent router + periodic built-in Device-ID notification polling
-    val readyCfg = (bootState as? BootState.Ready)?.config
     LaunchedEffect(readyCfg != null) {
         if (readyCfg == null) return@LaunchedEffect
         while (isActive) {
@@ -666,9 +682,9 @@ private fun SkyzzPediaApp(
         val serverRiskAction = readyCfg?.securityRisk?.action.orEmpty()
         val serverRiskDecision = readyCfg?.securityRisk?.decision.orEmpty()
         val serverPolicyRejected = serverRiskAction == "block_login" || serverRiskAction == "reject_app" || serverRiskDecision == "block"
-        if (effectiveAudit.hasFatalViolation || serverRejectedError != null || serverPolicyRejected) {
+        if (effectiveAudit?.hasFatalViolation == true || serverRejectedError != null || serverPolicyRejected) {
             val combinedViolations = buildList {
-                addAll(effectiveAudit.violations)
+                effectiveAudit?.violations?.let { addAll(it) }
                 val serverTriggers = serverRejectedError?.triggers
                     ?: readyCfg?.securityRisk?.triggers.orEmpty()
                 serverTriggers.forEach { trig ->
@@ -688,17 +704,19 @@ private fun SkyzzPediaApp(
                 violations = combinedViolations,
                 serverReason = serverRejectedError?.detail ?: readyCfg?.securityRisk?.message.orEmpty(),
                 onRecheck = {
-                    val fresh = engine.refreshSecurityState()
-                    securityAudit = fresh
-                    if (fresh.hasFatalViolation) {
-                        Toast.makeText(
-                            context,
-                            "Nonaktifkan VPN, Proxy, Sertifikat MITM, Mode Pengembangan, atau Root terlebih dahulu.",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        pageError = null
-                        runOnlineBootstrap(reloadCurrentPage = true)
+                    scope.launch {
+                        val fresh = withContext(Dispatchers.IO) { engine.refreshSecurityState() }
+                        securityAudit = fresh
+                        if (fresh.hasFatalViolation) {
+                            Toast.makeText(
+                                context,
+                                "Nonaktifkan VPN, Proxy, Sertifikat MITM, Mode Pengembangan, atau Root terlebih dahulu.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            pageError = null
+                            runOnlineBootstrap(reloadCurrentPage = true)
+                        }
                     }
                 },
                 onExitApp = { activity.finishAffinity() }
@@ -1372,7 +1390,8 @@ private fun SkyzzPediaApp(
                                             featuresJson = featuresJson,
                                             bridgeActions = bridgeActions,
                                             onPullRefresh = { triggerPullRefresh() },
-                                            onWebViewReady = { wv -> activeWebView = wv }
+                                            onWebViewReady = { wv -> activeWebView = wv },
+                                            onWebViewDisposed = { wv -> if (activeWebView === wv) activeWebView = null }
                                         )
                                     }
                                     else -> BootSkeletonScreen("Memuat halaman...")
@@ -1401,23 +1420,51 @@ private fun SkyzzPediaApp(
                 if (showPinSetup) {
                     PinSetupDialog(
                         hasAppPin = engine.hasLocalAppPin(),
+                        hasTrxPin = cfg.user?.hasTrxPin == true,
                         biometricEnabled = engine.isLocalBiometricEnabled(),
                         onDismiss = { showPinSetup = false },
-                        onSaveAppPin = { pin ->
-                            engine.saveLocalAppPin(pin)
-                            if (cfg.user != null) {
+                        onSaveAppPin = { pin, cred ->
+                            if (cfg.user == null) {
+                                engine.saveLocalAppPin(pin)
+                                Toast.makeText(context, if (pin.isBlank()) "PIN aplikasi dihapus" else "PIN aplikasi disimpan", Toast.LENGTH_SHORT).show()
+                            } else {
                                 scope.launch {
-                                    engine.callApiRaw(ShieldVault.pathAuthPin(), "POST", JSONObject(mapOf("type" to "app", "pin" to pin)).toString())
+                                    val payload = JSONObject().apply {
+                                        put("type", "app")
+                                        put("pin", pin)
+                                        if (cred.isNotBlank()) {
+                                            if (cred.length == 6 && cred.all(Char::isDigit)) put("current_pin", cred)
+                                            else put("current_password", cred)
+                                        }
+                                    }
+                                    val (code, body) = engine.callApiRaw(ShieldVault.pathAuthPin(), "POST", payload.toString())
+                                    if (code in 200..299) {
+                                        engine.saveLocalAppPin(pin)
+                                        runOnlineBootstrap(reloadCurrentPage = true)
+                                    }
+                                    val msg = runCatching { JSONObject(body).optString("message") }
+                                        .getOrDefault(if (code in 200..299) (if (pin.isBlank()) "PIN aplikasi dihapus" else "PIN aplikasi disimpan") else "Gagal memperbarui PIN aplikasi")
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 }
                             }
-                            Toast.makeText(context, if (pin.isBlank()) "PIN aplikasi dihapus" else "PIN aplikasi disimpan", Toast.LENGTH_SHORT).show()
                         },
-                        onSaveTrxPin = { pin ->
+                        onSaveTrxPin = { pin, cred ->
                             scope.launch {
-                                val (_, body) = engine.callApiRaw(ShieldVault.pathAuthPin(), "POST", JSONObject(mapOf("type" to "trx", "pin" to pin)).toString())
-                                val msg = runCatching { JSONObject(body).optString("message") }.getOrDefault("PIN transaksi disimpan")
+                                val payload = JSONObject().apply {
+                                    put("type", "trx")
+                                    put("pin", pin)
+                                    if (cred.isNotBlank()) {
+                                        if (cred.length == 6 && cred.all(Char::isDigit)) put("current_pin", cred)
+                                        else put("current_password", cred)
+                                    }
+                                }
+                                val (code, body) = engine.callApiRaw(ShieldVault.pathAuthPin(), "POST", payload.toString())
+                                val msg = runCatching { JSONObject(body).optString("message") }
+                                    .getOrDefault(if (code in 200..299) "PIN transaksi disimpan" else "Gagal memperbarui PIN transaksi")
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                runOnlineBootstrap(reloadCurrentPage = true)
+                                if (code in 200..299) {
+                                    runOnlineBootstrap(reloadCurrentPage = true)
+                                }
                             }
                         },
                         onToggleBiometric = { enabled -> engine.setLocalBiometricEnabled(enabled) }
@@ -1493,6 +1540,15 @@ private fun SkyzzPediaApp(
     }
 }
 
+private data class ColdStartSnapshot(
+    val config: AppBootstrapConfig?,
+    val homeId: String,
+    val navKey: String,
+    val homePage: RenderedPage?,
+    val audit: SecurityAuditReport,
+    val appUnlocked: Boolean
+)
+
 private fun launchBiometricPrompt(
     activity: ComponentActivity,
     onSuccess: () -> Unit,
@@ -1501,6 +1557,21 @@ private fun launchBiometricPrompt(
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
         onError("Biometrik membutuhkan Android 9 atau lebih baru")
         return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val bm = activity.getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+        val status = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                bm?.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+            } else {
+                @Suppress("DEPRECATION")
+                bm?.canAuthenticate()
+            }
+        }.getOrNull()
+        if (status != null && status != android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) {
+            onError("Sidik jari atau wajah belum terdaftar atau sensor tidak tersedia")
+            return
+        }
     }
     try {
         val prompt = BiometricPrompt.Builder(activity)

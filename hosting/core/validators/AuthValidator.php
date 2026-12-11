@@ -28,7 +28,7 @@ class AuthValidator
         return $len >= 9 && $len <= 16;
     }
 
-    public static function validatePassword(string $password, int $minLength = 6): array
+    public static function validatePassword(string $password, int $minLength = 8): array
     {
         $len = mb_strlen($password);
         if ($len < $minLength) {
