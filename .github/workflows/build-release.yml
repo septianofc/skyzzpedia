@@ -7,7 +7,7 @@ on:
       version_name:
         description: 'App Version Name (e.g. v1.0.0.0)'
         required: false
-        default: 'v1.0.0.0'
+        default: 'v1.5.0'
       version_code:
         description: 'Android Version Code (increment for every Play Store upload)'
         required: false
