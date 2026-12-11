@@ -71,3 +71,6 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# Biar laporan crash terbaca: nama kelas/metode milik app tidak diacak (tetap boleh di-shrink).
+-keepnames class com.example.** { *; }
