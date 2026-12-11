@@ -746,18 +746,37 @@ object TamperAndModDetector {
     fun getApkSigningSha256(context: Context): String {
         return runCatching {
             val pm = context.packageManager
-            val sigBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val pi = pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
-                val info = pi.signingInfo
-                val sigs = if (info?.hasMultipleSigners() == true) {
-                    info.apkContentsSigners
-                } else {
-                    info?.signingCertificateHistory
+            val sigBytes: ByteArray? = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    val pi = pm.getPackageInfo(
+                        context.packageName,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                    )
+                    val info = pi.signingInfo
+                    val sigs = if (info?.hasMultipleSigners() == true) {
+                        info.apkContentsSigners
+                    } else {
+                        info?.signingCertificateHistory
+                    }
+                    sigs?.firstOrNull()?.toByteArray()
                 }
-                sigs?.firstOrNull()?.toByteArray()
-            } else {
-                val pi = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
-                pi.signatures?.firstOrNull()?.toByteArray()
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    val pi = pm.getPackageInfo(
+                        context.packageName,
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                    )
+                    val info = pi.signingInfo
+                    val sigs = if (info?.hasMultipleSigners() == true) {
+                        info.apkContentsSigners
+                    } else {
+                        info?.signingCertificateHistory
+                    }
+                    sigs?.firstOrNull()?.toByteArray()
+                }
+                else -> {
+                    val pi = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                    pi.signatures?.firstOrNull()?.toByteArray()
+                }
             }
             if (sigBytes == null) "" else computeSha256Colon(sigBytes)
         }.getOrDefault("")

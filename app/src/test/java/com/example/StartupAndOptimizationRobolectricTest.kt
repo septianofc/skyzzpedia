@@ -169,4 +169,48 @@ class StartupAndOptimizationRobolectricTest {
         assertTrue(isAllowedTurnstileSubframeUrl("https://challenges.cloudflare.com/cdn-cgi/challenge", "app.septianfr.web.id"))
         assertFalse(isAllowedTurnstileSubframeUrl("https://evil.com/frame", "app.septianfr.web.id"))
     }
+
+    @Test
+    fun tamperDetector_getApkSigningSha256_safeAcrossLegacyAndModernApiLevels() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val originalSdk = Build.VERSION.SDK_INT
+        try {
+            listOf(
+                Build.VERSION_CODES.N,
+                Build.VERSION_CODES.P,
+                Build.VERSION_CODES.R,
+                Build.VERSION_CODES.TIRAMISU
+            ).forEach { sdkInt ->
+                ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdkInt)
+                val sha = com.example.security.TamperAndModDetector.getApkSigningSha256(context)
+                assertNotNull(sha)
+            }
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", originalSdk)
+        }
+    }
+
+    @Test
+    fun skyzzApplication_implementsImageLoaderFactoryAndWorkDatabaseImplHasNoArgInit() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(context.applicationContext is coil.ImageLoaderFactory)
+
+        val workDbImplClass = Class.forName("androidx.work.impl.WorkDatabase_Impl")
+        val ctor = workDbImplClass.getDeclaredConstructor()
+        assertNotNull(ctor)
+    }
+
+    @Test
+    fun notificationSmallIcon_isMonochromeDrawableAndShowNotificationDoesNotCrash() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val drawable = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_stat_skyzz)
+        assertNotNull(drawable)
+        com.example.core.SkyzzFirebaseMessagingService.ensureChannels(context)
+        com.example.core.SkyzzFirebaseMessagingService.showLocalNotification(
+            context = context,
+            notificationId = 1001L,
+            title = "Skyzz Pedia",
+            body = "Tes notifikasi aman."
+        )
+    }
 }

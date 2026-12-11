@@ -115,6 +115,7 @@ import com.example.ui.theme.SkyzzPediaTheme
 import com.example.ui.webview.FullCustomWebView
 import com.example.ui.webview.SkyzzJsBridgeActions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -163,7 +164,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
         pendingIntentState.value = intent
         setContent {
             SkyzzPediaApp(
@@ -190,7 +191,9 @@ private fun SkyzzPediaApp(
     onIntentConsumed: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope {
+        CoroutineExceptionHandler { _, _ -> }
+    }
 
     var bootState by remember {
         mutableStateOf<BootState>(BootState.Loading("Memuat Skyzz Pedia..."))

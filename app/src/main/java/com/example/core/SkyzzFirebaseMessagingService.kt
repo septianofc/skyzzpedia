@@ -17,6 +17,7 @@ import com.example.R
 import com.example.security.ShieldVault
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -33,8 +34,9 @@ class SkyzzFirebaseMessagingService : FirebaseMessagingService() {
         super.onNewToken(token)
         val engine = SkyzzEngine(applicationContext)
         engine.saveFcmTokenLocally(token)
-        CoroutineScope(Dispatchers.IO).launch {
-            engine.syncDeviceAndFcmToken(explicitToken = token)
+        val handler = CoroutineExceptionHandler { _, _ -> }
+        CoroutineScope(Dispatchers.IO + handler).launch {
+            runCatching { engine.syncDeviceAndFcmToken(explicitToken = token) }
         }
     }
 
@@ -129,7 +131,7 @@ class SkyzzFirebaseMessagingService : FirebaseMessagingService() {
             }
 
             val builder = NotificationCompat.Builder(context, safeChannel)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_skyzz)
                 .setContentTitle(title.ifBlank { "Skyzz Pedia" })
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

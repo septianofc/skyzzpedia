@@ -96,13 +96,20 @@ class RequestSignatureInterceptor(
             keyStoreManager.signCanonical(canonical.toByteArray(Charsets.UTF_8))
         }.getOrNull() ?: return request
 
+        val safeDeviceUuid = ShieldVault.sanitizeHttpHeaderValue(deviceUuid, maxLen = 128)
+        val safeKeyId = ShieldVault.sanitizeHttpHeaderValue(identity.keyId, maxLen = 128)
+        val safeTs = ShieldVault.sanitizeHttpHeaderValue(ts, maxLen = 32)
+        val safeNonce = ShieldVault.sanitizeHttpHeaderValue(nonce, maxLen = 64)
+        val safeBodySha = ShieldVault.sanitizeHttpHeaderValue(bodySha256, maxLen = 128)
+        val safeSig = ShieldVault.sanitizeHttpHeaderValue(signatureB64, maxLen = 512)
+
         return request.newBuilder()
-            .header("X-Device-Uuid", deviceUuid)
-            .header("X-Device-Key-Id", identity.keyId)
-            .header("X-Request-Timestamp", ts)
-            .header("X-Request-Nonce", nonce)
-            .header("X-Body-Sha256", bodySha256)
-            .header("X-Request-Signature", signatureB64)
+            .header("X-Device-Uuid", safeDeviceUuid)
+            .header("X-Device-Key-Id", safeKeyId)
+            .header("X-Request-Timestamp", safeTs)
+            .header("X-Request-Nonce", safeNonce)
+            .header("X-Body-Sha256", safeBodySha)
+            .header("X-Request-Signature", safeSig)
             .build()
     }
 

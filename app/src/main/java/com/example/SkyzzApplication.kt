@@ -100,9 +100,13 @@ class SkyzzApplication : Application(), ImageLoaderFactory {
                 (appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
             }.getOrDefault(false)
             if (amLow) return true
-            val featLow = runCatching {
-                appCtx.packageManager.hasSystemFeature(PackageManager.FEATURE_RAM_LOW)
-            }.getOrDefault(false)
+            val featLow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                runCatching {
+                    appCtx.packageManager.hasSystemFeature(PackageManager.FEATURE_RAM_LOW)
+                }.getOrDefault(false)
+            } else {
+                false
+            }
             if (featLow) return true
             return Runtime.getRuntime().maxMemory() <= 192L * 1024L * 1024L
         }

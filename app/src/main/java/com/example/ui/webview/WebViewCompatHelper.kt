@@ -48,9 +48,13 @@ object WebViewCompatHelper {
         }.getOrDefault(false)
         if (isAmLowRam) return true
 
-        val hasLowRamFeature = runCatching {
-            appCtx.packageManager.hasSystemFeature(PackageManager.FEATURE_RAM_LOW)
-        }.getOrDefault(false)
+        val hasLowRamFeature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            runCatching {
+                appCtx.packageManager.hasSystemFeature(PackageManager.FEATURE_RAM_LOW)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
         if (hasLowRamFeature) return true
 
         return Runtime.getRuntime().maxMemory() <= 192L * 1024L * 1024L

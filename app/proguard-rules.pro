@@ -24,11 +24,21 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# Keep Manifest-referenced Android components & Startup Initializers
--keep class com.example.SkyzzApplication { <init>(); }
+# Keep Manifest-referenced Android components, Coil ImageLoaderFactory, Room/WorkManager & Startup Initializers
+-keep class com.example.SkyzzApplication implements coil.ImageLoaderFactory {
+    <init>();
+    public coil.ImageLoader newImageLoader();
+}
 -keep class com.example.MainActivity { <init>(); }
 -keep class com.example.core.SkyzzFirebaseMessagingService { <init>(); }
--keep class * implements androidx.startup.Initializer { <init>(...); }
+-keep class * extends androidx.room.RoomDatabase { <init>(...); }
+-keep class androidx.work.impl.WorkDatabase_Impl { <init>(...); }
+-keep class * extends androidx.work.InputMerger { <init>(...); }
+-keep class * implements androidx.startup.Initializer {
+    <init>(...);
+    public java.lang.Object create(android.content.Context);
+    public java.util.List dependencies();
+}
 -keep class * extends androidx.work.Worker { <init>(...); }
 -keep class * extends androidx.work.CoroutineWorker { <init>(...); }
 -keep class * extends androidx.work.ListenableWorker { <init>(...); }
