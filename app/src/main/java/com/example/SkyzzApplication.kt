@@ -31,6 +31,7 @@ class SkyzzApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         appInstance = this
+        runCatching { com.example.core.CrashReporter.install(this) }
     }
 
     override fun newImageLoader(): ImageLoader {
