@@ -26,6 +26,7 @@ window.SkyzzAdmin = (() => {
         { key: 'pengguna', label: '3. Pengguna', sub: 'Kelola member, status & moderasi' },
         { key: 'akun_suspend', label: '4. Akun Dinonaktifkan', sub: 'Daftar akun tersuspend & alasan penangguhan' },
         { key: 'banding', label: '5. Permintaan Banding', sub: 'Tinjau & proses banding akun dinonaktifkan' },
+        { key: 'device_appeals', label: '5B. Banding Perangkat', sub: 'Tinjau banding perangkat terblokir (Device UUID)' },
         { key: 'membership', label: '6. Membership', sub: 'Tier diskon, cashback & multiplier poin' },
         { key: 'poin', label: '7. Poin', sub: 'Riwayat poin reward member' },
         { key: 'referral', label: '8. Referral', sub: 'Jaringan undangan & bonus referral' },
@@ -76,8 +77,10 @@ window.SkyzzAdmin = (() => {
         { key: 'devices', label: '30. Perangkat & FCM Device', sub: 'Pantau Device ID, Token FCM & blokir perangkat' },
         { key: 'pengaturan_app', label: '31. Pengaturan Aplikasi', sub: 'Identitas toko, maintenance & versi APK' },
         { key: 'pengaturan_api', label: '32. Pengaturan & Docs API', sub: 'Endpoint, cara hit REST API, Open vs Closed API & webhook' },
-        { key: 'firebase', label: '33. Firebase FCM', sub: 'Konfigurasi Firebase Cloud Messaging HTTP v1' },
+        { key: 'docs_v11', label: '32B. Portal Docs v1.1', sub: 'Dokumentasi BukaOlshop v1.1 multi-bahasa interaktif' },
+        { key: 'firebase', label: '33. Push Notification', sub: 'Konfigurasi Firebase FCM v1, OneSignal & Filter Event' },
         { key: 'login_guest', label: '34. Login & Registrasi', sub: 'Kebijakan login wajib transaksi, moderasi & Google' },
+        { key: 'smtp_otp', label: '34B. Email OTP & SMTP', sub: 'Aktivasi OTP Login/Daftar & Gmail SMTP App Password' },
         { key: 'keamanan', label: '35. Keamanan & Risk Policy', sub: 'PIN, Biometrik, Root/Tamper Policy & SHA-256' },
         { key: 'privacy_policy', label: '36. Privacy Policy & Legal', sub: 'URL & konten Kebijakan Privasi dan Layanan' },
         { key: 'hapus_akun', label: '37. Penghapusan Akun', sub: 'Log penghapusan otomatis & permintaan Play Store' },
@@ -215,6 +218,7 @@ window.SkyzzAdmin = (() => {
       verifikasi_bayar: (d.transactions || []).filter((t) => ['waiting_confirmation', 'waiting_payment'].includes(t.status)).length,
       hapus_akun: Number(d.stats?.pending_deletions || 0),
       banding: Number(d.stats?.pending_appeals || 0),
+      device_appeals: (d.device_appeals || []).filter((a) => a.status === 'pending').length,
       akun_suspend: Number(d.stats?.suspended_users || 0),
     };
 

@@ -1,0 +1,7 @@
+// Ambil riwayat mutasi saldo dompet member
+async function getWalletHistory(token) {
+  const res = await fetch('https://app.septianfr.web.id/api/v1/wallet/history?type=all', {
+    headers: { 'Authorization': 'Bearer ' + token }
+  });
+  return res.json();
+}

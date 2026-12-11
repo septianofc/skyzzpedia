@@ -143,14 +143,14 @@ fun MotazrPayWebViewScreen(
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(
-                            "Pembayaran Aman MotaZR Pay",
+                            "Pembayaran Aman Terenkripsi",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            if (invoiceUuidOrRef.isNotBlank()) "Ref: $invoiceUuidOrRef" else "WebView Resmi Dalam Aplikasi",
+                            if (invoiceUuidOrRef.isNotBlank()) "Ref: $invoiceUuidOrRef" else "Gerbang Pembayaran Resmi",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

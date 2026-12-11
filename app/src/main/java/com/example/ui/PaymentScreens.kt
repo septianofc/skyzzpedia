@@ -123,11 +123,12 @@ fun TopupScreen(
             methods = mList
             gatewaysBundle = gwBundle
             val defGw = gwBundle?.defaultGateway.orEmpty()
-            if (selectedCode.isBlank() || mList.none { it.code.equals(selectedCode, true) }) {
-                selectedCode = mList.firstOrNull { defGw.isNotBlank() && it.code.equals(defGw, true) }?.code
-                    ?: mList.firstOrNull { it.code.equals("motazr_pay", true) }?.code
-                    ?: mList.firstOrNull { it.code.equals("motazr", true) }?.code
-                    ?: mList.firstOrNull()?.code
+            val selectable = mList.filter { it.allowTopup }
+            if (selectedCode.isBlank() || selectable.none { it.code.equals(selectedCode, true) }) {
+                selectedCode = selectable.firstOrNull { defGw.isNotBlank() && it.code.equals(defGw, true) }?.code
+                    ?: selectable.firstOrNull { it.code.equals("motazr_pay", true) }?.code
+                    ?: selectable.firstOrNull { it.code.equals("motazr", true) }?.code
+                    ?: selectable.firstOrNull()?.code
                     ?: ""
             }
             if (ov == null && mList.isEmpty()) {
@@ -259,21 +260,39 @@ fun TopupScreen(
                 }
             } else {
                 methods.forEach { method ->
-                    val isSelected = method.code.equals(selectedCode, ignoreCase = true)
+                    val isSelected = method.allowTopup && method.code.equals(selectedCode, ignoreCase = true)
                     val isMotazrDirect = method.code.equals("motazr", ignoreCase = true)
                     val isMotazrPay = method.code.equals("motazr_pay", ignoreCase = true)
                     val isAuto = isMotazrDirect || isMotazrPay
+                    val isBlocked = !method.allowTopup
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            else MaterialTheme.colorScheme.surface
+                            containerColor = when {
+                                isBlocked -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else -> MaterialTheme.colorScheme.surface
+                            }
                         ),
                         border = BorderStroke(
                             width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            color = when {
+                                isBlocked -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                isSelected -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.outlineVariant
+                            }
                         ),
-                        onClick = { selectedCode = method.code },
+                        onClick = {
+                            if (method.allowTopup) {
+                                selectedCode = method.code
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    method.topupBlockReason.ifBlank { "Metode ini sementara tidak tersedia." },
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().testTag("topup_method_${method.code.lowercase()}")
                     ) {
                         Row(
@@ -283,31 +302,51 @@ fun TopupScreen(
                             Icon(
                                 imageVector = if (isAuto) Icons.Rounded.Bolt else Icons.Rounded.Payment,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = if (isBlocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(method.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        method.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isBlocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                                    )
                                     Surface(
-                                        color = if (isAuto) StatusSuccessBg else MaterialTheme.colorScheme.secondaryContainer,
+                                        color = when {
+                                            isBlocked -> StatusErrorBg
+                                            isAuto -> StatusSuccessBg
+                                            else -> MaterialTheme.colorScheme.secondaryContainer
+                                        },
                                         shape = RoundedCornerShape(99.dp)
                                     ) {
                                         Text(
                                             text = when {
-                                                isMotazrPay -> "WEBVIEW"
+                                                isBlocked -> "DIBATASI"
+                                                isMotazrPay -> "OTOMATIS"
                                                 isMotazrDirect -> "DIRECT"
                                                 else -> method.topupMode.uppercase()
                                             },
-                                            color = if (isAuto) StatusSuccess else MaterialTheme.colorScheme.onSecondaryContainer,
+                                            color = when {
+                                                isBlocked -> StatusError
+                                                isAuto -> StatusSuccess
+                                                else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
-                                if (method.instructions.isNotBlank()) {
+                                if (isBlocked) {
+                                    Text(
+                                        method.topupBlockReason.ifBlank { "Metode sementara dinonaktifkan untuk akun Anda." },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StatusError
+                                    )
+                                } else if (method.instructions.isNotBlank()) {
                                     Text(
                                         method.instructions,
                                         style = MaterialTheme.typography.bodySmall,
@@ -333,7 +372,7 @@ fun TopupScreen(
                 if (!methodOptions.contains(selectedPayMethod)) {
                     selectedPayMethod = methodOptions.first()
                 }
-                Text("Preferensi Kanal MotaZR Pay", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Text("Pilih Kanal Pembayaran", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -357,7 +396,7 @@ fun TopupScreen(
 
             val parsedAmount = amountInput.toLongOrNull() ?: 0L
             Button(
-                enabled = !busy && selectedMethod != null && parsedAmount > 0L,
+                enabled = !busy && selectedMethod != null && selectedMethod.allowTopup && parsedAmount > 0L,
                 onClick = {
                     val m = selectedMethod ?: return@Button
                     if (parsedAmount < m.minAmount || parsedAmount > m.maxAmount) {
@@ -435,8 +474,8 @@ fun TopupScreen(
                 } else {
                     Text(
                         when {
-                            selectedMethod?.code.equals("motazr_pay", true) -> "Bayar via MotaZR Pay (WebView)"
-                            selectedMethod?.code.equals("motazr", true) -> "Buat Pembayaran Direct (MotaZR)"
+                            selectedMethod?.code.equals("motazr_pay", true) -> "Lanjut Bayar Sekarang"
+                            selectedMethod?.code.equals("motazr", true) -> "Buat Pembayaran Otomatis"
                             else -> "Buat Permintaan Top Up"
                         },
                         fontWeight = FontWeight.ExtraBold
@@ -544,7 +583,7 @@ private fun PendingPaymentBlockerCard(
             if (activeInvoice != null) {
                 val isPayGw = activeInvoice.gateway.equals("motazr_pay", ignoreCase = true)
                 Text(
-                    if (isPayGw) "Metode: MotaZR Pay (WebView)" else "Metode: MotaZR Direct Payment",
+                    if (isPayGw) "Metode: Pembayaran Instan" else "Metode: Pembayaran Otomatis",
                     fontWeight = FontWeight.Bold
                 )
                 Text("ID Invoice: ${activeInvoice.uuid}", style = MaterialTheme.typography.bodySmall)
@@ -576,7 +615,7 @@ private fun PendingPaymentBlockerCard(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (isPayGw) "Buka Halaman Bayar (WebView)" else "Lanjutkan Pembayaran", fontWeight = FontWeight.Bold)
+                        Text(if (isPayGw) "Buka Halaman Pembayaran" else "Lanjutkan Pembayaran", fontWeight = FontWeight.Bold)
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -713,7 +752,7 @@ fun MotazrPaymentDetailScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    if (isPayGw) "Tagihan MotaZR Pay (QRIS / VA / E-Wallet)" else "Total Tagihan + Kode Unik (${inv.uniqueCode})",
+                    if (isPayGw) "Tagihan Pembayaran (QRIS / VA / E-Wallet)" else "Total Tagihan + Kode Unik (${inv.uniqueCode})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -735,7 +774,7 @@ fun MotazrPaymentDetailScreen(
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = StatusWarning)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        if (isPayGw) "Silakan buka halaman pembayaran MotaZR Pay dalam aplikasi untuk memilih QRIS, VA, atau E-Wallet."
+                        if (isPayGw) "Silakan buka halaman pembayaran dalam aplikasi untuk memilih QRIS, VA, atau E-Wallet."
                         else "Harap transfer sesuai nominal persis hingga digit kode unik agar saldo otomatis masuk.",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
@@ -764,7 +803,7 @@ fun MotazrPaymentDetailScreen(
 
         Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InvoiceRow("Gateway", if (isPayGw) "MotaZR Pay" else "MotaZR Direct")
+                InvoiceRow("Gateway", if (isPayGw) "Pembayaran Instan" else "Transfer Otomatis")
                 if (inv.paymentMethod.isNotBlank() || inv.paymentChannel.isNotBlank()) {
                     InvoiceRow("Kanal Bayar", "${inv.paymentMethod.uppercase()} ${inv.paymentChannel}".trim())
                 }
@@ -798,7 +837,7 @@ fun MotazrPaymentDetailScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (isPayGw) "Bayar di WebView (MotaZR Pay)" else "Bayar Sekarang (MotaZR)", fontWeight = FontWeight.Bold)
+                        Text(if (isPayGw) "Bayar Sekarang" else "Lanjutkan Pembayaran", fontWeight = FontWeight.Bold)
                     }
                 }
                 OutlinedButton(
@@ -857,7 +896,7 @@ fun MotazrPaymentDetailScreen(
     if (showCancelDialog) {
         AlertDialog(
             onDismissRequest = { showCancelDialog = false },
-            title = { Text("Batalkan Pembayaran MotaZR?", fontWeight = FontWeight.Bold) },
+            title = { Text("Batalkan Tagihan Pembayaran?", fontWeight = FontWeight.Bold) },
             text = { Text("Pembayaran ${inv.uuid} akan dibatalkan sehingga Anda dapat membuat permintaan top up baru.") },
             confirmButton = {
                 Button(
@@ -923,7 +962,7 @@ fun PaymentInvoiceHistoryScreen(
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             filtered.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Belum ada riwayat invoice MotaZR.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Belum ada riwayat tagihan pembayaran.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(filtered, key = { it.uuid }) { inv ->

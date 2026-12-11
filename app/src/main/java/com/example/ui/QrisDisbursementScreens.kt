@@ -14,7 +14,14 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -75,7 +82,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -170,7 +179,7 @@ fun QrisScannerAndPayScreen(
             busy = false
             if (res != null) {
                 inquiryResult = res
-                payAmountInput = if (res.amount > 0L) res.amount.toString() else ""
+                payAmountInput = if (res.amount > 0L) res.amount.toString() else if (res.isAmountEditable) "1000" else ""
                 currentIdemKey = "QRS-${engine.getDeviceUuid().take(8)}-${System.currentTimeMillis()}"
                 step = QrisStep.CONFIRM
             } else {
@@ -309,11 +318,18 @@ fun QrisScannerAndPayScreen(
                                             it.surfaceProvider = previewView.surfaceProvider
                                         }
                                         val reader = QRCodeReader()
+                                        var lastAnalyzedMs = 0L
                                         val analysis = ImageAnalysis.Builder()
                                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                             .build()
                                             .also { ia ->
                                                 ia.setAnalyzer(cameraExecutor) { proxy ->
+                                                    val now = System.currentTimeMillis()
+                                                    if (now - lastAnalyzedMs < 350L) {
+                                                        proxy.close()
+                                                        return@setAnalyzer
+                                                    }
+                                                    lastAnalyzedMs = now
                                                     try {
                                                         val plane = proxy.planes.firstOrNull()
                                                         if (plane != null) {
@@ -349,13 +365,34 @@ fun QrisScannerAndPayScreen(
                                 previewView
                             }
                         )
-                        // Finder Reticle
+                        // Finder Reticle with Animated Sweeping Laser
+                        val laserTransition = rememberInfiniteTransition(label = "qris_laser")
+                        val laserFrac by laserTransition.animateFloat(
+                            initialValue = 0.08f,
+                            targetValue = 0.92f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 1500, easing = LinearEasing),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "qris_laser_y"
+                        )
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .size(190.dp)
                                 .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
-                        )
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+                                val y = size.height * laserFrac
+                                drawLine(
+                                    color = Color(0xFF22D3EE),
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = 5f,
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                        }
                         // Torch button
                         Surface(
                             onClick = {

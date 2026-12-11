@@ -29,8 +29,16 @@ class AdminSystemController
         $perms = json_encode(is_array($b['api_permissions'] ?? null) ? $b['api_permissions'] : []);
         $footerHtml = (string)($b['footer_html'] ?? '');
         $pageCategory = ($b['page_category'] ?? 'custom_feature') === 'core_template' ? 'core_template' : 'custom_feature';
+        $pageMode = in_array($b['page_mode'] ?? 'unified_code', ['unified_code', 'webview_url', 'kotlin_spec'], true)
+            ? (string)$b['page_mode']
+            : 'unified_code';
+        $externalUrl = trim((string)($b['external_url'] ?? ''));
+        $kotlinSpec = (string)($b['kotlin_spec'] ?? '');
         $hasFooterCol = self::hasColumn($pdo, 'custom_pages', 'footer_html');
         $hasCatCol = self::hasColumn($pdo, 'custom_pages', 'page_category');
+        $hasModeCol = self::hasColumn($pdo, 'custom_pages', 'page_mode');
+        $hasExtCol = self::hasColumn($pdo, 'custom_pages', 'external_url');
+        $hasKtCol = self::hasColumn($pdo, 'custom_pages', 'kotlin_spec');
 
         if ($ex) {
             $sql = 'UPDATE custom_pages SET name=:n, page_type=:pt, unified_code=:uc, version=:v, cache_id=:cid,
@@ -50,6 +58,18 @@ class AdminSystemController
             if ($hasCatCol) {
                 $sql .= ', page_category=:pc';
                 $params[':pc'] = $pageCategory;
+            }
+            if ($hasModeCol) {
+                $sql .= ', page_mode=:pm';
+                $params[':pm'] = $pageMode;
+            }
+            if ($hasExtCol) {
+                $sql .= ', external_url=:eu';
+                $params[':eu'] = $externalUrl !== '' ? $externalUrl : null;
+            }
+            if ($hasKtCol) {
+                $sql .= ', kotlin_spec=:ks';
+                $params[':ks'] = $kotlinSpec !== '' ? $kotlinSpec : null;
             }
             $sql .= ' WHERE id=:id';
             $pdo->prepare($sql)->execute($params);
@@ -72,6 +92,21 @@ class AdminSystemController
                 $cols .= ', page_category';
                 $vals .= ', :pc';
                 $params[':pc'] = $pageCategory;
+            }
+            if ($hasModeCol) {
+                $cols .= ', page_mode';
+                $vals .= ', :pm';
+                $params[':pm'] = $pageMode;
+            }
+            if ($hasExtCol) {
+                $cols .= ', external_url';
+                $vals .= ', :eu';
+                $params[':eu'] = $externalUrl !== '' ? $externalUrl : null;
+            }
+            if ($hasKtCol) {
+                $cols .= ', kotlin_spec';
+                $vals .= ', :ks';
+                $params[':ks'] = $kotlinSpec !== '' ? $kotlinSpec : null;
             }
             $pdo->prepare("INSERT INTO custom_pages ({$cols}) VALUES ({$vals})")->execute($params);
         }
@@ -225,6 +260,8 @@ class AdminSystemController
             $secretClearMap = [
                 'play_integrity_service_account_json' => 'clear_play_integrity_sa',
                 'fcm_service_account_json' => 'clear_fcm_sa',
+                'onesignal_rest_api_key' => 'clear_onesignal_rest_key',
+                'smtp_app_password' => 'clear_smtp_app_password',
                 'payment_gateway_webhook_secret' => 'clear_payment_gateway_secret',
                 'motazr_api_key' => 'clear_motazr_api_key',
                 'motazr_webhook_secret' => 'clear_motazr_webhook_secret',
@@ -235,16 +272,24 @@ class AdminSystemController
                 'recaptcha_v3_secret_key' => 'clear_recaptcha_v3_secret',
             ];
             $skipKeys = [
-                'clear_play_integrity_sa', 'clear_fcm_sa', 'clear_payment_gateway_secret',
+                'clear_play_integrity_sa', 'clear_fcm_sa', 'clear_onesignal_rest_key', 'clear_smtp_app_password',
+                'clear_payment_gateway_secret',
                 'clear_motazr_api_key', 'clear_motazr_webhook_secret',
                 'clear_motazr_pay_api_key', 'clear_motazr_pay_disbursement_api_key', 'clear_motazr_pay_webhook_secret',
                 'clear_turnstile_secret', 'clear_recaptcha_v3_secret',
-                'has_play_integrity_sa', 'has_fcm_sa', 'has_payment_gateway_secret',
+                'has_play_integrity_sa', 'has_fcm_sa', 'has_onesignal_rest_key', 'has_smtp_app_password',
+                'has_payment_gateway_secret',
                 'has_motazr_api_key', 'has_motazr_webhook_secret', 'motazr_callback_url',
                 'has_motazr_pay_api_key', 'has_motazr_pay_disbursement_key', 'has_motazr_pay_webhook_secret',
                 'motazr_pay_callback_url', 'motazr_pay_transfer_callback_url', 'motazr_pay_return_url',
                 'has_turnstile_secret', 'has_recaptcha_v3_secret',
             ];
+            if (array_key_exists('smtp_username', $settingsIn) && !array_key_exists('smtp_user', $settingsIn)) {
+                $settingsIn['smtp_user'] = $settingsIn['smtp_username'];
+            } elseif (array_key_exists('smtp_user', $settingsIn) && !array_key_exists('smtp_username', $settingsIn)) {
+                $settingsIn['smtp_username'] = $settingsIn['smtp_user'];
+            }
+
             $stmt = $pdo->prepare(
                 'INSERT INTO app_settings (setting_key, setting_value, setting_group) VALUES (:k, :v, :g)
                  ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), setting_group = VALUES(setting_group)'
@@ -255,6 +300,16 @@ class AdminSystemController
                     continue;
                 }
                 $valStr = is_bool($v) ? ($v ? '1' : '0') : (string)$v;
+                if ($safeKey === 'fcm_service_account_path' && trim($valStr) !== '') {
+                    $cleanPath = trim($valStr);
+                    if (!is_file($cleanPath) || !is_readable($cleanPath)) {
+                        Response::error('File Service Account FCM di path tersebut tidak ditemukan atau tidak terbaca.', 'INVALID_FCM_SA_PATH', 422);
+                    }
+                    $parsedPathSa = json_decode((string)@file_get_contents($cleanPath), true);
+                    if (!is_array($parsedPathSa) || empty($parsedPathSa['client_email']) || empty($parsedPathSa['private_key'])) {
+                        Response::error('Isi file Service Account FCM pada path tersebut tidak valid.', 'INVALID_FCM_SA_PATH', 422);
+                    }
+                }
                 if (($safeKey === 'motazr_api_url' || $safeKey === 'motazr_pay_api_base') && trim($valStr) !== '') {
                     try {
                         $valStr = MotazrService::assertSafeMotazrUrl($valStr);
@@ -386,27 +441,21 @@ class AdminSystemController
         } catch (Throwable) {
         }
 
-        $pdo->prepare(
-            'INSERT INTO notifications (target_type, target_id, target_device_uuid, title, body, image_url, sound, importance, channel_id, target_page_id, fcm_status)
-             VALUES (:tt, :tid, :tdev, :t, :b, :img, :snd, :imp, :ch, :tp, "queued")'
-        )->execute([
-            ':tt' => $targetType,
-            ':tid' => $targetId,
-            ':tdev' => $targetType === 'device' ? mb_substr($targetDeviceUuid, 0, 100) : null,
-            ':t' => $title,
-            ':b' => $body,
-            ':img' => trim((string)($b['image_url'] ?? '')) ?: null,
-            ':snd' => trim((string)($b['sound'] ?? 'default')),
-            ':imp' => in_array($b['importance'] ?? 'high', ['low', 'default', 'high'], true) ? $b['importance'] : 'high',
-            ':ch' => trim((string)($b['channel_id'] ?? 'promos')),
-            ':tp' => trim((string)($b['target_page_id'] ?? 'beranda')),
+        $dispatch = NotificationDispatcher::dispatch($pdo, 'admin', [
+            'title' => $title,
+            'body' => $body,
+            'target_type' => $targetType,
+            'target_id' => $targetId,
+            'target_device_uuid' => $targetType === 'device' ? mb_substr($targetDeviceUuid, 0, 100) : '',
+            'image_url' => trim((string)($b['image_url'] ?? '')),
+            'sound' => trim((string)($b['sound'] ?? 'default')),
+            'importance' => in_array($b['importance'] ?? 'high', ['low', 'default', 'high'], true) ? $b['importance'] : 'high',
+            'channel_id' => trim((string)($b['channel_id'] ?? 'promos')),
+            'target_page_id' => trim((string)($b['target_page_id'] ?? 'beranda')),
+            'created_by_admin' => (int)$admin['id'],
+            'queue_only' => !empty($b['queue_only']),
         ]);
-        $nid = (int)$pdo->lastInsertId();
-
-        $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
-        $nStmt->execute([':id' => $nid]);
-        $notifRow = $nStmt->fetch();
-        $dispatch = $notifRow ? FcmService::sendNotification($pdo, $notifRow) : ['sent' => 0, 'failed' => 0];
+        $nid = (int)($dispatch['notification_id'] ?? 0);
 
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'notif_send', "Kirim notifikasi #{$nid}: {$title}");
         Response::ok(['notification_id' => $nid, 'dispatch' => $dispatch], 'Notifikasi tersimpan & dikirim ke perangkat');
@@ -563,7 +612,9 @@ class AdminSystemController
         $expiresAt = trim((string)($b['expires_at'] ?? ''));
         $pinPlain = preg_replace('/[^0-9]/', '', (string)($b['pin'] ?? ''));
         $customStyle = preg_replace('/[^a-zA-Z0-9_#-]/', '', trim((string)($b['custom_style'] ?? 'ocean'))) ?: 'ocean';
+        $visibility = ($b['visibility'] ?? 'private') === 'public' ? 'public' : 'private';
         $hasStyle = self::hasColumn($pdo, 'dagets', 'custom_style');
+        $hasVis = self::hasColumn($pdo, 'dagets', 'visibility');
 
         if ($title === '') {
             Response::error('Judul Skyzz Daget wajib diisi', 'INVALID_DAGET', 422);
@@ -576,13 +627,17 @@ class AdminSystemController
                 $sets[] = 'custom_style = :cs';
                 $params[':cs'] = mb_substr($customStyle, 0, 60);
             }
+            if ($hasVis) {
+                $sets[] = 'visibility = :vis';
+                $params[':vis'] = $visibility;
+            }
             if ($pinPlain !== '' && strlen($pinPlain) >= 4) {
                 $sets[] = 'pin_hash = :ph';
                 $params[':ph'] = Security::hashPassword($pinPlain);
             }
             $pdo->prepare('UPDATE dagets SET ' . implode(', ', $sets) . ' WHERE id = :id')->execute($params);
             AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_update', "Update Daget #{$id} (active={$isActive})");
-            Response::ok(['id' => $id, 'is_active' => (bool)$isActive], 'Skyzz Daget diperbarui');
+            Response::ok(['id' => $id, 'is_active' => (bool)$isActive, 'visibility' => $visibility], 'Skyzz Daget diperbarui');
         }
 
         $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', trim((string)($b['code'] ?? ''))));
@@ -602,11 +657,91 @@ class AdminSystemController
             $vals .= ', :cs';
             $insParams[':cs'] = mb_substr($customStyle, 0, 60);
         }
+        if ($hasVis) {
+            $cols .= ', visibility';
+            $vals .= ', :vis';
+            $insParams[':vis'] = $visibility;
+        }
         $pdo->prepare("INSERT INTO dagets ({$cols}) VALUES ({$vals})")->execute($insParams);
         $newId = (int)$pdo->lastInsertId();
         $baseUrl = rtrim((string)(Database::config()['base_url'] ?? 'https://app.septianfr.web.id'), '/');
+        if ($visibility === 'public' && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, 'daget', [
+                'title' => 'Skyzz Daget Baru Tersedia!',
+                'body' => $title . ' senilai total Rp ' . number_format($totalAmount, 0, ',', '.') . ' siap diklaim!',
+                'target_type' => 'all',
+                'target_page_id' => 'daget',
+                'channel_id' => 'promos',
+                'created_by_admin' => (int)$admin['id'],
+            ]);
+        }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'daget_create', "Buat Daget {$code} Rp {$totalAmount}");
-        Response::ok(['id' => $newId, 'code' => $code, 'share_url' => $baseUrl . '/daget/' . $code], 'Skyzz Daget berhasil dibuat', 201);
+        Response::ok(['id' => $newId, 'code' => $code, 'visibility' => $visibility, 'share_url' => $baseUrl . '/daget/' . $code], 'Skyzz Daget berhasil dibuat', 201);
+    }
+
+    /** POST /api/v1/admin/device-appeals/{id}/process */
+    public static function processDeviceAppeal(PDO $pdo, int $id): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin', 'cs'], true);
+        $b = Response::jsonBody();
+        $decision = ($b['status'] ?? '') === 'approved' ? 'approved' : 'rejected';
+        $reply = trim((string)($b['admin_note'] ?? $b['admin_response'] ?? ''));
+
+        $stmt = $pdo->prepare('SELECT * FROM device_appeals WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        $ap = $stmt->fetch();
+        if (!$ap) {
+            Response::error('Permintaan banding perangkat tidak ditemukan', 'DEVICE_APPEAL_NOT_FOUND', 404);
+        }
+
+        $pdo->prepare('UPDATE device_appeals SET status = :st, admin_note = :rep, reviewed_by = :aid, reviewed_at = NOW() WHERE id = :id')
+            ->execute([':st' => $decision, ':rep' => $reply ?: ($decision === 'approved' ? 'Blokir perangkat dibuka.' : 'Banding perangkat ditolak.'), ':aid' => $admin['id'], ':id' => $id]);
+
+        if ($decision === 'approved' && !empty($ap['device_uuid'])) {
+            $pdo->prepare('UPDATE user_devices SET is_blocked = 0 WHERE device_uuid = :du')
+                ->execute([':du' => $ap['device_uuid']]);
+        }
+        if (!empty($ap['user_id']) && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, 'admin', [
+                'title' => $decision === 'approved' ? 'Banding Perangkat Disetujui' : 'Banding Perangkat Ditolak',
+                'body' => $decision === 'approved'
+                    ? 'Akses perangkat Anda telah dipulihkan. Silakan buka kembali aplikasi.'
+                    : ('Banding perangkat ditolak: ' . ($reply ?: 'Tidak memenuhi kriteria keamanan.')),
+                'target_type' => 'user',
+                'target_id' => (int)$ap['user_id'],
+                'target_page_id' => 'profil',
+                'channel_id' => 'transactions',
+            ]);
+        }
+
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'device_appeal_' . $decision, "Banding device #{$id} ({$ap['device_uuid']}) -> {$decision}");
+        Response::ok(['id' => $id, 'status' => $decision], $decision === 'approved' ? 'Banding perangkat disetujui & blokir perangkat dibuka' : 'Banding perangkat ditolak');
+    }
+
+    /** POST /api/v1/admin/smtp/test */
+    public static function testSmtpEmail(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $b = Response::jsonBody();
+        $toEmail = strtolower(trim((string)($b['to_email'] ?? $b['email'] ?? $admin['email'] ?? '')));
+        if (!filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
+            Response::error('Alamat email tujuan uji coba tidak valid.', 'INVALID_EMAIL', 422);
+        }
+        $res = MailService::sendTestEmail($pdo, $toEmail);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'smtp_test', "Test SMTP ke {$toEmail}: " . ($res['ok'] ? 'OK' : ($res['error'] ?? 'FAIL')));
+        if (empty($res['ok'])) {
+            Response::error($res['error'] ?? 'Gagal mengirim email uji coba SMTP.', 'SMTP_TEST_FAILED', 422);
+        }
+        Response::ok(['to_email' => $toEmail], 'Email uji coba SMTP berhasil dikirim ke ' . $toEmail);
+    }
+
+    /** POST /api/v1/admin/notifications/process-queue */
+    public static function processNotificationQueue(PDO $pdo): never
+    {
+        $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
+        $res = FcmService::processQueue($pdo, 50);
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'notif_queue_process', 'Proses queue FCM: ' . json_encode($res));
+        Response::ok($res, 'Antrean notifikasi FCM berhasil diproses');
     }
 
     /** DELETE /api/v1/admin/dagets/{id} */

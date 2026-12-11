@@ -1,0 +1,9 @@
+val payload = """{"membership_id":2,"payment_method":"saldo"}"""
+    .toRequestBody("application/json".toMediaType())
+
+val req = Request.Builder()
+    .url("https://app.septianfr.web.id/api/v1/membership/subscribe")
+    .addHeader("Authorization", "Bearer $accessToken")
+    .post(payload)
+    .build()
+client.newCall(req).execute().use { println(it.body?.string()) }

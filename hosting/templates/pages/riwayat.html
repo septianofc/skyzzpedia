@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+  :root{--p:{{warna_utama}};--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--mut:#8E8E93;--bd:#E5E5EA;--ok:#34C759;--warn:#FF9500;--err:#FF3B30}
+  @media(prefers-color-scheme:dark){:root{--bg:#0B1220;--card:#131E31;--ink:#F2F6FC;--mut:#94A3B8;--bd:#22334D}}
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+  .chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px}
+  .chip{border:1px solid var(--bd);background:var(--card);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:12px;font-weight:600;cursor:pointer}
+  .chip.active{background:var(--p);color:#fff;border-color:var(--p)}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:14px;margin-bottom:10px;cursor:pointer}
+  .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .badge{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;background:rgba(0,122,255,.12);color:var(--p)}
+  .mut{font-size:12px;color:var(--mut);margin-top:4px}
+  .btn{margin-top:10px;padding:8px 12px;border-radius:10px;border:none;background:var(--p);color:#fff;font-size:12px;font-weight:700;cursor:pointer}
+</style>
+</head>
+<body>
+  <div class="chips">
+    <button type="button" class="chip active" onclick="loadTrx('all',this)">Semua</button>
+    <button type="button" class="chip" onclick="loadTrx('success',this)">Sukses</button>
+    <button type="button" class="chip" onclick="loadTrx('pending',this)">Proses</button>
+    <button type="button" class="chip" onclick="loadTrx('failed',this)">Gagal</button>
+  </div>
+  <div id="trxBox"><div class="card mut">Memuat riwayat transaksi...</div></div>
+  {{footer_custom}}
+<script>
+  window.onTrxListReady = function(raw) {
+    try {
+      var r = JSON.parse(raw);
+      var box = document.getElementById('trxBox');
+      if (!r.success || !Array.isArray(r.data) || !r.data.length) {
+        box.innerHTML = '<div class="card mut">Belum ada transaksi.</div>';
+        return;
+      }
+      box.innerHTML = r.data.map(function(t) {
+        return '<div class="card" onclick="Skyzz.openNative(\'trx_detail\', \'' + t.ref_id + '\')">' +
+               '<div class="top"><strong>' + (t.product_name || '-') + '</strong><span class="badge">' + (t.status || '-') + '</span></div>' +
+               '<div class="mut">' + (t.destination || '-') + ' &bull; ' + (t.ref_id || '') + '</div>' +
+               '<div class="top" style="margin-top:8px"><strong>Rp ' + Number(t.total_amount || 0).toLocaleString('id-ID') + '</strong>' +
+               '<button type="button" class="btn" onclick="event.stopPropagation();Skyzz.openReceipt(\'' + t.ref_id + '\')">Cetak Struk</button></div></div>';
+      }).join('');
+    } catch (_) {}
+  };
+  function loadTrx(st, btn) {
+    document.querySelectorAll('.chip').forEach(function(c){ c.classList.remove('active'); });
+    if (btn) btn.classList.add('active');
+    if (window.Skyzz) Skyzz.api('GET', '/transactions?status=' + encodeURIComponent(st), '', 'onTrxListReady');
+  }
+  loadTrx('all');
+</script>
+</body>
+</html>

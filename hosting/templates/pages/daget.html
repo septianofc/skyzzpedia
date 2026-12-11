@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+  :root{--p:{{warna_utama}};--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--mut:#8E8E93;--bd:#E5E5EA}
+  @media(prefers-color-scheme:dark){:root{--bg:#0B1220;--card:#131E31;--ink:#F2F6FC;--mut:#94A3B8;--bd:#22334D}}
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+  .env{background:linear-gradient(135deg,#007AFF,#0A4F9E);color:#fff;border-radius:20px;padding:18px;margin-bottom:12px}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:14px;margin-bottom:10px}
+  .btn{border:none;border-radius:12px;padding:10px 14px;background:var(--p);color:#fff;font-weight:700;font-size:12px;cursor:pointer}
+  .mut{font-size:12px;color:var(--mut)}
+</style>
+</head>
+<body>
+  <div class="env">
+    <div style="font-size:12px;opacity:.9">Bagi-bagi saldo bersama komunitas</div>
+    <h2 style="margin:4px 0 10px;font-size:20px">Skyzz Daget Publik</h2>
+    <button type="button" class="btn" style="background:#fff;color:#007AFF" onclick="Skyzz.openNative('daget','')">Buat &amp; Klaim Daget</button>
+  </div>
+  <div id="feedBox"><div class="card mut">Memuat amplop Daget aktif...</div></div>
+  {{footer_custom}}
+<script>
+  window.onDagetFeedReady = function(raw) {
+    try {
+      var r = JSON.parse(raw);
+      var box = document.getElementById('feedBox');
+      var list = (r.data && r.data.dagets) || [];
+      if (!r.success || !list.length) { box.innerHTML = '<div class="card mut">Belum ada Skyzz Daget publik aktif saat ini.</div>'; return; }
+      box.innerHTML = list.map(function(dg) {
+        return '<div class="card" style="display:flex;justify-content:space-between;align-items:center">' +
+               '<div><strong>' + dg.title + '</strong><div class="mut">Sisa kuota ' + Math.max(0, (dg.max_recipients||0) - (dg.claimed_count||0)) + ' &bull; ' + dg.code + '</div></div>' +
+               '<button type="button" class="btn" onclick="Skyzz.openDaget(\'' + dg.code + '\')">Buka</button></div>';
+      }).join('');
+    } catch (_) {}
+  };
+  if (window.Skyzz) Skyzz.api('GET', '/daget/public', '', 'onDagetFeedReady');
+</script>
+</body>
+</html>

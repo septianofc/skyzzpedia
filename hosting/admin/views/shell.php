@@ -14,7 +14,7 @@ declare(strict_types=1);
         <button id="closeSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Tutup Menu">&times;</button>
       </div>
       <div class="sidebar-search">
-        <input id="menuSearch" type="search" placeholder="Cari 41 menu admin...">
+        <input id="menuSearch" type="search" placeholder="Cari menu admin...">
       </div>
       <nav id="sidebarNav" class="sidebar-nav" aria-label="Navigasi Admin"></nav>
       <div class="sidebar-foot">
@@ -38,6 +38,8 @@ declare(strict_types=1);
           <button id="refreshBtn" class="btn btn-outline btn-sm" type="button">Muat Ulang</button>
         </div>
       </header>
+      <?php require __DIR__ . '/partials/quick_status.php'; ?>
       <main id="workspace" class="workspace"></main>
     </div>
   </div>
+<?php require __DIR__ . '/partials/modal_help.php'; ?>

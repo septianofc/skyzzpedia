@@ -88,6 +88,8 @@ class AuthMiddleware
         $hasMotazrPayWebhookSecret = false;
         $hasTurnstileSecret = false;
         $hasRecaptchaSecret = false;
+        $hasOneSignalRestKey = false;
+        $hasSmtpAppPassword = false;
         foreach ($pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll() as $row) {
             $k = (string)$row['setting_key'];
             $v = (string)$row['setting_value'];
@@ -131,14 +133,25 @@ class AuthMiddleware
                 $hasRecaptchaSecret = trim($v) !== '';
                 continue;
             }
+            if ($k === 'onesignal_rest_api_key') {
+                $hasOneSignalRestKey = trim($v) !== '';
+                continue;
+            }
+            if ($k === 'smtp_app_password') {
+                $hasSmtpAppPassword = trim($v) !== '';
+                continue;
+            }
             if (in_array($k, ['open_api_token_hash', 'closed_api_token_hash'], true)) {
                 continue;
             }
             $settings[$k] = $v;
         }
+        $fcmPath = trim((string)($settings['fcm_service_account_path'] ?? ''));
+        $hasFcmFile = $fcmPath !== '' && is_file($fcmPath) && is_readable($fcmPath);
         $baseCfgUrl = rtrim((string)($app['website_url'] ?: (Database::config()['base_url'] ?? 'https://app.septianfr.web.id')), '/');
         $settings['has_play_integrity_sa'] = $hasPlayIntegritySa ? '1' : '0';
-        $settings['has_fcm_sa'] = $hasFcmSa ? '1' : '0';
+        $settings['has_fcm_sa'] = ($hasFcmSa || $hasFcmFile) ? '1' : '0';
+        $settings['has_fcm_file'] = $hasFcmFile ? '1' : '0';
         $settings['has_payment_gateway_secret'] = $hasGatewaySecret ? '1' : '0';
         $settings['has_motazr_api_key'] = $hasMotazrKey ? '1' : '0';
         $settings['has_motazr_webhook_secret'] = $hasMotazrWebhookSecret ? '1' : '0';
@@ -147,6 +160,8 @@ class AuthMiddleware
         $settings['has_motazr_pay_webhook_secret'] = $hasMotazrPayWebhookSecret ? '1' : '0';
         $settings['has_turnstile_secret'] = $hasTurnstileSecret ? '1' : '0';
         $settings['has_recaptcha_v3_secret'] = $hasRecaptchaSecret ? '1' : '0';
+        $settings['has_onesignal_rest_key'] = $hasOneSignalRestKey ? '1' : '0';
+        $settings['has_smtp_app_password'] = $hasSmtpAppPassword ? '1' : '0';
         $settings['motazr_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr';
         $settings['motazr_pay_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr-pay';
         $settings['motazr_pay_transfer_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr-pay-transfer';
@@ -296,7 +311,8 @@ class AuthMiddleware
         $hash = Security::hashToken($token);
         $stmt = $pdo->prepare(
             'SELECT u.id, u.full_name, u.email, u.phone, u.photo_url, u.referral_code,
-                    u.membership_id, u.biometric_enabled, u.status,
+                    u.membership_id, u.membership_expires_at, u.email_verified,
+                    u.biometric_enabled, u.status, u.created_at,
                     u.suspension_reason, u.suspension_type, u.suspended_at,
                     (u.app_pin_hash IS NOT NULL) AS has_app_pin,
                     (u.trx_pin_hash IS NOT NULL) AS has_trx_pin,
@@ -367,6 +383,28 @@ class AuthMiddleware
             Response::error('Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.', 'TOKEN_INVALID', 401);
         }
         return $user;
+    }
+
+    public static function isDeviceBlocked(PDO $pdo, string $deviceUuid): bool
+    {
+        $dev = trim($deviceUuid);
+        if ($dev === '') {
+            return false;
+        }
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM user_devices WHERE device_uuid = :dev AND is_blocked = 1');
+        $stmt->execute([':dev' => $dev]);
+        return (int)$stmt->fetchColumn() > 0;
+    }
+
+    public static function assertDeviceNotBlocked(PDO $pdo, string $deviceUuid): void
+    {
+        if (self::isDeviceBlocked($pdo, $deviceUuid)) {
+            Response::error(
+                'Perangkat ini telah diblokir oleh administrator Skyzz Pedia. Anda dapat mengajukan banding perangkat.',
+                'DEVICE_BLOCKED',
+                403
+            );
+        }
     }
 
     public static function requireAdmin(PDO $pdo, array $allowedRoles = [], bool $verifyCsrf = false): array

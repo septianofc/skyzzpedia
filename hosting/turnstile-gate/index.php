@@ -154,7 +154,7 @@ try {
     }
     http_response_code(503);
     header('Content-Type: text/html; charset=utf-8');
-    echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cloudflare Turnstile</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#F2F2F7;color:#1C1C1E;padding:24px;text-align:center"><div style="font-size:13px;color:#6E6E73">Database server belum terhubung.</div></body></html>';
+    echo '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Verifikasi Keamanan</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#F2F2F7;color:#1C1C1E;padding:24px;text-align:center"><div style="font-size:13px;color:#6E6E73">Database server belum terhubung.</div></body></html>';
     exit;
 }
 
@@ -375,7 +375,8 @@ $purpose = strtolower(trim((string)($_GET['purpose'] ?? $purposeDefault)));
 if (!in_array($purpose, ['login', 'register'], true)) {
     $purpose = 'login';
 }
-$theme = in_array(($_GET['theme'] ?? 'auto'), ['light', 'dark', 'auto'], true) ? (string)$_GET['theme'] : 'auto';
+$themeRaw = strtolower(trim((string)($_GET['theme'] ?? 'auto')));
+$theme = in_array($themeRaw, ['light', 'dark', 'auto'], true) ? $themeRaw : 'auto';
 
 // Embedded app widget respects Admin toggle; direct URL preview works as long as Site Key & Secret Key are configured.
 $turnstileActive = $isWidget
@@ -386,13 +387,14 @@ $nowTs = time();
 $dwellSig = $signDwell('gate', $ip, $nowTs);
 $siteKeyJson = json_encode($turnstileSiteKey, JSON_UNESCAPED_SLASHES);
 $purposeJson = json_encode($purpose, JSON_UNESCAPED_SLASHES);
+$themeJson = json_encode($theme, JSON_UNESCAPED_SLASHES);
 $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
 ?><!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-  <title>Cloudflare Turnstile</title>
+  <title>Verifikasi Keamanan</title>
   <link rel="preconnect" href="https://challenges.cloudflare.com" />
   <style>
     html,body{
@@ -425,7 +427,7 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
   <input type="text" id="hpWebsiteUrl" class="hp-trap" tabindex="-1" autocomplete="off" aria-hidden="true">
   <main class="wrap">
     <div id="cfBox"></div>
-    <div id="cfStatus" class="st"><?= $turnstileActive ? 'Memuat Cloudflare Turnstile...' : 'Cloudflare Turnstile belum aktif atau Site/Secret Key belum diisi di Admin Panel.' ?></div>
+    <div id="cfStatus" class="st"><?= $turnstileActive ? 'Memuat Verifikasi Keamanan...' : 'Verifikasi Keamanan belum aktif atau Site/Secret Key belum diisi di Admin Panel.' ?></div>
     <button id="cfRetry" type="button" class="retry" onclick="resetWidget()">Muat Ulang</button>
   </main>
   <script>
@@ -484,7 +486,7 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
         if (st) st.textContent = '';
         emit('success', cfToken, data.data.gate_ticket, '');
       } catch (err) {
-        if (st) st.textContent = err.message || 'Gagal validasi Cloudflare Turnstile.';
+        if (st) st.textContent = err.message || 'Gagal validasi Verifikasi Keamanan.';
         if (rb) rb.style.display = 'inline-block';
         emit('error', '', '', err.message || 'Gagal validasi');
       }
@@ -505,29 +507,24 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
       var st = document.getElementById('cfStatus');
       var rb = document.getElementById('cfRetry');
       try {
-        console.log('[Turnstile] API loaded');
-        console.log('[Turnstile] Hostname:', location.hostname);
-        console.log('[Turnstile] Sitekey exists:', !!gateConfig.turnstileSiteKey);
-        console.log('[Turnstile] Container:', !!document.getElementById('cfBox'));
         if (!gateConfig.turnstileSiteKey) {
           throw new Error('Site Key kosong');
         }
         if (!document.getElementById('cfBox')) {
           throw new Error('Container #cfBox tidak ditemukan');
         }
+        var safeTheme = ['light', 'dark', 'auto'].includes(<?= $themeJson ?>) ? <?= $themeJson ?> : 'auto';
         widgetId = window.turnstile.render('#cfBox', {
           sitekey: gateConfig.turnstileSiteKey,
           action: gateConfig.purpose,
-          theme: '<?= $e($theme) ?>',
+          theme: safeTheme,
           callback: function(token) {
-            console.log('[Turnstile] Token received');
             requestGateTicket(token);
           },
           'error-callback': function(code) {
-            console.error('[Turnstile] Cloudflare Error:', code);
-            if (st) st.textContent = 'Cloudflare Error: ' + code;
+            if (st) st.textContent = 'Verifikasi Error: ' + code;
             if (rb) rb.style.display = 'inline-block';
-            emit('error', '', '', 'Cloudflare Error: ' + code);
+            emit('error', '', '', 'Security Error: ' + code);
             return true;
           },
           'expired-callback': function() {
@@ -538,9 +535,7 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
         });
         rendered = true;
         if (st) st.textContent = '';
-        console.log('[Turnstile] Render success:', widgetId);
       } catch (err) {
-        console.error('[Turnstile] Render Exception:', err);
         if (st) st.textContent = 'Render gagal: ' + (err.message || String(err));
         if (rb) rb.style.display = 'inline-block';
         emit('error', '', '', err.message || String(err));
@@ -559,7 +554,7 @@ $dwellSigJson = json_encode($dwellSig, JSON_UNESCAPED_SLASHES);
           clearInterval(pollTimer);
           var st = document.getElementById('cfStatus');
           var rb = document.getElementById('cfRetry');
-          if (!rendered && st) st.textContent = 'Script Cloudflare Turnstile gagal dimuat.';
+          if (!rendered && st) st.textContent = 'Widget Verifikasi Keamanan gagal dimuat.';
           if (!rendered && rb) rb.style.display = 'inline-block';
         }
       }, 150);

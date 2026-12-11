@@ -273,6 +273,13 @@ class AdminController
             'daget_claims' => $dagetClaims,
             'deeplinks' => $deeplinks,
             'appeals' => $appeals,
+            'device_appeals' => $safeAll($pdo,
+                'SELECT da.*, u.full_name AS user_name, COALESCE(ud.device_name, "Android Device") AS device_name, COALESCE(ud.is_blocked, 1) AS device_is_blocked
+                 FROM device_appeals da
+                 LEFT JOIN users u ON u.id = da.user_id
+                 LEFT JOIN user_devices ud ON ud.device_uuid = da.device_uuid
+                 ORDER BY da.id DESC LIMIT 100'
+            ),
             'user_devices' => $userDevices,
             'firebase_devices' => $firebaseDevices,
             'active_sessions' => $activeSessions,
@@ -283,7 +290,21 @@ class AdminController
             'custom_navigation' => $pdo->query('SELECT * FROM custom_navigation ORDER BY sort_order ASC, id ASC')->fetchAll(),
             'announcements' => $pdo->query('SELECT * FROM announcements ORDER BY id DESC LIMIT 50')->fetchAll(),
             'notifications' => $pdo->query('SELECT * FROM notifications ORDER BY id DESC LIMIT 60')->fetchAll(),
+            'notification_queue' => $safeAll($pdo,
+                'SELECT nq.*, n.title AS notif_title, u.full_name AS user_name
+                 FROM notification_queue nq
+                 LEFT JOIN notifications n ON n.id = nq.notification_id
+                 LEFT JOIN users u ON u.id = nq.target_user_id
+                 ORDER BY nq.id DESC LIMIT 120'
+            ),
             'notification_logs' => $pdo->query('SELECT * FROM notification_logs ORDER BY id DESC LIMIT 60')->fetchAll(),
+            'membership_subscriptions' => $safeAll($pdo,
+                'SELECT ms.*, u.full_name AS user_name, u.email AS user_email, m.name AS membership_name
+                 FROM membership_subscriptions ms
+                 LEFT JOIN users u ON u.id = ms.user_id
+                 LEFT JOIN memberships m ON m.id = ms.membership_id
+                 ORDER BY ms.id DESC LIMIT 100'
+            ),
             'account_deletions' => $pdo->query('SELECT * FROM account_deletion_requests ORDER BY id DESC LIMIT 60')->fetchAll(),
             'admins' => $adminsList,
             'admin_roles' => $pdo->query('SELECT * FROM admin_roles ORDER BY id ASC')->fetchAll(),
@@ -446,16 +467,29 @@ class AdminController
         $admin = AuthMiddleware::requireAdmin($pdo, ['admin'], true);
         $b = Response::jsonBody();
         $id = (int)($b['id'] ?? 0);
+        $billingCycle = in_array($b['billing_cycle'] ?? 'lifetime', ['lifetime', 'daily', 'weekly', 'monthly', 'yearly'], true)
+            ? (string)$b['billing_cycle']
+            : 'lifetime';
+        $durationDays = max(0, (int)($b['duration_days'] ?? 0));
+        $benefitsJson = is_array($b['benefits_json'] ?? null)
+            ? json_encode($b['benefits_json'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+            : trim((string)($b['benefits_json'] ?? ''));
+        $voucherCode = strtoupper(preg_replace('/[^A-Za-z0-9_-]/', '', trim((string)($b['voucher_code'] ?? ''))));
+
         $params = [
             ':n' => trim((string)($b['name'] ?? '')),
             ':bc' => trim((string)($b['badge_color'] ?? '#1B8EF2')),
             ':mt' => max(0, (int)($b['min_transactions'] ?? 0)),
             ':ms' => max(0, (int)($b['min_spend'] ?? 0)),
             ':up' => max(0, (int)($b['upgrade_price'] ?? 0)),
+            ':bcyc' => $billingCycle,
+            ':dd' => $durationDays,
             ':dp' => (float)($b['discount_percent'] ?? 0),
             ':cp' => (float)($b['cashback_percent'] ?? 0),
             ':cm' => (float)($b['commission_percent'] ?? 0),
             ':pm' => max(1.0, (float)($b['points_multiplier'] ?? 1.0)),
+            ':ben' => $benefitsJson !== '' ? $benefitsJson : null,
+            ':vc' => $voucherCode !== '' ? mb_substr($voucherCode, 0, 40) : null,
             ':en' => isset($b['enabled']) ? (int)(bool)$b['enabled'] : 1,
         ];
         if ($params[':n'] === '') {
@@ -463,9 +497,9 @@ class AdminController
         }
         if ($id > 0) {
             $params[':id'] = $id;
-            $pdo->prepare('UPDATE memberships SET name=:n, badge_color=:bc, min_transactions=:mt, min_spend=:ms, upgrade_price=:up, discount_percent=:dp, cashback_percent=:cp, commission_percent=:cm, points_multiplier=:pm, enabled=:en WHERE id=:id')->execute($params);
+            $pdo->prepare('UPDATE memberships SET name=:n, badge_color=:bc, min_transactions=:mt, min_spend=:ms, upgrade_price=:up, billing_cycle=:bcyc, duration_days=:dd, discount_percent=:dp, cashback_percent=:cp, commission_percent=:cm, points_multiplier=:pm, benefits_json=:ben, voucher_code=:vc, enabled=:en WHERE id=:id')->execute($params);
         } else {
-            $pdo->prepare('INSERT INTO memberships (name,badge_color,min_transactions,min_spend,upgrade_price,discount_percent,cashback_percent,commission_percent,points_multiplier,enabled) VALUES (:n,:bc,:mt,:ms,:up,:dp,:cp,:cm,:pm,:en)')->execute($params);
+            $pdo->prepare('INSERT INTO memberships (name,badge_color,min_transactions,min_spend,upgrade_price,billing_cycle,duration_days,discount_percent,cashback_percent,commission_percent,points_multiplier,benefits_json,voucher_code,enabled) VALUES (:n,:bc,:mt,:ms,:up,:bcyc,:dd,:dp,:cp,:cm,:pm,:ben,:vc,:en)')->execute($params);
             $id = (int)$pdo->lastInsertId();
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'membership_save', "Simpan membership {$params[':n']}");
@@ -504,14 +538,16 @@ class AdminController
             ':it' => trim((string)($b['input_type'] ?? 'phone')),
             ':il' => trim((string)($b['input_label'] ?? 'Nomor Tujuan')),
             ':pm' => $procMode,
+            ':blk' => !empty($b['is_blocked']) ? 1 : 0,
+            ':br' => trim((string)($b['block_reason'] ?? '')) ?: null,
             ':so' => (int)($b['sort_order'] ?? 0),
             ':en' => isset($b['enabled']) ? (int)(bool)$b['enabled'] : 1,
         ];
         if ($id > 0) {
             $params[':id'] = $id;
-            $pdo->prepare('UPDATE categories SET name=:n, slug=:s, icon_name=:in, icon_url=:iu, input_type=:it, input_label=:il, processing_mode=:pm, sort_order=:so, enabled=:en WHERE id=:id')->execute($params);
+            $pdo->prepare('UPDATE categories SET name=:n, slug=:s, icon_name=:in, icon_url=:iu, input_type=:it, input_label=:il, processing_mode=:pm, is_blocked=:blk, block_reason=:br, sort_order=:so, enabled=:en WHERE id=:id')->execute($params);
         } else {
-            $pdo->prepare('INSERT INTO categories (name,slug,icon_name,icon_url,input_type,input_label,processing_mode,sort_order,enabled) VALUES (:n,:s,:in,:iu,:it,:il,:pm,:so,:en)')->execute($params);
+            $pdo->prepare('INSERT INTO categories (name,slug,icon_name,icon_url,input_type,input_label,processing_mode,is_blocked,block_reason,sort_order,enabled) VALUES (:n,:s,:in,:iu,:it,:il,:pm,:blk,:br,:so,:en)')->execute($params);
             $id = (int)$pdo->lastInsertId();
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'category_save', "Simpan kategori {$name}");
@@ -559,13 +595,15 @@ class AdminController
             ':com' => max(0, (int)($b['commission'] ?? 0)),
             ':stk' => max(0, (int)($b['stock'] ?? 9999)),
             ':pop' => !empty($b['is_popular']) ? 1 : 0,
+            ':blk' => !empty($b['is_blocked']) ? 1 : 0,
+            ':br' => trim((string)($b['block_reason'] ?? '')) ?: null,
             ':st' => in_array($b['status'] ?? 'active', ['active', 'inactive', 'empty'], true) ? $b['status'] : 'active',
         ];
         if ($id > 0) {
             $params[':id'] = $id;
-            $pdo->prepare('UPDATE products SET category_id=:cid, provider_id=:pid, code=:c, name=:n, description=:d, image_url=:img, provider_code=:pc, provider_sku=:sku, processing_mode=:pm, capital_price=:cap, selling_price=:sell, commission=:com, stock=:stk, is_popular=:pop, status=:st WHERE id=:id')->execute($params);
+            $pdo->prepare('UPDATE products SET category_id=:cid, provider_id=:pid, code=:c, name=:n, description=:d, image_url=:img, provider_code=:pc, provider_sku=:sku, processing_mode=:pm, capital_price=:cap, selling_price=:sell, commission=:com, stock=:stk, is_popular=:pop, is_blocked=:blk, block_reason=:br, status=:st WHERE id=:id')->execute($params);
         } else {
-            $pdo->prepare('INSERT INTO products (category_id,provider_id,code,name,description,image_url,provider_code,provider_sku,processing_mode,capital_price,selling_price,commission,stock,is_popular,status) VALUES (:cid,:pid,:c,:n,:d,:img,:pc,:sku,:pm,:cap,:sell,:com,:stk,:pop,:st)')->execute($params);
+            $pdo->prepare('INSERT INTO products (category_id,provider_id,code,name,description,image_url,provider_code,provider_sku,processing_mode,capital_price,selling_price,commission,stock,is_popular,is_blocked,block_reason,status) VALUES (:cid,:pid,:c,:n,:d,:img,:pc,:sku,:pm,:cap,:sell,:com,:stk,:pop,:blk,:br,:st)')->execute($params);
             $id = (int)$pdo->lastInsertId();
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'product_save', "Simpan produk {$code}");
@@ -788,16 +826,16 @@ class AdminController
                 }
             }
 
+            $pendingTrxNotif = null;
             if (!empty($trx['user_id']) && ($newStatus === 'success' || $didRefund)) {
-                $nTitle = $newStatus === 'success' ? 'Transaksi Berhasil' : 'Dana Transaksi Dikembalikan';
-                $nBody = $newStatus === 'success'
-                    ? ($trx['product_name'] . ' (' . $trx['ref_id'] . ') berhasil diproses.' . ($sn !== '' ? ' SN: ' . $sn : ''))
-                    : ('Saldo Rp ' . number_format((float)$trx['total_amount'], 0, ',', '.') . ' dari transaksi ' . $trx['ref_id'] . ' telah dikembalikan ke dompet Anda.');
-                $pdo->prepare(
-                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
-                     VALUES ("user", :uid, :t, :b, "transactions", "riwayat", "queued")'
-                )->execute([':uid' => $trx['user_id'], ':t' => $nTitle, ':b' => $nBody]);
-                $notifId = (int)$pdo->lastInsertId();
+                $pendingTrxNotif = [
+                    'event' => $newStatus === 'success' ? 'trx_success' : 'trx_failed',
+                    'title' => $newStatus === 'success' ? 'Transaksi Berhasil' : 'Dana Transaksi Dikembalikan',
+                    'body' => $newStatus === 'success'
+                        ? ($trx['product_name'] . ' (' . $trx['ref_id'] . ') berhasil diproses.' . ($sn !== '' ? ' SN: ' . $sn : ''))
+                        : ('Saldo Rp ' . number_format((float)$trx['total_amount'], 0, ',', '.') . ' dari transaksi ' . $trx['ref_id'] . ' telah dikembalikan ke dompet Anda.'),
+                    'user_id' => (int)$trx['user_id'],
+                ];
             }
 
             $pdo->commit();
@@ -810,12 +848,15 @@ class AdminController
         }
 
         // Dispatch push notification & optional H2H after DB lock is released
-        if ($notifId !== null) {
-            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
-            $nStmt->execute([':id' => $notifId]);
-            if ($nRow = $nStmt->fetch()) {
-                FcmService::sendNotification($pdo, $nRow);
-            }
+        if ($pendingTrxNotif !== null && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, $pendingTrxNotif['event'], [
+                'title' => $pendingTrxNotif['title'],
+                'body' => $pendingTrxNotif['body'],
+                'target_type' => 'user',
+                'target_id' => $pendingTrxNotif['user_id'],
+                'target_page_id' => 'riwayat',
+                'channel_id' => 'transactions',
+            ]);
         }
 
         if (!empty($b['dispatch_h2h']) && $newStatus === 'processing') {
@@ -901,16 +942,16 @@ class AdminController
                     }
                 }
 
+                $pendingReconNotif = null;
                 if (!empty($locked['user_id']) && ($finalStatus === 'success' || $didRefund)) {
-                    $nTitle = $finalStatus === 'success' ? 'Transaksi Berhasil' : 'Dana Transaksi Dikembalikan';
-                    $nBody = $finalStatus === 'success'
-                        ? ($locked['product_name'] . ' (' . $locked['ref_id'] . ') berhasil diproses.' . (!empty($check['serial_number']) ? ' SN: ' . $check['serial_number'] : ''))
-                        : ('Saldo Rp ' . number_format((float)$locked['total_amount'], 0, ',', '.') . ' dari transaksi ' . $locked['ref_id'] . ' telah dikembalikan ke dompet Anda.');
-                    $pdo->prepare(
-                        'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
-                         VALUES ("user", :uid, :t, :b, "transactions", "riwayat", "queued")'
-                    )->execute([':uid' => $locked['user_id'], ':t' => $nTitle, ':b' => $nBody]);
-                    $notifId = (int)$pdo->lastInsertId();
+                    $pendingReconNotif = [
+                        'event' => $finalStatus === 'success' ? 'trx_success' : 'trx_failed',
+                        'title' => $finalStatus === 'success' ? 'Transaksi Berhasil' : 'Dana Transaksi Dikembalikan',
+                        'body' => $finalStatus === 'success'
+                            ? ($locked['product_name'] . ' (' . $locked['ref_id'] . ') berhasil diproses.' . (!empty($check['serial_number']) ? ' SN: ' . $check['serial_number'] : ''))
+                            : ('Saldo Rp ' . number_format((float)$locked['total_amount'], 0, ',', '.') . ' dari transaksi ' . $locked['ref_id'] . ' telah dikembalikan ke dompet Anda.'),
+                        'user_id' => (int)$locked['user_id'],
+                    ];
                 }
             }
             $pdo->commit();
@@ -921,12 +962,15 @@ class AdminController
             Response::error('Gagal memperbarui hasil cek H2H', 'RECONCILE_FAILED', 500);
         }
 
-        if ($notifId !== null) {
-            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
-            $nStmt->execute([':id' => $notifId]);
-            if ($nRow = $nStmt->fetch()) {
-                FcmService::sendNotification($pdo, $nRow);
-            }
+        if (!empty($pendingReconNotif) && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, $pendingReconNotif['event'], [
+                'title' => $pendingReconNotif['title'],
+                'body' => $pendingReconNotif['body'],
+                'target_type' => 'user',
+                'target_id' => $pendingReconNotif['user_id'],
+                'target_page_id' => 'riwayat',
+                'channel_id' => 'transactions',
+            ]);
         }
 
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'trx_check_h2h', "Cek H2H {$trx['ref_id']} => {$finalStatus}");
@@ -966,6 +1010,7 @@ class AdminController
             } catch (Throwable) {
             }
 
+            $pendingTopupNotif = null;
             if ($action === 'approved') {
                 $walletRes = WalletService::mutate(
                     $pdo,
@@ -977,23 +1022,21 @@ class AdminController
                     $topup['topup_code'],
                     'admin:' . $admin['username']
                 );
-                $pdo->prepare(
-                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
-                     VALUES ("user", :uid, "Top Up Berhasil", :body, "transactions", "beranda", "queued")'
-                )->execute([
-                    ':uid' => $topup['user_id'],
-                    ':body' => 'Saldo Rp ' . number_format((float)$topup['amount'], 0, ',', '.') . ' telah masuk ke dompet Skyzz Pedia Anda.',
-                ]);
-                $notifId = (int)$pdo->lastInsertId();
+                $pendingTopupNotif = [
+                    'event' => 'topup_success',
+                    'title' => 'Top Up Berhasil',
+                    'body' => 'Saldo Rp ' . number_format((float)$topup['amount'], 0, ',', '.') . ' telah masuk ke dompet Skyzz Pedia Anda.',
+                    'user_id' => (int)$topup['user_id'],
+                    'page' => 'mutasi',
+                ];
             } else {
-                $pdo->prepare(
-                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
-                     VALUES ("user", :uid, "Top Up Ditolak", :body, "transactions", "topup", "queued")'
-                )->execute([
-                    ':uid' => $topup['user_id'],
-                    ':body' => 'Top Up ' . $topup['topup_code'] . ' ditolak. ' . ($note ?: 'Hubungi CS jika ada kendala.'),
-                ]);
-                $notifId = (int)$pdo->lastInsertId();
+                $pendingTopupNotif = [
+                    'event' => 'topup_failed',
+                    'title' => 'Top Up Ditolak',
+                    'body' => 'Top Up ' . $topup['topup_code'] . ' ditolak. ' . ($note ?: 'Hubungi CS jika ada kendala.'),
+                    'user_id' => (int)$topup['user_id'],
+                    'page' => 'topup',
+                ];
             }
             $pdo->commit();
         } catch (Throwable $e) {
@@ -1004,12 +1047,15 @@ class AdminController
             Response::error('Gagal memproses top up', 'TOPUP_PROCESS_FAILED', 500);
         }
 
-        if ($notifId !== null) {
-            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
-            $nStmt->execute([':id' => $notifId]);
-            if ($nRow = $nStmt->fetch()) {
-                FcmService::sendNotification($pdo, $nRow);
-            }
+        if (!empty($pendingTopupNotif) && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, $pendingTopupNotif['event'], [
+                'title' => $pendingTopupNotif['title'],
+                'body' => $pendingTopupNotif['body'],
+                'target_type' => 'user',
+                'target_id' => $pendingTopupNotif['user_id'],
+                'target_page_id' => $pendingTopupNotif['page'],
+                'channel_id' => 'transactions',
+            ]);
         }
 
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'topup_' . $action, "Topup {$topup['topup_code']} Rp {$topup['amount']}");
@@ -1045,6 +1091,7 @@ class AdminController
             ':rl' => !empty($b['requires_login']) ? 1 : 0,
             ':rp' => !empty($b['requires_proof']) ? 1 : 0,
             ':at' => !empty($b['allow_topup']) ? 1 : 0,
+            ':tbr' => trim((string)($b['topup_block_reason'] ?? '')) ?: null,
             ':ac' => !empty($b['allow_checkout']) ? 1 : 0,
             ':ins' => trim((string)($b['instructions'] ?? '')),
             ':so' => (int)($b['sort_order'] ?? 0),
@@ -1052,9 +1099,9 @@ class AdminController
         ];
         if ($id > 0) {
             $params[':id'] = $id;
-            $pdo->prepare('UPDATE payment_methods SET code=:c,name=:n,method_type=:mt,topup_mode=:tm,account_number=:an,account_name=:nm,qris_image_url=:qr,logo_url=:lg,admin_fee=:af,min_amount=:mn,max_amount=:mx,requires_login=:rl,requires_proof=:rp,allow_topup=:at,allow_checkout=:ac,instructions=:ins,sort_order=:so,enabled=:en WHERE id=:id')->execute($params);
+            $pdo->prepare('UPDATE payment_methods SET code=:c,name=:n,method_type=:mt,topup_mode=:tm,account_number=:an,account_name=:nm,qris_image_url=:qr,logo_url=:lg,admin_fee=:af,min_amount=:mn,max_amount=:mx,requires_login=:rl,requires_proof=:rp,allow_topup=:at,topup_block_reason=:tbr,allow_checkout=:ac,instructions=:ins,sort_order=:so,enabled=:en WHERE id=:id')->execute($params);
         } else {
-            $pdo->prepare('INSERT INTO payment_methods (code,name,method_type,topup_mode,account_number,account_name,qris_image_url,logo_url,admin_fee,min_amount,max_amount,requires_login,requires_proof,allow_topup,allow_checkout,instructions,sort_order,enabled) VALUES (:c,:n,:mt,:tm,:an,:nm,:qr,:lg,:af,:mn,:mx,:rl,:rp,:at,:ac,:ins,:so,:en)')->execute($params);
+            $pdo->prepare('INSERT INTO payment_methods (code,name,method_type,topup_mode,account_number,account_name,qris_image_url,logo_url,admin_fee,min_amount,max_amount,requires_login,requires_proof,allow_topup,topup_block_reason,allow_checkout,instructions,sort_order,enabled) VALUES (:c,:n,:mt,:tm,:an,:nm,:qr,:lg,:af,:mn,:mx,:rl,:rp,:at,:tbr,:ac,:ins,:so,:en)')->execute($params);
             $id = (int)$pdo->lastInsertId();
         }
         AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'payment_method_save', "Simpan metode {$code}");

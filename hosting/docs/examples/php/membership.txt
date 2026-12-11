@@ -1,0 +1,16 @@
+<?php
+$ch = curl_init('https://app.septianfr.web.id/api/v1/membership/subscribe');
+curl_setopt_array($ch, [
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_POST => true,
+    CURLOPT_HTTPHEADER => [
+        'Content-Type: application/json',
+        'Authorization: Bearer ' . $accessToken,
+    ],
+    CURLOPT_POSTFIELDS => json_encode([
+        'membership_id' => 2,
+        'payment_method' => 'saldo',
+    ]),
+]);
+$res = json_decode(curl_exec($ch), true);
+curl_close($ch);

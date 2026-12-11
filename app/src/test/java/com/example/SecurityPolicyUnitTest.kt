@@ -372,4 +372,80 @@ class SecurityPolicyUnitTest {
         assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl("javascript:alert(1)", "app.septianfr.web.id"))
         assertFalse(com.example.ui.webview.isAllowedTurnstileSubframeUrl(null, "app.septianfr.web.id"))
     }
+
+    @Test
+    fun shieldVault_membershipPathsDecodeAccurately() {
+        assertEquals("/membership/plans", ShieldVault.pathMembershipPlans())
+        assertEquals("/membership/subscribe", ShieldVault.pathMembershipSubscribe())
+        assertEquals("/membership/subscriptions", ShieldVault.pathMembershipSubscriptions())
+    }
+
+    @Test
+    fun upgradedModels_supportLoadingOverlayAllowTopupVisibilityAndPageModes() {
+        val loadingCfg = com.example.core.LoadingOverlayConfig(
+            type = "gif",
+            mediaUrl = "https://app.septianfr.web.id/assets/loader.gif",
+            text = "Memuat data..."
+        )
+        assertEquals("gif", loadingCfg.type)
+        assertEquals("Memuat data...", loadingCfg.text)
+
+        val blockedMethod = com.example.core.PaymentMethodOption(
+            code = "motazr_pay",
+            name = "Pembayaran Instan",
+            methodType = "gateway",
+            topupMode = "auto",
+            accountNumber = "",
+            accountName = "",
+            qrisImageUrl = "",
+            adminFee = 0L,
+            minAmount = 10_000L,
+            maxAmount = 5_000_000L,
+            requiresProof = false,
+            instructions = "",
+            allowTopup = false,
+            topupBlockReason = "Metode dibatasi sementara"
+        )
+        assertFalse(blockedMethod.allowTopup)
+        assertEquals("Metode dibatasi sementara", blockedMethod.topupBlockReason)
+
+        val publicDaget = com.example.core.DagetInfo(
+            code = "PUB777",
+            title = "Amplop Publik",
+            note = "Ambil cepat",
+            creatorName = "Admin",
+            totalAmount = 50_000L,
+            remainingAmount = 50_000L,
+            maxClaims = 10,
+            claimedCount = 0,
+            splitType = "random",
+            requiresPin = false,
+            status = "active",
+            expiresAt = "",
+            alreadyClaimed = false,
+            myClaimAmount = 0L,
+            shareUrl = "https://app.septianfr.web.id/daget/PUB777",
+            customStyle = "sunset",
+            visibility = "public",
+            remainingSlots = 10
+        )
+        assertEquals("public", publicDaget.visibility)
+        assertEquals(10, publicDaget.remainingSlots)
+
+        val specPage = com.example.core.RenderedPage(
+            pageId = "promo_native",
+            name = "Promo Native",
+            pageType = "kotlin_spec",
+            version = 2,
+            cacheId = "c2",
+            html = "",
+            requiresLogin = false,
+            pageMode = "kotlin_spec",
+            externalUrl = "",
+            kotlinSpec = """{"title":"Promo","sections":[]}""",
+            pageCategory = "promo"
+        )
+        assertEquals("kotlin_spec", specPage.pageMode)
+        assertEquals("promo", specPage.pageCategory)
+    }
 }

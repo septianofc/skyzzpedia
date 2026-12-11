@@ -1,0 +1,17 @@
+<?php
+$ch = curl_init('https://app.septianfr.web.id/api/v1/auth/login');
+curl_setopt_array($ch, [
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_POST => true,
+    CURLOPT_HTTPHEADER => [
+        'Content-Type: application/json',
+        'X-App-Id: APP-SKYZZ-001',
+        'X-Device-Uuid: AND-DEVICE-001',
+    ],
+    CURLOPT_POSTFIELDS => json_encode([
+        'identifier' => 'member@email.com',
+        'password' => 'PasswordKuat123',
+    ]),
+]);
+$response = json_decode(curl_exec($ch), true);
+curl_close($ch);

@@ -189,6 +189,8 @@ class AppController
                 'recaptcha_v3_site_key' => trim((string)($settings['recaptcha_v3_site_key'] ?? '')),
                 'recaptcha_v3_all_forms' => ($settings['recaptcha_v3_all_forms'] ?? '0') === '1',
                 'recaptcha_v3_min_score' => is_numeric($settings['recaptcha_v3_min_score'] ?? null) ? (float)$settings['recaptcha_v3_min_score'] : 0.5,
+                'otp_login_enabled' => ($settings['otp_login_enabled'] ?? '0') === '1',
+                'otp_register_enabled' => ($settings['otp_register_enabled'] ?? '0') === '1',
                 'strict_register_play_integrity' => ($settings['strict_register_play_integrity'] ?? '0') === '1',
                 'default_topup_mode' => ($settings['default_topup_mode'] ?? 'manual') === 'auto' ? 'auto' : 'manual',
                 'default_transaction_mode' => ($settings['default_transaction_mode'] ?? 'manual') === 'auto' ? 'auto' : 'manual',
@@ -198,10 +200,21 @@ class AppController
                 'default_payment_gateway' => ($settings['default_payment_gateway'] ?? 'motazr') === 'motazr_pay' ? 'motazr_pay' : 'motazr',
                 'motazr_pay_detail_mode' => ($settings['motazr_pay_detail_mode'] ?? 'native') === 'custom_template' ? 'custom_template' : 'native',
                 'motazr_pay_custom_template_id' => $settings['motazr_pay_custom_template_id'] ?? 'motazr_pay_detail',
+                'apk_download_url' => trim((string)($settings['apk_download_url'] ?? '')) ?: ($ver['download_url'] ?? ''),
+                'device_blocked' => AuthMiddleware::isDeviceBlocked($pdo, $deviceUuid),
                 'is_logged_in' => $user !== null,
                 'point_name' => $settings['point_name'] ?? 'Skyzz Coin',
                 'store_open_hours' => $settings['store_open_hours'] ?? '00:00 - 23:59 WIB',
                 'home_page_id' => $settings['home_page_id'] ?? 'beranda',
+            ],
+            'loading_config' => [
+                'type' => in_array($settings['app_loading_type'] ?? 'default', ['default', 'logo', 'gif', 'video'], true) ? $settings['app_loading_type'] : 'default',
+                'media_url' => trim((string)($settings['app_loading_media_url'] ?? '')),
+                'text' => trim((string)($settings['app_loading_text'] ?? 'Memuat...')) ?: 'Memuat...',
+            ],
+            'onesignal' => [
+                'enabled' => ($settings['onesignal_enabled'] ?? '0') === '1' && trim((string)($settings['onesignal_app_id'] ?? '')) !== '',
+                'app_id' => trim((string)($settings['onesignal_app_id'] ?? '69b537e3-dfd6-48d3-a677-19331c3f6f89')),
             ],
             'receipt' => [
                 'header' => $settings['receipt_header'] ?? 'SKYZZ PEDIA — STRUK RESMI',
@@ -298,26 +311,16 @@ class AppController
         $extra['is_logged_in'] = $user ? '1' : '0';
         $extra['status_login'] = $user ? 'MEMBER' : 'PUBLIK';
         $baseUrl = rtrim((string)($app['website_url'] ?: Database::config()['base_url']), '/');
-        $rawTemplate = (string)$page['unified_code'];
-        $rawFooter = trim((string)($page['footer_html'] ?? ''));
-        if ($rawFooter === '') {
-            $rawFooter = trim((string)($app['settings']['custom_page_default_footer'] ?? ''));
-        }
-        $renderedFooter = $rawFooter !== '' ? ShortcodeEngine::render($rawFooter, $app, $user, $extra) : '';
-        $hasFooterPlaceholder = str_contains($rawTemplate, '{{footer_custom}}');
-        if ($renderedFooter !== '') {
-            $extra['footer_custom'] = $renderedFooter;
-        }
-        $renderedHtml = ShortcodeEngine::render($rawTemplate, $app, $user, $extra);
-        if ($renderedFooter !== '' && !$hasFooterPlaceholder) {
-            $renderedHtml .= '<footer class="skyzz-custom-footer">' . $renderedFooter . '</footer>';
-        }
+        $rendered = PageRenderer::render($pdo, $app, $page, $user, $extra);
 
         Response::ok([
             'page_id' => $page['page_id'],
             'name' => $page['name'],
             'page_type' => $page['page_type'],
             'page_category' => $page['page_category'] ?? 'custom_feature',
+            'page_mode' => $rendered['page_mode'],
+            'external_url' => $rendered['external_url'],
+            'kotlin_spec' => $rendered['kotlin_spec'],
             'page_link' => $baseUrl . '/kustom/' . $page['page_id'],
             'query_params' => $safeQueryParams,
             'version' => (int)$page['version'],
@@ -325,8 +328,8 @@ class AppController
             'requires_login' => (bool)$page['requires_login'],
             'cache_enabled' => (bool)$page['cache_enabled'],
             'api_permissions' => json_decode((string)($page['api_permissions_json'] ?? '[]'), true) ?: [],
-            'rendered_html' => $renderedHtml,
-            'rendered_footer_html' => $renderedFooter,
+            'rendered_html' => $rendered['rendered_html'],
+            'rendered_footer_html' => $rendered['rendered_footer_html'],
             'updated_at' => $page['updated_at'],
         ], 'Halaman berhasil dimuat');
     }
@@ -388,8 +391,12 @@ class AppController
     private static function queryMatchingNotifications(PDO $pdo, ?array $user, string $deviceUuid, int $sinceId, int $limit): array
     {
         $limit = max(1, min(100, $limit));
+        $cutoff = ($user && !empty($user['created_at']))
+            ? (string)$user['created_at']
+            : date('Y-m-d H:i:s', time() - (7 * 86400));
+
         $conds = ['target_type = "all"'];
-        $params = [':sid' => $sinceId];
+        $params = [':sid' => $sinceId, ':cutoff' => $cutoff];
         if ($user) {
             $conds[] = '(target_type = "user" AND target_id = :uid)';
             $conds[] = '(target_type = "membership" AND target_id = :mid)';
@@ -409,7 +416,7 @@ class AppController
                 $params[':dev'] = mb_substr($deviceUuid, 0, 100);
             }
         }
-        $where = 'id > :sid AND (' . implode(' OR ', $conds) . ')';
+        $where = 'id > :sid AND created_at >= :cutoff AND (' . implode(' OR ', $conds) . ')';
         $sql = "SELECT id, target_type, title, body, image_url, channel_id, target_page_id, is_read, created_at
                 FROM notifications WHERE {$where} ORDER BY id DESC LIMIT {$limit}";
         $stmt = $pdo->prepare($sql);
@@ -521,6 +528,8 @@ class AppController
             'membership_id' => (int)$user['membership_id'],
             'membership_name' => $user['membership_name'],
             'membership_color' => $user['membership_color'],
+            'membership_expires_at' => $user['membership_expires_at'] ?? null,
+            'email_verified' => (bool)($user['email_verified'] ?? false),
             'discount_percent' => (float)$user['discount_percent'],
             'cashback_percent' => (float)$user['cashback_percent'],
             'biometric_enabled' => (bool)$user['biometric_enabled'],

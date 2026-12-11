@@ -1,0 +1,1556 @@
+Dan Di Apk Jika Akun Dinonaktifkan Maka Tampilkan Halaman Diblokir Dengan Alasan Admin, Dan Tombol Aju Banding+alasan (Permintaan Banding) Dan Permanen Hanya Bisa Logout, Atau Bisa Juga Logout Akun, Jika Device Keblokir Maka Tolak Kemanapun (Halaman Device Blokir, Hanya Ada Tombol Banding) Dan Perbaikan, Tambahkan Fitur Bisa Blokir Transaksi Pada Kategori, Atau Produk Tertentu, Dan Bisa Blokir Topup Pada Metode Pembayaran Tertentu, Dan Perbaikan Sistem Daget Masa Kunjungi Link https://app.septianfr.web.id/daget/DG3673455A4L Gak Redirect Otomatis Ke Apk Jika Udah Download, Dan Jika Belum Ada Apk Redirect Ke Playstore Kalau Gak Halaman Download Jika Playstore Kosong, Ini Apk Udah Didownload Malah Redirect Ke Playstore, Gak Diperbaikin Ini Daget Nya, Dan Perbaikan Daget Bisa Publik Semua Orang Bisa Ambil (Jika Ada Password Wajib), Dan Bisa Private Yang Tau Link Nya Aja (Tetep Kalau Ada Password) Perbagus UI Daget Agar Kayak Dana Kaget Pas Buat Amplop Dan Terima Amplop, Bisa Pilih Amplop Juga, Integrasi FCM ke Skyzz Pedia menggunakan PHP + cPanel bisa dilakukan tanpa VPS dan tanpa Node.js.
+
+Saya sarankan menggunakan FCM HTTP v1 API, bukan FCM Legacy API. Sistem ini memungkinkan backend Skyzz Pedia mengirim notifikasi ke HP pengguna melalui Firebase. Firebase +1
+
+### 1\. Gambaran sistem yang akan dibuat
+
+Aplikasi Android Skyzz Pedia
+
+Menerima FCM Device Token
+
+Mengirim token perangkat ke backend
+
+Backend PHP Skyzz Pedia
+
+Menyimpan token dan mengelola notifikasi
+
+OAuth 2.0 + FCM HTTP v1
+
+Firebase Cloud Messaging
+
+Meneruskan notifikasi ke perangkat pengguna
+
+Contohnya, ketika transaksi pulsa berhasil:
+
+* Backend menerima status transaksi berhasil.
+
+* Backend mencari token FCM milik pengguna.
+
+* PHP mengirim notifikasi ke Firebase.
+
+* Firebase meneruskan notifikasi ke HP pengguna.
+
+### 2\. Persiapan Firebase
+
+Gunakan project Firebase `skyzz-login` yang ada di screenshot.
+
+Pastikan:
+
+* Service Account JSON sudah diunduh.
+
+* Firebase Cloud Messaging API (V1) sudah aktif.
+
+* Aplikasi Android sudah terhubung dengan Firebase yang sama.
+
+* `google-services.json` sudah sesuai dengan package name aplikasi.
+
+Dokumentasi: [Firebase Cloud Messaging Setup](https://firebase.google.com/docs/cloud-messaging/send/admin-sdk?utm_source=chatgpt.com).
+
+### 3\. Struktur file di hosting cPanel
+
+Contoh struktur yang saya rekomendasikan:
+
+```text
+/home/USERNAME/
+│
+├── private/
+│   └── firebase-service-account.json
+│
+└── public_html/
+    └── skyzzpedia/
+        ├── config/
+        │   └── fcm.php
+        │
+        ├── api/
+        │   ├── fcm-register.php
+        │   └── fcm-send.php
+        │
+        └── admin/
+            └── notifications.php
+```
+
+Penting: JSON Service Account harus berada di luar `public_html`, sehingga tidak bisa diunduh melalui browser.
+
+### 4\. Buat file config/fcm.php
+
+Berikut inti pengiriman notifikasi menggunakan PHP, cURL, dan OpenSSL. Tidak memerlukan Node.js.
+
+```php
+
+<?php
+/**
+ * Skyzz Pedia - Firebase Cloud Messaging HTTP v1
+ * Membutuhkan PHP cURL dan OpenSSL.
+ */
+
+function fcmBase64Url($data) {
+    return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+}
+
+function fcmGetAccessToken() {
+    $serviceFile = '/home/USERNAME/private/firebase-service-account.json';
+
+    if (!is_file($serviceFile)) {
+        throw new Exception('Service Account JSON tidak ditemukan.');
+    }
+
+    $key = json_decode(file_get_contents($serviceFile), true);
+
+    if (
+        !$key ||
+        empty($key['client_email']) ||
+        empty($key['private_key']) ||
+        empty($key['project_id'])
+    ) {
+        throw new Exception('Format Service Account tidak valid.');
+    }
+
+    $cacheFile = sys_get_temp_dir() . '/skyzz_fcm_' .
+        hash('sha256', $key['client_email']) . '.json';
+
+    // Gunakan access token yang masih berlaku.
+    if (is_file($cacheFile)) {
+        $cache = json_decode(file_get_contents($cacheFile), true);
+
+        if (
+            !empty($cache['access_token']) &&
+            !empty($cache['expires_at']) &&
+            $cache['expires_at'] > time() + 60
+        ) {
+            return $cache['access_token'];
+        }
+    }
+
+    $now = time();
+
+    $header = fcmBase64Url(json_encode([
+        'alg' => 'RS256',
+        'typ' => 'JWT'
+    ]));
+
+    $claim = fcmBase64Url(json_encode([
+        'iss' => $key['client_email'],
+        'scope' => 'https://www.googleapis.com/auth/firebase.messaging',
+        'aud' => 'https://oauth2.googleapis.com/token',
+        'iat' => $now,
+        'exp' => $now + 3600
+    ]));
+
+    $unsigned = $header . '.' . $claim;
+
+    $privateKey = openssl_pkey_get_private(
+        $key['private_key']
+    );
+
+    if (!$privateKey) {
+        throw new Exception('Private key tidak dapat dibaca.');
+    }
+
+    $signature = '';
+
+    if (!openssl_sign(
+        $unsigned,
+        $signature,
+        $privateKey,
+        OPENSSL_ALGO_SHA256
+    )) {
+        throw new Exception('Gagal membuat JWT signature.');
+    }
+
+    $jwt = $unsigned . '.' . fcmBase64Url($signature);
+
+    $ch = curl_init('https://oauth2.googleapis.com/token');
+
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => http_build_query([
+            'grant_type' =>
+                'urn:ietf:params:oauth:grant-type:jwt-bearer',
+            'assertion' => $jwt
+        ]),
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 30
+    ]);
+
+    $response = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlError = curl_error($ch);
+
+    curl_close($ch);
+
+    if ($response === false || $httpCode !== 200) {
+        throw new Exception(
+            'OAuth gagal: ' . ($curlError ?: $response)
+        );
+    }
+
+    $result = json_decode($response, true);
+
+    if (empty($result['access_token'])) {
+        throw new Exception('Access token tidak diterima.');
+    }
+
+    $cache = [
+        'access_token' => $result['access_token'],
+        'expires_at' => $now + ($result['expires_in'] ?? 3600)
+    ];
+
+    file_put_contents($cacheFile, json_encode($cache), LOCK_EX);
+    @chmod($cacheFile, 0600);
+
+    return $result['access_token'];
+}
+
+/**
+ * Mengirim notifikasi ke satu perangkat.
+ */
+function fcmSend(
+    $deviceToken,
+    $title,
+    $body,
+    $data = []
+) {
+    $serviceFile = '/home/USERNAME/private/firebase-service-account.json';
+    $key = json_decode(file_get_contents($serviceFile), true);
+
+    if (!$key || empty($key['project_id'])) {
+        throw new Exception('Project Firebase tidak valid.');
+    }
+
+    if (!$deviceToken) {
+        throw new Exception('Device token kosong.');
+    }
+
+    // FCM data payload wajib menggunakan string.
+    $safeData = [];
+
+    foreach ($data as $name => $value) {
+        $safeData[(string)$name] = is_string($value)
+            ? $value
+            : (is_scalar($value) ? (string)$value : json_encode($value));
+    }
+
+    $accessToken = fcmGetAccessToken();
+
+    $url = 'https://fcm.googleapis.com/v1/projects/' .
+        $key['project_id'] . '/messages:send';
+
+    $payload = [
+        'message' => [
+            'token' => $deviceToken,
+            'notification' => [
+                'title' => $title,
+                'body' => $body
+            ],
+            'data' => $safeData
+        ]
+    ];
+
+    $ch = curl_init($url);
+
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => json_encode($payload),
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => 30,
+        CURLOPT_HTTPHEADER => [
+            'Authorization: Bearer ' . $accessToken,
+            'Content-Type: application/json'
+        ]
+    ]);
+
+    $response = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlError = curl_error($ch);
+
+    curl_close($ch);
+
+    if ($response === false) {
+        throw new Exception('FCM cURL error: ' . $curlError);
+    }
+
+    $result = json_decode($response, true);
+
+    if ($httpCode < 200 || $httpCode >= 300) {
+        throw new Exception(
+            'FCM HTTP ' . $httpCode . ': ' . $response
+        );
+    }
+
+    return [
+        'success' => true,
+        'http_code' => $httpCode,
+        'response' => $result
+    ];
+}
+```
+
+Ganti kedua lokasi `USERNAME` dengan username hosting cPanel kamu.
+
+### 5\. Buat tabel database token FCM
+
+Token setiap perangkat harus disimpan agar backend mengetahui perangkat mana yang akan menerima notifikasi.
+
+Jalankan SQL berikut di phpMyAdmin:
+
+```sql
+CREATE TABLE fcm_tokens (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    device_token TEXT NOT NULL,
+    platform VARCHAR(30) DEFAULT 'android',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY unique_user_device (user_id, id)
+);
+```
+
+Catatan: Untuk implementasi produksi, sebaiknya tambahkan indeks unik berbasis hash token agar satu token tidak terdaftar berulang kali, dan tangani perpindahan token antar akun.
+
+### 6\. Contoh pemanggilan notifikasi
+
+Misalnya transaksi pulsa pengguna berhasil:
+
+```php
+require_once __DIR__ . '/../config/fcm.php';
+
+// Token harus diambil dari database berdasarkan user_id
+$token = $deviceToken;
+
+$result = fcmSend(
+    $token,
+    'Transaksi Berhasil',
+    'Transaksi pulsa kamu telah berhasil.',
+    [
+        'type' => 'transaction',
+        'transaction_id' => 'TRX123456',
+        'status' => 'success'
+    ]
+);
+```
+
+Dengan pola ini, kamu bisa membuat beberapa jenis notifikasi:
+
+| Kejadian           | Judul notifikasi      |
+| ------------------ | --------------------- |
+| Transaksi berhasil | Transaksi Berhasil    |
+| Transaksi gagal    | Transaksi Gagal       |
+| Deposit masuk      | Deposit Berhasil      |
+| Pengumuman admin   | Informasi Skyzz Pedia |
+| Pembaruan aplikasi | Update Aplikasi       |
+
+### 7\. Integrasi dari aplikasi Android
+
+Ini bagian yang tidak boleh terlewat.
+
+Aplikasi Android harus mengambil FCM Device Token, lalu mengirimkannya ke backend PHP.
+
+Jika menggunakan Android Native Kotlin, pengambilan token contohnya:
+
+```kotlin
+FirebaseMessaging.getInstance().token
+    .addOnSuccessListener { token ->
+        // Kirim token ke API backend Skyzz Pedia
+        // Simpan berdasarkan akun pengguna yang sedang login
+    }
+```
+
+Backend kemudian menyimpan token tersebut ke tabel `fcm_tokens`.
+
+Ketika token diperbarui oleh Firebase, aplikasi juga harus mengirim token terbaru ke backend.
+
+Penting: API pendaftaran token harus memverifikasi sesi login pengguna. Jangan menerima `user_id` sembarangan dari request aplikasi.
+
+### 8\. Fitur dashboard admin
+
+Saya menyarankan dashboard Skyzz Pedia nantinya memiliki halaman khusus:
+
+Firebase Notification Center
+
+Konsep
+
+### —
+
+Perangkat terdaftar
+
+### —
+
+Notifikasi terkirim
+
+Form kirim notifikasi
+
+Contoh tampilan rancangan dashboard
+
+Judul notifikasi
+
+Promo Skyzz Pedia
+
+Isi notifikasi
+
+Nikmati layanan terbaru Skyzz Pedia!
+
+Target penerima
+
+Semua pengguna
+
+Prioritas
+
+Normal
+
+Tampilan ini belum terhubung ke backend.
+
+### 9\. Saya sarankan kita integrasikan langsung ke project asli
+
+Supaya tidak terjadi kesalahan seperti integrasi sebelumnya, saya ingin menyesuaikan kode dengan struktur Skyzz Pedia yang sebenarnya.
+
+Silakan upload ZIP source code Skyzz Pedia terbaru, terutama yang berisi:
+
+* Source code backend PHP.
+
+* Database atau file SQL.
+
+* Source code Android/Flutter.
+
+* Sistem login dan autentikasi pengguna.
+
+Saya akan bantu menyusun integrasi lengkap dengan ketentuan:
+
+* Registrasi dan pembaruan FCM Token otomatis.
+
+* Token tersimpan berdasarkan akun dan perangkat.
+
+* Notifikasi transaksi berhasil, gagal, dan pending.
+
+* Notifikasi deposit dan pembayaran.
+
+* Notifikasi pengumuman dari dashboard admin.
+
+* Pengaturan prioritas notifikasi.
+
+* Riwayat pengiriman dan pencatatan error.
+
+* Penghapusan token perangkat yang sudah tidak valid.
+
+* Notifikasi tetap dapat diterima ketika aplikasi tidak sedang dibuka.
+
+Targetnya: satu sistem FCM terpusat yang dikendalikan backend PHP Skyzz Pedia, bukan pengiriman notifikasi manual dari Firebase Console, 
+
+Saya ingin melakukan integrasi dan pengembangan sistem Firebase Cloud Messaging (FCM) secara FULL ke aplikasi Android Skyzz Pedia.
+
+1. TEKNOLOGI YANG DIGUNAKAN
+
+- Android Native menggunakan Kotlin.
+- Firebase Cloud Messaging (FCM).
+- Firebase Admin SDK menggunakan FCM HTTP v1 API.
+- Backend menggunakan PHP Native.
+- Database menggunakan MySQL.
+- Hosting menggunakan cPanel.
+- Komunikasi API menggunakan HTTPS dan JSON.
+- Autentikasi menggunakan sistem login yang sudah tersedia di project.
+
+Jangan mengganti teknologi, framework, sistem login, struktur aplikasi, atau arsitektur project yang sudah ada.
+
+2. REGISTRASI FCM TOKEN OTOMATIS
+
+Implementasikan FirebaseMessagingService pada Android Kotlin.
+
+Ketentuan:
+
+1. Ketika pengguna login, aplikasi otomatis mengambil FCM Device Token.
+2. Token dikirim ke backend PHP melalui API HTTPS.
+3. Token disimpan berdasarkan user_id dan device_id.
+4. Setiap perangkat memiliki identitas perangkat tersendiri.
+5. Jika pengguna login di beberapa perangkat, setiap perangkat memiliki token masing-masing.
+6. Jika pengguna logout, lakukan pengaturan token sesuai kebijakan sesi akun.
+7. Ketika Firebase memperbarui token melalui onNewToken(), aplikasi otomatis mengirim token terbaru ke backend.
+8. Jika token belum berhasil dikirim karena internet terputus, simpan sementara dan lakukan sinkronisasi ulang.
+9. Jangan mengirim token sebelum identitas pengguna terverifikasi.
+10. Jangan menghapus token perangkat lain ketika pengguna login di perangkat baru.
+
+Gunakan FirebaseMessaging.getInstance().token dan FirebaseMessagingService.onNewToken().
+
+3. DATABASE TOKEN PERANGKAT
+
+Buat tabel khusus untuk menyimpan token FCM.
+
+Data minimal:
+
+- id
+- user_id
+- device_id
+- device_name
+- device_model
+- platform
+- fcm_token
+- is_active
+- last_seen
+- created_at
+- updated_at
+
+Ketentuan:
+
+- Satu pengguna dapat mempunyai banyak perangkat.
+- Satu perangkat memiliki token terbaru.
+- Token yang sudah kedaluwarsa atau tidak valid dapat dinonaktifkan.
+- Jangan menyimpan token duplikat.
+- Gunakan indeks database yang sesuai.
+
+4. NOTIFIKASI TRANSAKSI OTOMATIS
+
+Integrasikan notifikasi dengan sistem transaksi yang sudah tersedia.
+
+Jenis notifikasi:
+
+A. Transaksi berhasil
+Judul: Transaksi Berhasil
+Pesan: Transaksi {nama_produk} berhasil diproses.
+
+B. Transaksi gagal
+Judul: Transaksi Gagal
+Pesan: Transaksi {nama_produk} gagal diproses. Silakan periksa detail transaksi.
+
+C. Transaksi pending
+Judul: Transaksi Diproses
+Pesan: Transaksi {nama_produk} sedang menunggu penyelesaian.
+
+Ketentuan:
+
+- Notifikasi dikirim otomatis ketika status transaksi berubah.
+- Penerima harus pemilik transaksi.
+- Jangan mengirim notifikasi berulang untuk perubahan status yang sama.
+- Sertakan transaction_id pada payload data.
+- Ketika notifikasi ditekan, arahkan ke halaman detail transaksi yang sesuai.
+- Jangan mengubah proses transaksi, perhitungan harga, saldo, atau integrasi H2H yang sudah ada.
+
+5. NOTIFIKASI DEPOSIT DAN PEMBAYARAN
+
+Buat notifikasi otomatis untuk:
+
+- Deposit berhasil.
+- Deposit pending.
+- Deposit gagal.
+- Pembayaran berhasil.
+- Pembayaran pending.
+- Pembayaran gagal.
+- Pembayaran QRIS.
+- Pembayaran tagihan.
+- Perubahan status pembayaran.
+
+Notifikasi harus terhubung dengan status sebenarnya dari backend.
+
+Jangan mengirim notifikasi berhasil sebelum backend benar-benar memastikan transaksi berhasil.
+
+6. NOTIFIKASI PENGUMUMAN ADMIN
+
+Tambahkan fitur pengiriman pengumuman melalui dashboard admin.
+
+Admin dapat:
+
+- Membuat judul notifikasi.
+- Membuat isi pesan.
+- Mengirim kepada semua pengguna.
+- Mengirim kepada pengguna tertentu.
+- Mengirim kepada kelompok pengguna berdasarkan kriteria yang tersedia.
+- Menjadwalkan pengiriman jika sistem mendukung.
+- Melihat riwayat notifikasi.
+- Melihat status pengiriman.
+- Menghapus atau mengarsipkan pengumuman dari dashboard tanpa menghapus riwayat pengiriman.
+
+Pastikan hanya admin yang memiliki izin dapat mengirim pengumuman.
+
+7. PENGATURAN PRIORITAS NOTIFIKASI
+
+Sediakan pengaturan prioritas:
+
+- LOW: notifikasi informasi biasa.
+- NORMAL: notifikasi standar.
+- HIGH: notifikasi penting seperti transaksi dan pembayaran.
+
+Sesuaikan dengan konfigurasi Android Notification Channel.
+
+Buat channel terpisah:
+
+- Transaksi.
+- Deposit dan pembayaran.
+- Pengumuman.
+- Informasi aplikasi.
+
+Pengaturan prioritas harus memperhatikan batasan Android dan pengaturan notifikasi yang dipilih pengguna. Jangan mencoba melewati pengaturan pengguna atau mode senyap perangkat.
+
+8. RIWAYAT PENGIRIMAN DAN ERROR LOG
+
+Buat tabel riwayat notifikasi yang mencatat:
+
+- id
+- user_id
+- device_id
+- notification_type
+- title
+- body
+- payload
+- fcm_message_id
+- delivery_status
+- priority
+- error_code
+- error_message
+- created_at
+- sent_at
+
+Status pengiriman:
+
+- QUEUED
+- PROCESSING
+- ACCEPTED
+- FAILED
+- INVALID_TOKEN
+
+Sediakan dashboard untuk melihat:
+
+- Total notifikasi.
+- Total pengiriman diterima FCM.
+- Total gagal.
+- Jumlah antrean.
+- Detail error.
+- Waktu pengiriman.
+- Tujuan penerima.
+
+Catatan: ACCEPTED berarti diterima FCM, bukan bukti bahwa notifikasi sudah tampil atau dibaca pengguna.
+
+9. PENGHAPUSAN TOKEN TIDAK VALID
+
+Implementasikan penanganan respons FCM HTTP v1.
+
+Jika Firebase mengembalikan kesalahan UNREGISTERED:
+
+- Tandai token tidak aktif.
+- Jangan mengirim ulang token tersebut.
+- Catat alasan penghapusan.
+- Bersihkan token tidak valid sesuai kebijakan retensi.
+
+Jangan menghapus token hanya karena kesalahan sementara seperti timeout, jaringan terputus, atau server error.
+
+Tangani kesalahan autentikasi, permission, quota, dan payload secara terpisah.
+
+10. NOTIFIKASI SAAT APLIKASI TIDAK DIBUKA
+
+Pastikan notifikasi dapat diterima ketika:
+
+- Aplikasi sedang dibuka.
+- Aplikasi berada di background.
+- Aplikasi tidak sedang dibuka.
+- Pengguna berpindah aplikasi.
+- Perangkat kembali terhubung ke internet.
+
+Gunakan FirebaseMessagingService dan payload notification + data sesuai kebutuhan.
+
+Implementasikan:
+
+- NotificationCompat.
+- NotificationManager.
+- PendingIntent.
+- Notification Channel.
+- Deep link atau navigasi internal berdasarkan jenis notifikasi.
+
+Perhatikan perbedaan penanganan notification payload dan data payload pada Android.
+
+Jangan mengandalkan proses background aplikasi untuk pengiriman notifikasi. Pengiriman harus dilakukan dari backend ke FCM.
+
+Pastikan izin POST_NOTIFICATIONS ditangani untuk Android 13 ke atas.
+
+Jangan menjanjikan notifikasi selalu muncul apabila pengguna menonaktifkan izin notifikasi, koneksi terputus, atau sistem operasi membatasi aplikasi.
+
+11. KEAMANAN BACKEND
+
+- Simpan Service Account JSON di luar public_html.
+- Jangan memasukkan private key Firebase ke APK.
+- Jangan menyimpan access token OAuth secara permanen di APK.
+- Gunakan FCM HTTP v1.
+- Gunakan OAuth 2.0 Service Account.
+- Validasi autentikasi setiap API.
+- Gunakan prepared statements PDO/MySQLi.
+- Terapkan rate limiting.
+- Lindungi endpoint admin.
+- Validasi kepemilikan transaksi.
+- Jangan mempercayai user_id dari request tanpa autentikasi.
+- Gunakan HTTPS.
+- Jangan menampilkan private key atau informasi rahasia di error log.
+
+12. SISTEM ANTREAN NOTIFIKASI
+
+Karena hosting menggunakan cPanel PHP, buat sistem antrean berbasis MySQL.
+
+Ketentuan:
+
+- Notifikasi transaksi masuk antrean.
+- Cron Job cPanel memproses antrean secara berkala.
+- Gunakan status QUEUED dan PROCESSING.
+- Cegah dua worker memproses pekerjaan yang sama.
+- Terapkan retry untuk kegagalan sementara dengan batas percobaan.
+- Gunakan idempotency key agar tidak terjadi pengiriman ganda.
+- Pisahkan proses transaksi dari proses pengiriman notifikasi agar transaksi tidak terganggu jika FCM bermasalah.
+
+13. INTEGRASI TANPA MERUSAK PROJECT
+
+Ini merupakan persyaratan paling penting.
+
+Sebelum mengubah kode:
+
+1. Periksa seluruh struktur project.
+2. Identifikasi bahasa dan arsitektur aplikasi Android.
+3. Identifikasi Firebase yang sudah terpasang.
+4. Periksa sistem login dan logout.
+5. Periksa sistem database dan autentikasi PHP.
+6. Identifikasi tabel transaksi, deposit, dan pembayaran.
+7. Identifikasi mekanisme perubahan status transaksi.
+8. Periksa sistem navigasi Android yang sudah ada.
+
+Jangan membuat sistem login baru.
+
+Jangan membuat database transaksi baru jika sudah tersedia.
+
+Jangan mengganti nama tabel, kolom, endpoint, package name, applicationId, atau konfigurasi build tanpa alasan teknis yang benar-benar diperlukan.
+
+Integrasikan FCM dengan sistem yang sudah berjalan.
+
+14. OUTPUT YANG WAJIB DIBUAT
+
+Hasil akhir harus mencakup:
+
+1. Kode Kotlin lengkap untuk FirebaseMessagingService.
+2. Kode registrasi dan pembaruan FCM Token.
+3. Kode pengelolaan token berdasarkan akun dan perangkat.
+4. Kode Notification Manager.
+5. Kode navigasi ketika notifikasi ditekan.
+6. Seluruh endpoint PHP yang dibutuhkan.
+7. File konfigurasi Firebase PHP.
+8. SQL lengkap untuk tabel FCM.
+9. Sistem antrean notifikasi.
+10. Sistem pengiriman FCM HTTP v1.
+11. Cron Job cPanel.
+12. Integrasi notifikasi transaksi, deposit, dan pembayaran.
+13. Halaman dashboard admin.
+14. Riwayat notifikasi dan error log.
+15. Panduan konfigurasi dan pengujian.
+
+Buat kode lengkap dan siap diintegrasikan, bukan potongan kode, pseudocode, atau contoh yang tidak saling terhubung.
+
+Jangan menggunakan placeholder yang membuat sistem tidak bisa dijalankan.
+
+Jika ada informasi yang belum tersedia, periksa project terlebih dahulu dan jelaskan bagian yang membutuhkan konfigurasi.
+
+15. PENGUJIAN WAJIB
+
+Lakukan pengujian:
+
+- Registrasi token saat login.
+- Pembaruan token otomatis.
+- Login pada dua perangkat.
+- Logout.
+- Transaksi berhasil.
+- Transaksi gagal.
+- Transaksi pending.
+- Deposit berhasil.
+- Pembayaran QRIS.
+- Pengumuman admin.
+- Notifikasi ketika aplikasi foreground.
+- Notifikasi ketika aplikasi background.
+- Notifikasi ketika aplikasi tidak sedang dibuka.
+- Token tidak valid.
+- Koneksi internet terputus.
+- Pengiriman notifikasi berulang.
+- Riwayat dan error log.
+
+Pastikan semua fitur tidak mengganggu fungsi utama Skyzz Pedia.
+
+TARGET AKHIR: SKYZZ PEDIA MEMILIKI SISTEM NOTIFIKASI FCM TERPUSAT, OTOMATIS, AMAN, TERINTEGRASI DENGAN KOTLIN NATIVE DAN BACKEND PHP CPANEL, SERTA DAPAT DIKELOLA SEPENUHNYA MELALUI DASHBOARD ADMIN, Atau Jika Gak FCM Berarti Notif OneSignal Bisa Dinyalakan Bisa Dimatikan Pilih Salah Satu Notif Buat Transaksi, Topup, Daget, Dll, Ini One Signal: # 1. Install the SDK
+Read our [Native Android documentation](https://documentation.onesignal.com/docs/android-sdk-setup) to learn how to install the SDK. Using Android Studio with the Gradle build automation tool provides the swiftest installation
+Your App ID: `69b537e3-dfd6-48d3-a677-19331c3f6f89`
+Using an AI coding assistant? For AI-driven installation, use this prompt:
+Integrate the OneSignal SDK into this codebase.
+
+Follow the instructions at: https://raw.githubusercontent.com/OneSignal/sdk-ai-prompts/main/docs/android/ai-prompt.md
+
+App ID: 69b537e3-dfd6-48d3-a677-19331c3f6f89
+Integrate the OneSignal SDK into this codebase.
+
+Follow the instructions at: https://raw.githubusercontent.com/OneSignal/sdk-ai-prompts/main/docs/android/ai-prompt.md
+
+App ID: 69b537e3-dfd6-48d3-a677-19331c3f6f89
+# 2. Test for Subscribed Users
+Build and run your app. The OneSignal SDK, once set up correctly, will automatically handle subscribing your device to notifications, [Skip to main content](https://documentation.onesignal.com/docs/en/android-sdk-setup#content-area)
+Search...
+Navigation
+Android SDK setup
+Android SDK setup
+1. Mobile SDKs
+2. Mobile SDK setup
+3. Android SDK setup
+
+# Android SDK setup
+Copy page
+Install the OneSignal Android SDK in Android Studio to add push and in-app messages, with FCM credentials, initialization, and test sends.
+This guide walks you through adding OneSignal to your Android app using Android Studio. You’ll install our SDK, set up push and in-app messages, and send test messages to confirm everything is working.
+**Using an AI coding assistant?** For AI-driven installation, use this prompt:
+```
+Integrate the OneSignal Android SDK into this codebase.
+
+Follow the instructions at:
+https://raw.githubusercontent.com/OneSignal/sdk-ai-prompts/main/docs/android/ai-prompt.md
+```
+## Step 0. Configure FCM in OneSignal (required to deliver push)
+You can install and initialize the OneSignal Android SDK without completing this step. However, **push notifications will not deliver** until Firebase Cloud Messaging (FCM) credentials are configured in your OneSignal app.
+If your company already has a OneSignal account, [ask to be invited as an admin role](https://documentation.onesignal.com/docs/en/manage-team-members) to configure the app. Otherwise, [sign up for a free account](https://onesignal.com/) to get started.
+Steps to configure your OneSignal app.
+1. 
+2. ****
+3. ********
+4. 
+5. 
+
+***
+## Setup contract &amp; requirements
+This section summarizes the tools, versions, and assumptions used throughout the guide.
+- **SDK version:** Latest release (check [releases](https://github.com/OneSignal/OneSignal-Android-SDK/releases)). Versions `5.0.0` to `5.1.6` are [deprecated](https://github.com/OneSignal/OneSignal-Android-SDK/issues/2048).
+- **AI setup instructions:** `https://raw.githubusercontent.com/OneSignal/sdk-ai-prompts/main/docs/android/ai-prompt.md`
+- **SDK repo:** `https://github.com/OneSignal/OneSignal-Android-SDK`
+- **Android Studio:** Meerkat | 2024.3.1+
+- **Android API:** 21+ minimum (Android 5.0+), 31+ recommended (Android 12+). [Firebase Installation ID registration](https://documentation.onesignal.com/docs/en/android-firebase-installation-id) needs API 23+.
+- **Device/emulator:** Android 7.0+ with Google Play Services installed
+- **SDK dependency:** `com.onesignal:OneSignal:[5.6.1, 5.99.99]` includes every module. Omit a module you do not use. See [Gradle modules](https://documentation.onesignal.com/docs/en/android-sdk-setup#gradle-modules).
+- **Application class:** Required for proper SDK initialization
+- **App ID format:** 36-character UUID (example: `12345678-1234-1234-1234-123456789012`). Find it at **Dashboard > Settings > Keys &amp; IDs**.
+- **Initialize:** `OneSignal.initWithContext(this, "YOUR_APP_ID")`
+- **Battery optimization:** May affect background notifications
+- **Firebase configuration:** `google-services.json` plus the `com.google.gms.google-services` Gradle plugin. Recommended for all new integrations. See [Android Firebase credentials](https://documentation.onesignal.com/docs/en/android-firebase-credentials#add-your-firebase-configuration-file).
+- **Recommended:** Assign External ID via `OneSignal.login("user_id")` to unify users across devices
+
+**Firebase Installation ID (FID) registration.** `firebase_messaging_installation_id_enabled` is a **Firebase** setting, not a OneSignal one. When the merged `android:value` is `true`, Firebase disables `getToken()` for every SDK in your app. A dependency can set that value through manifest merging.If the merged value is `true`, you need OneSignal Android SDK **5.11.0+**, `firebase-messaging` **25.1.2+**, and your own `google-services.json` matching the Firebase project configured in OneSignal. See [Firebase Installation ID registration](https://documentation.onesignal.com/docs/en/android-firebase-installation-id) for the full requirements, how to check your merged manifest, and how to turn it off.
+***
+## Android setup steps
+By the end of the steps below, you will have:
+- The OneSignal SDK installed and initialized in your Android app
+- Push notification permissions prompting correctly on a real device
+- A test push and in-app message successfully delivered
+
+If you skipped **Step 0 (Configuring FCM in OneSignal)**, you can still complete the Android Studio setup below. Complete Step 0 before you test or send push notifications.
+### Step 1. Add the OneSignal SDK
+1. In Android Studio, open your `build.gradle.kts (Module: app)` or `build.gradle (Module: app)` file
+2. Add OneSignal to your `dependencies` section:
+
+app/build.gradle.kts
+app/build.gradle
+```
+implementation("com.onesignal:OneSignal:[5.6.1, 5.99.99]")
+```
+`com.onesignal:OneSignal` includes push, in-app messages, and location. To leave a feature out, see [Gradle modules](https://documentation.onesignal.com/docs/en/android-sdk-setup#gradle-modules).
+Android Studio app build.gradle.kts with the OneSignal implementation dependency added
+Example shows adding OneSignal to your App's build.gradle.kts file.
+
+3. **Sync Gradle:** Click **Sync Now** in the banner that appears or go to **File > Sync Project with Gradle Files**
+
+Verify that the gradle sync completes successfully without dependency conflicts.
+### Step 2. Add your Firebase configuration
+Recommended for all new integrations. Requires `com.onesignal:OneSignal` **5.11.0** or later.
+1. Place `google-services.json` in your app module directory (`app/`).
+2. Apply the `com.google.gms.google-services` Gradle plugin in your project-level and app-level Gradle files.
+3. Sync Gradle and rebuild.
+
+Step 2 is required. Without the plugin the file has no effect and the build does not warn you.
+**Is `firebase_messaging_installation_id_enabled` set to `true` in your merged manifest?** Another SDK may have enabled Firebase Installation ID registration. A grep hit is not enough — the merged `android:value` has to be boolean `true`. See [Firebase Installation ID registration](https://documentation.onesignal.com/docs/en/android-firebase-installation-id#is-it-enabled-in-your-app).
+Use the same Firebase project as the FCM Service Account you uploaded in **Step 0**. For the full Gradle snippets, and why the plugin step matters, see [Android Firebase credentials](https://documentation.onesignal.com/docs/en/android-firebase-credentials#add-your-firebase-configuration-file).
+Confirm it worked: [verify the file took effect](https://documentation.onesignal.com/docs/en/android-firebase-credentials#verify-the-file-took-effect).
+### Step 3. Create and configure Application class
+It’s best practice to initialize OneSignal in the `onCreate` method of your `Application` class to ensure proper SDK setup across all entry points.**Create an Application class if you don’t already have one:**
+1. **File > New > Kotlin Class/File** (or Java Class)
+2. Name: `ApplicationClass` (or your preferred name)
+
+Android Studio New Kotlin Class dialog with ApplicationClass as the name
+Example shows creating a new Kotlin class named ApplicationClass.
+**Add the following OneSignal code to the Application class.**Replace `YOUR_APP_ID` with your actual OneSignal App ID from the Dashboard > Settings > [Keys \& IDs](https://documentation.onesignal.com/docs/en/keys-and-ids).
+ApplicationClass.kt
+ApplicationClass.java
+```
+// FILE: ApplicationClass.kt
+// PURPOSE: Initialize OneSignal when your app launches
+// REQUIREMENT: Must be registered in AndroidManifest.xml
+
+package com.your.package.name // Replace with your actual package name
+
+import android.app.Application
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+import com.onesignal.OneSignal
+import com.onesignal.debug.LogLevel
+
+class ApplicationClass : Application() {
+    override fun onCreate() {
+        super.onCreate()
+
+        // Enable verbose logging to debug issues (remove in production)
+        OneSignal.Debug.logLevel = LogLevel.VERBOSE
+
+        // Replace with your 36-character App ID from Dashboard > Settings > Keys & IDs
+        OneSignal.initWithContext(this, "YOUR_APP_ID")
+
+        // Prompt for push permission. fallbackToSettings = false does not send the user
+        // to system settings if they previously denied. See the Mobile SDK reference.
+        // In production, consider using an in-app message instead for better opt-in rates.
+        CoroutineScope(Dispatchers.IO).launch {
+            OneSignal.Notifications.requestPermission(false)
+        }
+    }
+}
+```
+ApplicationClass.kt in Android Studio showing OneSignal initWithContext and requestPermission
+Example ApplicationClass.kt file.
+Initializing in an `Activity` (like `MainActivity`) is not recommended because it may not be called on app cold-starts from deep links or notifications. Always initialize OneSignal in your `Application` class for reliability.
+**Register the Application class:**
+1. Open your app’s `AndroidManifest.xml`
+2. In your `<application>` tag add `android:name=".ApplicationClass"` (replace `.ApplicationClass` with your actual class name if set it to something different).
+
+AndroidManifest.xml
+```
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:name=".ApplicationClass"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        ...
+      </application>
+
+  </manifest>
+```
+Check your `<application>` tag for `tools:node="replace"`. That marker drops library-merged components, including OneSignal’s `PermissionsActivity`. The notification permission flow then crashes with `ActivityNotFoundException`. Remove `tools:node="replace"`. If you only need to override one attribute, use `tools:replace="android:theme"` (or the attribute you are changing).
+AndroidManifest.xml application tag with android:name set to .ApplicationClass
+AndroidManifest.xml with the .ApplicationClass name.
+Verify that the app builds and runs without errors.
+### Step 4. Configure default notification icons (recommended)
+Replace the default bell icon with a small icon named `ic_stat_onesignal_default`. Use a monochrome silhouette on a transparent background, or Android will render a white square.
+1. Generate densities with [Android Asset Studio](https://romannurik.github.io/AndroidAssetStudio/icons-notification.html#source.space.trim=1\&source.space.pad=0\&name=ic_stat_onesignal_default).
+2. Place `ic_stat_onesignal_default` in each density folder: `res/drawable-mdpi/` (24×24) through `res/drawable-xxxhdpi/` (96×96).
+
+See [Notification icons](https://documentation.onesignal.com/docs/en/notification-icons) for large icons, accent color, and Android 17 launcher-icon behavior.
+### Step 5. Test the integration
+**Verify Subscription creation:**
+1. Launch app on a device or emulator with Google Play Services.
+2. Check **Audience > Users &amp; subscriptions > Subscriptions**. Status shows **Never Subscribed**.
+3. Accept the permission prompt when it appears.
+4. Refresh the dashboard. Status changes to **Subscribed**.
+
+Android push permission prompt asking to allow notifications
+Android push permission prompt
+Dashboard showing Subscription with 'Never Subscribed' status.
+Dashboard showing Subscription with 'Never Subscribed' status
+After allowing push permissions, refresh the dashboard to see the Subscription status update to 'Subscribed'.
+After allowing push permissions, refresh the dashboard to see the Subscription status update to 'Subscribed'
+A [mobile Subscription](https://documentation.onesignal.com/docs/en/subscriptions) is created when the user first opens your app on a device, or if they uninstall and reinstall on the same device. After they accept the permission prompt, the dashboard status should show **Subscribed**.
+#### Create test user and segment
+1. Next to the Subscription, select **Options > Add as test user** and enter a name.
+2. Go to **Audience > Segments > New Segment**.
+3. Name: `Test Users`, add filter **Test Users** > **Create Segment**.
+
+Options menu on a subscription record with Add as test user highlighted
+Add a test user
+Create a 'Test Users' segment with the Test Users filter.
+Create a 'Test Users' segment with the Test Users filter
+You can now send test messages to this device and to the Test Users segment.
+#### Send test push from the dashboard
+The Android SDK setup flow in the dashboard ends with a step that sends a test push for you.
+1. Go to **Settings > Push &amp; In-App** and select the Android settings.
+2. Follow the setup flow to the final step. OneSignal confirms the SDK and push credentials are installed.
+3. From the list of Android Subscriptions, set your device as a [test user](https://documentation.onesignal.com/docs/en/test-users).
+4. Send the test push with one click, then open the linked message report to see delivery results.
+
+The test push goes to all current test users. Anyone already marked as a test user also receives it.
+#### Send test push via API
+1. Navigate to **Settings > [Keys \& IDs](https://documentation.onesignal.com/docs/en/keys-and-ids)**.
+2. In the provided code, replace `YOUR_APP_API_KEY` and `YOUR_APP_ID` in the code below with your actual keys. This code uses the `Test Users` segment we created earlier.
+
+```
+curl -X POST 'https://api.onesignal.com/notifications' \
+  -H 'Content-Type: application/json; charset=utf-8' \
+  -H 'Authorization: Key YOUR_APP_API_KEY' \
+  -d '{
+    "app_id": "YOUR_APP_ID",
+    "target_channel": "push",
+    "name": "Testing basic setup",
+    "headings": { "en": "👋" },
+    "contents": {"en": "Hello world!"},
+    "included_segments": ["Test Users"],
+    "big_picture": "https://avatars.githubusercontent.com/u/11823027?s=200&v=4"
+  }'
+```
+Images in push notifications appear small in the collapsed notification view. Expand the notification to see the full image.
+Images will appear small in the collapsed notification view. Expand the notification to see the full image.
+Delivery stats showing confirmed receipt (unavailable on free plans).
+Delivery stats showing confirmed receipt (unavailable on free plans)
+Confirm the test device received a notification with your custom icon (if configured) and the large image when expanded. On paid plans, **Messages > All messages** can show Confirmed receipt.
+- No notification received? See [Mobile push not shown](https://documentation.onesignal.com/docs/en/notifications-show-successful-but-are-not-being-shown).
+- No custom icon? Verify the icon name is `ic_stat_onesignal_default` and in the correct drawable folders.
+- Having issues? Copy-paste the api request and a log from start to finish of app launch into a `.txt` file. Then share both with `support@onesignal.com`.
+
+#### Test in-app messages
+1. Close app for 30+ seconds
+2. **Messages > In-App > New In-App** > select **Welcome** template
+3. Audience: **Test Users** segment
+4. Trigger: **On app open**
+5. Schedule: **Every time trigger conditions are satisfied**
+6. Click **Make Message Live**
+7. Open app
+
+Targeting the 'Test Users' segment with an in-app message.
+Targeting the 'Test Users' segment with an in-app message
+Example customization of in-app Welcome message.
+Example customization of in-app Welcome message
+In-app message scheduling options.
+In-app message scheduling options
+Welcome in-app message shown on devices.
+Welcome in-app message shown on devices
+The test device should show the Welcome in-app message. See [In-app messages setup](https://documentation.onesignal.com/docs/en/in-app-messages-setup) for more details.
+Not seeing the message?
+- Start a new session
+  - Force-quit and reopen the app, or close/background it for at least 30 seconds before reopening. Either ensures a new session is started. See [Sessions](https://documentation.onesignal.com/docs/en/sessions).
+  - For more, see [how in-app messages are displayed](https://documentation.onesignal.com/docs/en/in-app-messages-setup#how-in-app-messages-are-shown).
+- Still in the `Test Users` segment?
+  - If you reinstalled or switched devices, re-add the device to [Test Users](https://documentation.onesignal.com/docs/en/test-users) and confirm it’s part of the Test Users segment.
+- Having issues?
+  - Follow [Getting a Debug Log](https://documentation.onesignal.com/docs/en/capturing-a-debug-log) while reproducing the steps above. This will generate additional logging that you can share with `support@onesignal.com` and we will help investigate what’s going on.
+
+You now have [Subscriptions](https://documentation.onesignal.com/docs/en/subscriptions), [Test Users](https://documentation.onesignal.com/docs/en/test-users), and a [Segment](https://documentation.onesignal.com/docs/en/segmentation). You sent [push](https://documentation.onesignal.com/docs/en/push) with an image via the [Create message](https://documentation.onesignal.com/reference/create-message) API and an [in-app message](https://documentation.onesignal.com/docs/en/in-app-messages-setup). Continue below to identify users and add more features.
+You have successfully set up the OneSignal SDK and learned important concepts like:
+- Gathering [Subscriptions](https://documentation.onesignal.com/docs/en/subscriptions), setting [Test Users](https://documentation.onesignal.com/docs/en/test-users), and creating [Segments](https://documentation.onesignal.com/docs/en/segmentation).
+- Sending [Push](https://documentation.onesignal.com/docs/en/push) with images using Segments and our [Create message](https://documentation.onesignal.com/reference/create-message) API.
+- Sending [In-app messages](https://documentation.onesignal.com/docs/en/in-app-messages-setup).
+
+Continue with this guide to identify users in your app and setup additional features.
+### Common Errors &amp; Fixes
+
+|Error / Symptom|Cause|Fix|
+|---|---|---|
+|`Cannot resolve symbol 'OneSignal'`|SDK dependency not added or Gradle not synced|[Add the dependency and sync](https://documentation.onesignal.com/docs/en/android-sdk-setup#why-can%E2%80%99t-android-studio-resolve-onesignal)|
+|`Application class not found`|Application class not registered in manifest|[Register it in the manifest](https://documentation.onesignal.com/docs/en/android-sdk-setup#why-is-my-application-class-not-found)|
+|`Google Play Services not available`|Emulator or device missing Play Services|[Use an image with Google APIs](https://documentation.onesignal.com/docs/en/android-sdk-setup#why-does-the-emulator-say-google-play-services-is-not-available)|
+|Push received but default Android icon|Small icon missing or misnamed|[Add `ic_stat_onesignal_default`](https://documentation.onesignal.com/docs/en/android-sdk-setup#why-does-the-notification-show-the-default-android-icon)|
+|No push notifications received|FCM not configured, or the device is not subscribed|[Check credentials and subscription status](https://documentation.onesignal.com/docs/en/android-sdk-setup#why-did-my-test-device-not-receive-a-push)|
+|Push stops for a user after logout|The app calls `FirebaseMessaging.getInstance().deleteToken()`, or `unregister()` with FID registration enabled. On SDK `5.11.0`+ with your own `google-services.json`, OneSignal registers through the same default `FirebaseApp`, so this drops the OneSignal registration until the SDK re-registers|[Let OneSignal own the token lifecycle](https://documentation.onesignal.com/docs/en/notifications-show-successful-but-are-not-being-shown#firebase-messaging-sdk-conflict)|
+|In-app messages not showing|A new session has not started|[Force-quit and reopen](https://documentation.onesignal.com/docs/en/android-sdk-setup#why-aren%E2%80%99t-in-app-messages-showing)|
+|`Manifest merger failed`|Conflicting `<application>` attributes or duplicate permissions|[Resolve the conflict](https://documentation.onesignal.com/docs/en/android-sdk-setup#what-causes-manifest-merger-failed)|
+|`ActivityNotFoundException` for `PermissionsActivity`|`tools:node="replace"` on `<application>` removed the SDK activity from the merged manifest|Remove `tools:node="replace"` from `<application>`. Override a specific attribute with `tools:replace` instead. Confirm `com.onesignal.core.activities.PermissionsActivity` is in `app/build/intermediates/merged_manifests`.|
+|Battery optimization blocking notifications|OEM power management|[Ask users to exempt your app](https://documentation.onesignal.com/docs/en/android-sdk-setup#why-do-battery-optimizations-block-notifications)|
+|Subscription status `-32`|Firebase Installation ID registration is enabled, but the app has no default `FirebaseApp` — `google-services.json` missing, or the `com.google.gms.google-services` plugin not applied|[Add your Firebase configuration](https://documentation.onesignal.com/docs/en/android-firebase-credentials#add-your-firebase-configuration-file), or [disable FID registration](https://documentation.onesignal.com/docs/en/android-firebase-installation-id#disable-fid-registration)|
+|Subscription status `-33`|FID registration is enabled, but `FirebaseMessaging.register()` is unavailable — `firebase-messaging` older than `25.1.2`, or removed by R8|[Upgrade firebase-messaging](https://documentation.onesignal.com/docs/en/android-firebase-installation-id#33-register-api-unavailable)|
+|Subscription status `-34`|FID registration failed, or Google Play services is older than `261200000`|Retried automatically. [Update Google Play services](https://documentation.onesignal.com/docs/en/android-firebase-installation-id#34-fid-registration-failed) on the device|
+|Subscription status `-6`|Firebase Installation ID registration is on, and the Firebase project in `google-services.json` is not the project whose Service Account is uploaded to OneSignal|[Match your Firebase projects](https://documentation.onesignal.com/docs/en/android-firebase-credentials#match-your-firebase-projects)|
+|Can’t diagnose issue|Not enough log output|[Enable verbose logging](https://documentation.onesignal.com/docs/en/android-sdk-setup#how-do-i-get-more-log-output)|
+|App crashes with `Must include gradle module...`|Code calls an API whose module is not a dependency|[Add the missing artifact](https://documentation.onesignal.com/docs/en/android-sdk-setup#why-did-the-app-crash-with-must-include-gradle-module)|
+## User management
+Previously, we demonstrated how to create mobile [Subscriptions](https://documentation.onesignal.com/docs/en/subscriptions). Now we’ll expand to identifying [Users](https://documentation.onesignal.com/docs/en/users) across all their Subscriptions (including push, email, and SMS) using the OneSignal SDK.
+### Assign External ID (recommended)
+Use an External ID to identify users consistently across devices, email addresses, and phone numbers using your backend’s user identifier. This keeps messaging unified across channels and third-party systems.
+Kotlin
+Java
+```
+// Call when user logs in or is identified. Safe to call multiple times.
+fun onUserAuthenticated(userId: String) {
+    OneSignal.login(userId)
+}
+
+fun onUserLoggedOut() {
+    OneSignal.logout()
+}
+```
+OneSignal generates unique read-only IDs for Subscriptions (Subscription ID) and Users (OneSignal ID).Setting the External ID via our SDK is highly recommended to identify users across all their subscriptions, regardless of how they are created.Learn more about the [`login` method](https://documentation.onesignal.com/docs/en/mobile-sdk-reference#login-external_id) in the SDK reference.
+### Add Tags &amp; Custom Events
+Tags and Custom Events both add data to users. Tags are `key-value` strings for user properties (like `username`, `role`, or `status`). Custom Events use JSON and usually represent actions (like `new_purchase` or `abandoned_cart`). Both can power [Message Personalization](https://documentation.onesignal.com/docs/en/message-personalization) and Journeys.
+Kotlin
+Java
+```
+OneSignal.User.addTag("username", "john_doe")
+
+val properties = mapOf(
+    "product_id" to "123456",
+    "product_name" to "Product Name",
+    "product_price" to 100,
+    "product_quantity" to 1
+)
+OneSignal.User.trackEvent("abandoned_cart", properties)
+```
+See [Tags](https://documentation.onesignal.com/docs/en/add-user-data-tags) and [Custom Events](https://documentation.onesignal.com/docs/en/custom-events) for more detail.
+### Add email and/or SMS subscriptions
+You can reach users through email and SMS in addition to push. If the email address or phone number already exists in the OneSignal app, the SDK adds it to the existing user and does not create duplicates. Call `login()` first so the address attaches to the identified user.
+Kotlin
+Java
+```
+OneSignal.User.addEmail("user@example.com")
+OneSignal.User.addSms("+15551234567")
+```
+A user profile with push, email, and SMS subscriptions unified by External ID.
+A user profile with push, email, and SMS subscriptions unified by External ID
+Best practices for multi-channel communication
+- Obtain explicit consent before adding email or SMS subscriptions.
+- Explain the benefits of each communication channel to users.
+- Provide channel preferences so users can select which channels they prefer.
+
+***
+## Privacy and user consent
+To control when OneSignal collects user data, use the SDK’s consent gating methods. Call `consentRequired` **before** `initWithContext`.
+Kotlin
+Java
+```
+// In ApplicationClass onCreate(), BEFORE OneSignal.initWithContext()
+OneSignal.consentRequired = true
+
+// Later, after the user grants consent
+OneSignal.consentGiven = true
+```
+See [Data collected by the SDK](https://documentation.onesignal.com/docs/en/data-collected-by-the-onesignal-sdk) and [Handling personal data](https://documentation.onesignal.com/docs/en/handling-personal-data).
+***
+## Prompt for push permissions
+Instead of calling `requestPermission()` immediately on app open, take a more strategic approach. Use an in-app message to explain the value of push notifications before requesting permission.For best practices and implementation details, see our [Prompt for push permissions](https://documentation.onesignal.com/docs/en/prompt-for-push-permissions) guide.
+***
+## Listen to push, user, and in-app events
+Use SDK listeners to react to user actions and state changes. Add these in your Application class after `OneSignal.initWithContext()`.
+### Push notification events
+Kotlin
+Java
+```
+import android.util.Log
+import com.onesignal.OneSignal
+import com.onesignal.notifications.INotificationClickEvent
+import com.onesignal.notifications.INotificationClickListener
+
+val clickListener = object : INotificationClickListener {
+    override fun onClick(event: INotificationClickEvent) {
+        Log.d("OneSignal", "Notification clicked: ${event.notification.title}")
+    }
+}
+OneSignal.Notifications.addClickListener(clickListener)
+```
+### User state changes
+This example uses the push subscription observer. The user state observer and notification permission observer are in the [Mobile SDK reference](https://documentation.onesignal.com/docs/en/mobile-sdk-reference).
+Kotlin
+Java
+```
+import com.onesignal.OneSignal
+import com.onesignal.user.subscriptions.IPushSubscriptionObserver
+import com.onesignal.user.subscriptions.PushSubscriptionChangedState
+
+class MyObserver : IPushSubscriptionObserver {
+    init {
+        OneSignal.User.pushSubscription.addObserver(this)
+    }
+
+    override fun onPushSubscriptionChange(state: PushSubscriptionChangedState) {
+        if (state.current.optedIn) {
+            println("User is now opted-in with push token: ${state.current.token}")
+        }
+    }
+}
+```
+### In-app message events
+Additional in-app message methods are in the [Mobile SDK reference](https://documentation.onesignal.com/docs/en/mobile-sdk-reference).
+Kotlin
+Java
+```
+import com.onesignal.OneSignal
+import com.onesignal.inAppMessages.IInAppMessageClickEvent
+import com.onesignal.inAppMessages.IInAppMessageClickListener
+
+val clickListener = object : IInAppMessageClickListener {
+    override fun onClick(event: IInAppMessageClickEvent) {
+        println(event.result.actionId)
+    }
+}
+OneSignal.InAppMessages.addClickListener(clickListener)
+```
+***
+## Advanced setup and capabilities
+### Android-specific features
+- **[Notification categories](https://documentation.onesignal.com/docs/en/android-notification-categories):** Organize notifications into channels with their own sound and importance (Android 8.0+)
+- **[Service extensions](https://documentation.onesignal.com/docs/en/service-extensions):** Advanced notification customization
+- **[Huawei/HMS](https://documentation.onesignal.com/docs/en/huawei-sdk-setup):** Alternative to Google Play Services
+
+### Universal features
+- [Deep linking](https://documentation.onesignal.com/docs/en/deep-linking): Navigate users to specific screens from notifications
+- [Action buttons](https://documentation.onesignal.com/docs/en/action-buttons): Add interactive buttons to notifications
+- [Identity verification](https://documentation.onesignal.com/docs/en/identity-verification): Secure user identification
+- [Location tracking](https://documentation.onesignal.com/docs/en/mobile-sdk-reference#location): Location-based targeting
+- [Integrations](https://documentation.onesignal.com/docs/en/integrations): Connect with analytics and data platforms
+- [Multi-language messaging](https://documentation.onesignal.com/docs/en/multi-language-messaging): Localized notifications
+
+For full SDK method documentation, see the [Mobile SDK reference](https://documentation.onesignal.com/docs/en/mobile-sdk-reference).
+***
+## Gradle modules
+`com.onesignal:OneSignal` is an umbrella artifact. It pulls in every module in the table below, which is what most apps should depend on. If you do not use a feature, leave its module out of `build.gradle`. On iOS, in-app messages and location are separate packages you can leave off the app target ([iOS SDK setup](https://documentation.onesignal.com/docs/en/ios-sdk-setup)). Android uses the same split, as Gradle artifacts.
+
+|Artifact|Include when|APIs|
+|---|---|---|
+|`com.onesignal:core`|Always. `notifications`, `in-app-messages`, and `location` already depend on it, so declare it yourself only for a core-only app.|`initWithContext`, `login`, `OneSignal.User`, `OneSignal.Session`, `OneSignal.Debug`|
+|`com.onesignal:notifications`|You send push.|`OneSignal.Notifications`|
+|`com.onesignal:in-app-messages`|You send in-app messages. This artifact also brings in `notifications`.|`OneSignal.InAppMessages`|
+|`com.onesignal:location`|You share location. Also add Play Services location in the app. See [Location](https://documentation.onesignal.com/docs/en/mobile-sdk-reference#location).|`OneSignal.Location`|
+|`com.onesignal:OneSignal`|You want every module in one dependency.|All of the above|
+Leaving a module out turns that feature off. Without `notifications`, push is not delivered. Without `in-app-messages`, in-app messages do not display. Without `location`, location is not collected. The rest of the SDK still initializes.
+### Declaring individual modules
+Each artifact pulls in the ones it depends on, so declare only the highest-level module you need: `notifications` brings in `core`, and `in-app-messages` brings in `notifications` and `core`. Pick the line for the combination you want — these are alternatives, not a list to add all at once. For every module, use the umbrella dependency from [Step 1](https://documentation.onesignal.com/docs/en/android-sdk-setup#step-1-add-the-onesignal-sdk).
+app/build.gradle.kts
+app/build.gradle
+```
+// Push only
+implementation("com.onesignal:notifications:[5.6.1, 5.99.99]")
+
+// Push and in-app messages
+implementation("com.onesignal:in-app-messages:[5.6.1, 5.99.99]")
+
+// Push and location
+implementation("com.onesignal:notifications:[5.6.1, 5.99.99]")
+implementation("com.onesignal:location:[5.6.1, 5.99.99]")
+
+// Every module (the dependency from Step 1)
+implementation("com.onesignal:OneSignal:[5.6.1, 5.99.99]")
+```
+### Calling an API whose module is missing
+Initialization still succeeds. Logcat may print a `ClassNotFoundException` for `NotificationsModule`, `InAppMessagesModule`, or `LocationModule` while the SDK starts. That line is expected for a module you left out.Calling the missing API throws `Exception`. If the call is uncaught, the app crashes. The message names a module, and that name is not the Maven artifact to add:
+
+|Call|Exception message|Artifact to add|
+|---|---|---|
+|`OneSignal.Notifications` or `OneSignal.getNotifications()`|`Must include gradle module com.onesignal:Notification in order to use this functionality!`|`com.onesignal:notifications`|
+|`OneSignal.InAppMessages` or `OneSignal.getInAppMessages()`|`Must include gradle module com.onesignal:InAppMessages in order to use this functionality!`|`com.onesignal:in-app-messages`|
+|`OneSignal.Location` or `OneSignal.getLocation()`|`Must include gradle module com.onesignal:Location in order to use this functionality!`|`com.onesignal:location`|
+Add the artifact from the table. `com.onesignal:Notification`, `com.onesignal:InAppMessages`, and `com.onesignal:Location` are not published on Maven Central.
+***
+## FAQ
+### Why can’t Android Studio resolve `OneSignal`?
+The SDK dependency is missing or Gradle has not synced. Add `com.onesignal:OneSignal:[5.6.1, 5.99.99]` to your app module `build.gradle` and use **File > Sync Project with Gradle Files**.
+### Why is my Application class not found?
+The class is not registered in the manifest. Add `android:name=".ApplicationClass"` (or your class name) to the `<application>` tag in `AndroidManifest.xml`.
+### Why does the emulator say Google Play Services is not available?
+The emulator image does not include Play Services. Use a device with the Play Store, or an emulator system image that includes Google APIs.
+### Why does the notification show the default Android icon?
+The small icon is missing or misnamed. Add `ic_stat_onesignal_default` to each `res/drawable-*` density folder. See [Notification icons](https://documentation.onesignal.com/docs/en/notification-icons).
+### Why did my test device not receive a push?
+FCM credentials are not configured, or the device is not subscribed. Complete [Step 0](https://documentation.onesignal.com/docs/en/android-sdk-setup#step-0-configure-fcm-in-onesignal-required-to-deliver-push) and confirm the Subscription status is **Subscribed**. Then see [Mobile push not shown](https://documentation.onesignal.com/docs/en/notifications-show-successful-but-are-not-being-shown).If you depend on individual modules, push also requires `com.onesignal:notifications`. See [Gradle modules](https://documentation.onesignal.com/docs/en/android-sdk-setup#gradle-modules).
+### Why did the app crash with `Must include gradle module`?
+The app called `OneSignal.Notifications`, `OneSignal.InAppMessages`, or `OneSignal.Location` without that module on the classpath. The SDK throws, and an uncaught exception crashes the process. See [Gradle modules](https://documentation.onesignal.com/docs/en/android-sdk-setup#gradle-modules) for the artifact to add, and for which features you can leave out.
+### Why aren’t in-app messages showing?
+In-app messages require a new session. Force-quit the app, or background it for at least 30 seconds, then reopen. Confirm the device is still in the Test Users segment. See [Sessions](https://documentation.onesignal.com/docs/en/sessions) and [how in-app messages are displayed](https://documentation.onesignal.com/docs/en/in-app-messages-setup#how-in-app-messages-are-shown).If the app depends on individual modules and `com.onesignal:in-app-messages` is absent, messages never display. See [Gradle modules](https://documentation.onesignal.com/docs/en/android-sdk-setup#gradle-modules).
+### What causes `Manifest merger failed`?
+Conflicting `<application>` `android:name` values or duplicate permissions. Search your merged manifest for a second Application class and keep a single `android:name`.
+### Why do battery optimizations block notifications?
+Some OEMs restrict background work. Ask users to disable battery optimization for your app if notifications stop after the device sleeps.
+### Why is my Subscription status -32, -33, or -34?
+Your app is registering with a Firebase Installation ID instead of an FCM registration token. That happens when `firebase_messaging_installation_id_enabled` is `true` in your **merged** manifest — which **another SDK in your app may have set for you** through manifest merging. Each status has a single cause and fix: see [Firebase Installation ID registration](https://documentation.onesignal.com/docs/en/android-firebase-installation-id#troubleshooting).
+### How do I get more log output?
+Set `OneSignal.Debug.logLevel = LogLevel.VERBOSE` (Kotlin) or `OneSignal.getDebug().setLogLevel(LogLevel.VERBOSE)` (Java), reproduce the issue, and capture logcat. See [Getting a debug log](https://documentation.onesignal.com/docs/en/capturing-a-debug-log).
+***
+Need help?Chat with our Support team or email `support@onesignal.com`Please include:
+- Details of the issue you’re experiencing and steps to reproduce if available
+- Your OneSignal App ID
+- The External ID or Subscription ID if applicable
+- The URL to the message you tested in the OneSignal Dashboard if applicable
+- Any relevant [logs or error messages](https://documentation.onesignal.com/docs/en/capturing-a-debug-log)
+
+We’re happy to help!
+Was this page helpful?
+YesNo
+[iOS SDK setup](https://documentation.onesignal.com/docs/en/ios-sdk-setup)[Firebase Installation ID registration](https://documentation.onesignal.com/docs/en/android-firebase-installation-id)
+[github](https://github.com/OneSignal)[linkedin](https://linkedin.com/company/onesignal)[youtube](https://www.youtube.com/@onesignalofficial/playlists)
+[Powered byThis documentation is built and hosted on Mintlify, a developer documentation platform](https://www.mintlify.com/?utm_campaign=poweredBy\&utm_medium=referral\&utm_source=onesignal), Sisanya Cek Sendiri Dokumentasi Nya, Serta Perbaikan Bug Pada Saat Pindah Pindah Halaman Kadang Kadang Muter-muter Jadi Kek Kerja Dua Kali Tapi Klik Nya Sekali, Perbaikan Fitur Scan QR, QRIS Agar Cepet Gitu Dan Bagus Tampilan Nya Ada Garis Naik Turun Detektor, Dan Wajib Ada Nominal Walaupun Cuman Cek Inquirer Tapi Contoh Bawa Aja 1000 Terus Nanti Jika Udah Diketik Pengguna Atau Otomatis Dari QRIS Maka Menyesuaikan Nominal Nya, Cek merchant QRIS
+
+https://app.motazr.com/api/motazr-pay/transfers/qris/inquiry
+
+Siapa merchant di balik QR-nya dan berapa yang terpotong, sebelum membayar. Tidak memindahkan uang. Boleh dilewati kalau aplikasimu tidak butuh layar konfirmasi.
+
+FieldKeteranganqr_stringWajib. Isi QR hasil scan, apa adanya, sampai 500 karakter.amountRupiah bulat. Wajib untuk QR tanpa nominal (stiker toko). QR dari kasir membawa nominalnya sendiri: kosongkan, atau isi sama persis.
+
+cURLPHPPythonJavaScriptGo
+
+Salin
+
+$ch = curl_init('https://app.motazr.com/api/motazr-pay/transfers/qris/inquiry'); curl_setopt_array($ch, [ CURLOPT_POST => true, CURLOPT_HTTPHEADER => [ 'Authorization: Bearer ' . getenv('MOTAZR_TRANSFER_API_KEY'), 'Content-Type: application/json', ], CURLOPT_POSTFIELDS => json_encode([ 'qr_string' => '00020101021126...6304A1B2', 'amount' => 25000, ]), CURLOPT_RETURNTRANSFER => true, ]); $response = curl_exec($ch); $status = curl_getinfo($ch, CURLINFO_RESPONSE_CODE); $data = json_decode($response, true);
+
+Balasan 
+
+{ "merchant": {"name": "Toko Sumber Rejeki", "nmid": "ID1020021181745", "city": "Depok"}, "amount": "25000.00", "amount_fixed": false, "fee": "675.00", "total": "25675.00" }
+
+total yang terpotong dari saldo MotaZR Pay-mu. amount_fixed: true berarti nominalnya dari QR itu sendiri. Cek merchant dibatasi 600 kali per jam per akun, bersama bayar.
+
+Bayar QRIS dari saldo
+
+https://app.motazr.com/api/motazr-pay/transfers/qris
+
+FieldKeteranganclient_refWajib. Nomor transaksimu, sampai 191 karakter. Kunci anti-dobel: nomor yang sama tidak pernah membayar dua kali.qr_stringWajib. Isi QR hasil scan.amountSeperti di cek merchant: wajib untuk QR tanpa nominal. Kalau QR-nya membawa nominal lain, ditolak 422 dengan reason: amount_mismatch, dan tidak ada yang dibayar.callback_urlOpsional. Alamat kabar untuk pembayaran ini, seperti di tagihan.
+
+, Hapus Teks Promosi MotaZR Dll Lah, Kita Jangan Promosi Produk Kita Seperti Verifikasi Cloudflware, Nah Itu Brand Ganti Aja, Jangan Pernah Promosi Brand, Atau Nama Apk Lain, Bayar QRIS dari saldo
+
+https://app.motazr.com/api/motazr-pay/transfers/qris
+
+FieldKeteranganclient_refWajib. Nomor transaksimu, sampai 191 karakter. Kunci anti-dobel: nomor yang sama tidak pernah membayar dua kali.qr_stringWajib. Isi QR hasil scan.amountSeperti di cek merchant: wajib untuk QR tanpa nominal. Kalau QR-nya membawa nominal lain, ditolak 422 dengan reason: amount_mismatch, dan tidak ada yang dibayar.callback_urlOpsional. Alamat kabar untuk pembayaran ini, seperti di tagihan.
+
+cURLPHPPythonJavaScriptGo
+
+Salin
+
+$ch = curl_init('https://app.motazr.com/api/motazr-pay/transfers/qris'); curl_setopt_array($ch, [ CURLOPT_POST => true, CURLOPT_HTTPHEADER => [ 'Authorization: Bearer ' . getenv('MOTAZR_TRANSFER_API_KEY'), 'Content-Type: application/json', ], CURLOPT_POSTFIELDS => json_encode([ 'client_ref' => 'TRX-2026-881', 'qr_string' => '00020101021126...6304A1B2', 'amount' => 25000, ]), CURLOPT_RETURNTRANSFER => true, ]); $response = curl_exec($ch); $status = curl_getinfo($ch, CURLINFO_RESPONSE_CODE); $data = json_decode($response, true);
+
+Balasan 
+
+{ "uuid": "5b2e0c41-7a9d-4f1e-8c3b-9d6a1f2e4c70", "client_ref": "TRX-2026-881", "status": "success", "method": "qris", "merchant": {"name": "Toko Sumber Rejeki", "nmid": "ID1020021181745", "city": "Depok"}, "amount": "25000.00", "fee": "675.00", "total": "25675.00", "reference": "MZQ5B2E0C417A9D4F1E8C3B9D6A1F2E4C70", "rrn": "9f3kd82p1a77", "callback_url": null, "failure": null, "created_at": "2026-11-27T21:30:02+07:00", "completed_at": "2026-11-27T21:30:04+07:00", "duplicate": false }
+
+Kebanyakan pembayaran selesai di balasan ini. Kalau status-nya masih processing, tunggu webhook-nya atau cek status. Jangan bayar ulang dengan client_ref baru selama masih processing, karena uangnya bisa keluar dua kali.
+
+Selama processing, fee masih perkiraan. Angka akhirnya ada di status success.
+
+client_ref yang sama dijawab 200 dengan pembayaran yang sudah ada dan "duplicate": true. Kalau balasanmu hilang di jalan, ulangi saja dengan nomor yang sama. Selama pembayaran itu masih dikirim, ulangannya dijawab 409 dengan reason: busy. Nomor yang sama untuk QR atau nominal lain ditolak 409 dengan reason: client_ref_conflict. Huruf besar dan kecil dianggap sama.
+
+Satu akun membayar satu per satu. Kalau pembayaran sebelumnya masih dikirim, yang ini ditolak 409 dengan reason: busy. Ulangi sebentar lagi dengan client_ref yang sama.
+
+Webhook-nya bisa sampai sebelum balasan ini. Cocokkan lewat client_ref.
+
+Status & error disbursement
+
+https://app.motazr.com/api/motazr-pay/transfers/{uuid}
+
+cURLPHPPythonJavaScriptGo
+
+Salin
+
+$ch = curl_init('https://app.motazr.com/api/motazr-pay/transfers/5b2e0c41-7a9d-4f1e-8c3b-9d6a1f2e4c70'); curl_setopt_array($ch, [ CURLOPT_HTTPHEADER => [ 'Authorization: Bearer ' . getenv('MOTAZR_TRANSFER_API_KEY'), ], CURLOPT_RETURNTRANSFER => true, ]); $response = curl_exec($ch); $status = curl_getinfo($ch, CURLINFO_RESPONSE_CODE); $data = json_decode($response, true);
+
+Balasannya berbentuk sama dengan saat membayar. Selama masih processing, cek status juga menanyakan langsung ke jaringan QRIS, paling sering sekali per 10 detik. Cuma pembayaran yang dibuat lewat API yang bisa dibaca di sini.
+
+StatusArtinyaSedang dikirim, atau hasilnya belum diketahui. Saldo MotaZR Pay-mu sudah dihitung terpakai.Merchant sudah menerima uangnya. completed_at dan rrn terisi.Tidak dibayar. failure.reason salah satu dari insufficient_balance, limit_exceeded, merchant_not_found, network_unavailable, qr_rejected, provider_error, not_delivered, refunded, cancelled, atau rejected. failure.message menjelaskannya, dan failure.balance menyebut apakah saldonya perlu dicek.
+
+KodeArtinyaYang perlu dilakukanBukan key Bayar QRIS (transfer_key_required), daftar IP-mu kosong (ip_allowlist_required), IP-nya tidak terdaftar, atau akun MotaZR Pay-mu belum aktif (account_not_ready). Key Bayar QRIS yang dipakai ke endpoint lain dijawab transfer_key.Pakai key yang benar dari server yang terdaftar.Pembayaran sebelumnya, atau pembayaran dengan client_ref ini, masih dikirim (busy). Atau client_ref-nya sudah dipakai untuk QR, nominal, atau callback_url lain (client_ref_conflict).Untuk busy, ulangi sebentar lagi dengan client_ref yang sama.Tidak ada yang dibayar: isiannya tidak valid (invalid_request), nominalnya beda dengan QR (amount_mismatch), saldo kurang (insufficient_balance), lewat batas per hari (daily_limit_exceeded), di jam tutup dana keluar 23.00 sampai 05.30 WIB (outside_hours), atau QR-nya tidak bisa dibayar (refused, alasannya di error).Betulkan, lalu ulangi. client_ref yang sama boleh dipakai lagi. Untuk outside_hours, ulangi sesudah jam buka.Tidak ada yang dibayar: dana MotaZR Pay-mu sedang dibekukan sementara untuk pemeriksaan (account_frozen).Hubungi admin MOTA. Mengulang tidak akan berhasil sampai pembekuannya dicabut.Gangguan di sisi MotaZR. Pembayarannya bisa belum dibuat, bisa juga sudah dibayar tapi hasilnya belum tercatat.Jangan anggap gagal. Ulangi dengan client_ref yang sama untuk melihat hasilnya, dan baru kembalikan saldo penggunamu kalau statusnya failed.MotaZR Pay belum tersedia. Belum ada dana yang dikirim.Ulangi dengan client_ref yang sama, Link Webhook MotaZR Direct (Tetap Webview ), MotaZR Pay, disbursement Samain Aja Webhook Link Nya Soalnya Masih Satu Layanan MotaZR Dan Di Admin Nya Satuin Aja, Apikey Baru Pisah Pisah, Validasi IP, Secret Samain, Dll, Kasih Notif Juga Topup  Berhasil Dibuat, Topup Pending Jika Gak Dibayar Bayar, Topup Sukses, Pembayaran QRIS Ke {nama_merchant} Sebesar {nominal} Telah {status}, dll, Notifikasi Lama Tidak Muncul Kepada Akun Baru Atau Pengguna Baru Agar Tidak Menggangu, Kecuali Pengumuman Itu Kan Gak Notif Tapi Cek Manual Gakpapa Muncul Di Akun Dan Pengguna Baru, Tombol Ulangi Atau Refresh Pada Semua Halaman Harusnya Refresh Halaman Dan Animasi Kek Dari Atas Kebawah Gitu Ulangi Nya, Dan Di Navigasi Bisa Refresh Halaman Dengan Tarik Selama 3 Detik Baru Bisa Refresh, Bukan Berarti Tarik Kebawah Selalu Refresh Tetapi Jika Mentok Aja, Dan Refresh Saldo Bisa Klik Saldonya Atau Tombok Refresh, Ini Pada Halaman Awal Navigasi Apk Terlalu Bawah Gaksih Jadi Sempit Preview Nya Hapus Header Atas Full, Tetapi Tetap Perhatikan Bar HP, Dll, Dan Perbaikan Lainnya, Nah Ketika Klik Cepet Navigasi Kadang Kadang Diulangi Dua Kali Bahkan Lambat Itu Bug Nya Kek Kembali Lagi Gitu Tapi Tetep Sesuai Arahan, Dan Terlalu Berat Ini Kadang Kadang, Perbaikan Cloudflware Turnsile Nah, sekarang penyebabnya sudah jelas! Bukan masalah hostname, Site Key, ataupun Secret Key.
+
+Penyebab ditemukan
+
+Error:
+
+```text
+Invalid type for parameter "theme",
+expected dark|light|auto, got "" string.
+```
+
+Artinya, parameter `theme` yang dikirim ke Cloudflare ternyata berupa string kosong (`""`).
+
+### 1\. Penyebab kesalahan PHP
+
+Masalahnya ada di baris ini:
+
+```php
+$theme = in_array(($_GET['theme'] ?? 'auto'), ['light', 'dark', 'auto'], true)
+    ? (string)$_GET['theme']
+    : 'auto';
+```
+
+Ketika URL tidak memiliki parameter `theme`, kondisi `in_array()` memeriksa nilai `auto`, tetapi hasil akhirnya mengambil `$_GET['theme']` yang belum tentu tersedia.
+
+Akibatnya, nilai yang dikirim ke JavaScript bisa kosong.
+
+### 2\. Perbaikan wajib
+
+Ganti seluruh kode `$theme` dengan:
+
+```php
+$themeInput = strtolower(trim((string)($_GET['theme'] ?? 'auto')));
+
+$theme = in_array($themeInput, ['light', 'dark', 'auto'], true)
+    ? $themeInput
+    : 'auto';
+```
+
+Kemudian, bagian JavaScript tetap:
+
+```javascript
+theme: <?= json_encode($theme) ?>,
+```
+
+Dengan begitu, PHP selalu mengirim salah satu nilai yang valid.
+
+### 3\. Tambahkan pengaman JavaScript
+
+Supaya tidak terulang meskipun ada parameter URL yang aneh, gunakan:
+
+```javascript
+var validThemes = ['light', 'dark', 'auto'];
+
+var selectedTheme = <?= json_encode($theme) ?>;
+
+if (!validThemes.includes(selectedTheme)) {
+    selectedTheme = 'auto';
+}
+```
+
+Lalu pada konfigurasi render:
+
+```javascript
+theme: selectedTheme,
+```
+
+### 4\. Hasil yang diharapkan
+
+| URL                             | Theme |
+| ------------------------------- | ----- |
+| /turnstile-gate/cek             | auto  |
+| /turnstile-gate/cek?theme=dark  | dark  |
+| /turnstile-gate/cek?theme=light | light |
+| /turnstile-gate/cek?theme=abc   | auto  |
+| /turnstile-gate/cek?theme=      | auto  |
+
+Rekomendasi: Terapkan kedua perbaikan tersebut. Tidak perlu mengubah Site Key, Secret Key, konfigurasi Cloudflare, database, HMAC, ataupun sistem Gate Ticket.
+
+Setelah disimpan, muat ulang:
+
+`https://app.septianfr.web.id/turnstile-gate/cek`
+
+Widget seharusnya sudah melewati error parameter `theme` tersebut.
+, Link Widget Cloudflware Turnsile Hanya Mengarah Ke Link https://app.septianfr.web.id/turnstile-gate/?mode=register dan https://app.septianfr.web.id/turnstile-gate/?mode=login, 
+dan ketika batalkan Topup masih bug duplikat request padahal sekali klik intinya masih banyak bug, semua Topup itu Webview, hapus teks Webview karena gak profesional, Sekarang Perbaikan Teks Hapus Teks Yang Gak Profesional, Untuk UI iPhone Profesional Semua Elemen Berada Ditengah-tengah Biar Bagus, Dan Bisa Full Custom Semua Halaman Dan Bisa Kotlin Di Admin Panel Bisa Pilih, Dan Riwayat Pembayaran Untuk Semua Pembayaran Jangan Khusus MotaZR Aja Asu, Simpan Yang Dibatalkan, Sukses, Dan Semuanya Intinya Saya Ingin Apk Saya Bersaing Seperti Aplikasi Dana, Ovo, Gopay, Dll, Tetapi Fokus Utama Menyediakan Layanan Pulsa & PPOB Dan Fitur Sekelas Dompet Digital, Bisa Custom Loading Apk Menggunakan Video, Logo, Gif, Dll, Loading Muncul Dimana Aja, Pada Login, Daftar, Muat Halaman, Dll, Soalnya Saya Cek Loading Nya Hanya Dibeberapa Aja Njir, Dan Admin Bisa Buat Langganan Membership Untuk Voucher, Diskon, Layanan, Dll Lainnya, Bisa Atur Perbulan, Pertahun, Perminggu, Perhari, Harga, Dll, Pembayaran Otomatis (MotaZRPay), Jika Pembayaran Berhasil Otomatis Yak Berubah Membership Nya,Dan Dokumentasi Admin Nya Perbaikan Napa Jek Banget Nih Contoh Lengkap Berikut hasil ekstraksi judul dan bagian penting saja, tanpa penjelasan panjang.
+
+### Dokumentasi API BukaOlshop — Version 1.1
+
+### 1\. Welcome Developer
+
+* Penjelasan Open API
+
+* Penjelasan Closed API
+
+* Pembagian Endpoint
+
+### 2\. OPEN API
+
+* Main Endpoint
+
+* GET DATA APLIKASI
+
+    * GET Daftar Produk
+
+    * GET Daftar Kategori
+
+    * GET Daftar Kostum Halaman
+
+    * GET Daftar Slide
+
+* GET DATA USER
+
+    * GET Informasi User
+
+    * GET Catatan Saldo/Poin
+
+    * GET Daftar Transaksi
+
+### 3\. CLOSED API
+
+Main Endpoint: `https://bukaolshop.net/api/v1`
+
+\- Authentication
+
+### INFORMASI APLIKASI
+
+* GET Informasi Aplikasi
+
+* GET Informasi Limit Request
+
+### PRODUK
+
+* GET Daftar List Produk
+
+* GET Detail Produk
+
+* PATCH Edit Produk
+
+* DELETE Hapus Produk
+
+* GET ID Kategori dan Lokasi
+
+* POST Upload Produk
+
+### MEMBER
+
+* GET Daftar List Member
+
+* GET Detail Member
+
+* GET Saldo Member
+
+* POST Kirim Notifikasi Member
+
+* POST Ubah Saldo Member
+
+* POST Konfirmasi TopUp Member
+
+### CHAT
+
+\- POST Kirim Pesan
+
+### TRANSAKSI
+
+* GET Daftar List Transaksi
+
+* GET Detail Transaksi
+
+* PATCH Edit Status Transaksi
+
+* PATCH Edit Resi Transaksi
+
+### 4\. Callback bukaOlshop
+
+* Apa itu Callback?
+
+* Alur Kerja Callback pada bukaOlshop
+
+* Callback Transaksi Baru
+
+* Perubahan Status Transaksi
+
+* Secret Key Callback
+
+* Tipe Callback
+
+* Status Transaksi
+
+* Tipe Transaksi
+
+### 5\. Rate Limit
+
+* Batas Request API
+
+* 429 - Too Many Requests
+
+* Reset Limit Harian
+
+### 6\. Errors Code
+
+* 400 — Bad Request
+
+* 401 — Unauthorized
+
+* 403 — Forbidden
+
+* 404 — Not Found
+
+* 405 — Method Not Allowed
+
+* 429 — Too Many Requests
+
+* 500 — Internal Server Error
+
+* 503 — Service Unavailable
+
+Endpoint utama:
+
+| Jenis      | URL                               |
+| ---------- | --------------------------------- |
+| Open API   | https://openapi.bukaolshop.net/v1 |
+| Closed API | https://bukaolshop.net/api/v1     |
+
+Autentikasi Closed API: Bearer Token melalui header `Authorization`.
+
+Metode HTTP: GET, POST, PATCH, DELETE.
+Kekgitu Ada Contoh Request Semua Bahasa Javascript, PHP, Dll, Diluar Apk Atau Didalam Wajib Menggunakan Open Api Atau Closed Api Jika Bukan Template Bawaan, Biar Kita Bisa Buat Fiyr Baru Gitu Dah, Menggunakan Api, Jadi Halaman Tambahan Bisa Disuruh Webview (Kunjungi Halaman) Menuju Halaman Tujuan Dengan Membawa Data User Ke Halaman Tambahan Jika Isinya Webview, Atau Script Html,CSS, Javascript, Tetap Membawa Semua Data Baik Dikirim Otomatis Server Ataupun Menggunakan Shortcode Berubah Otomatis Sama Apk Hanya Berjalan Di Kustom Halaman Kalau Shortcode, Nanti Tambahkan Dokumentasi Nya Juga Gimana Data Dikirim Dan Apa Aja Datanya Wajib Semua Data Full Tentang User, Respon Nya, Dll, Buatkan Untuk Login Atau Daftar Bisa Nyalakan Verifikasi Otp Untuk Verifikasi Pakai Mail Phpmailer Smtp Google App Password Yak, Otp Pakai Email Google Dan Diteruskan Ke Menerus, Template Sederhana Saja

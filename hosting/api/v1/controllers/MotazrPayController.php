@@ -21,8 +21,8 @@ class MotazrPayController
         if ($directCfg['enabled'] && $directCfg['api_key'] !== '') {
             $gateways[] = [
                 'code' => 'motazr',
-                'name' => 'MotaZR Direct Payment',
-                'subtitle' => 'Transfer nominal + kode unik otomatis',
+                'name' => 'Transfer Kode Unik Otomatis',
+                'subtitle' => 'Verifikasi mutasi otomatis dengan kode unik',
                 'min_amount' => (int)$directCfg['min_amount'],
                 'max_amount' => (int)$directCfg['max_amount'],
                 'expiry_minutes' => (int)$directCfg['expiry_minutes'],
@@ -34,8 +34,8 @@ class MotazrPayController
         if ($cfg['motazr_pay_enabled'] && $cfg['api_key'] !== '') {
             $gateways[] = [
                 'code' => 'motazr_pay',
-                'name' => 'MotaZR Pay (QRIS, VA & E-Wallet)',
-                'subtitle' => 'Bayar instan di WebView resmi dalam aplikasi',
+                'name' => 'Pembayaran QRIS, VA & E-Wallet',
+                'subtitle' => 'Bayar instan langsung di halaman pembayaran aplikasi',
                 'min_amount' => (int)$cfg['min_amount'],
                 'max_amount' => (int)$cfg['max_amount'],
                 'expiry_minutes' => (int)$cfg['expiry_minutes'],
@@ -87,7 +87,7 @@ class MotazrPayController
 
         $cfg = MotazrPayService::getConfig($pdo);
         if (!$cfg['motazr_pay_enabled'] || $cfg['api_key'] === '') {
-            Response::error('Metode MotaZR Pay sedang nonaktif atau API Key belum diisi oleh admin.', 'MOTAZR_PAY_DISABLED', 503);
+            Response::error('Metode pembayaran otomatis sedang nonaktif atau belum dikonfigurasi.', 'MOTAZR_PAY_DISABLED', 503);
         }
 
         $lockName = 'mtzpay_create_' . (int)$user['id'];
@@ -117,7 +117,7 @@ class MotazrPayController
                         'gateway_fee' => (int)($exInv['gateway_fee'] ?? 0),
                         'total' => (int)($exInv['total'] ?? 0),
                         'idempotent' => true,
-                    ], 'Tagihan MotaZR Pay yang sama dikembalikan.');
+                    ], 'Tagihan pembayaran yang sama dikembalikan.');
                 }
             }
 
@@ -126,7 +126,7 @@ class MotazrPayController
 
             if ($amount < $cfg['min_amount'] || $amount > $cfg['max_amount']) {
                 Response::error(
-                    'Nominal top up MotaZR Pay harus antara Rp ' . number_format($cfg['min_amount'], 0, ',', '.') .
+                    'Nominal top up pembayaran otomatis harus antara Rp ' . number_format($cfg['min_amount'], 0, ',', '.') .
                     ' sampai Rp ' . number_format($cfg['max_amount'], 0, ',', '.'),
                     'INVALID_TOPUP_AMOUNT',
                     422
@@ -181,7 +181,7 @@ class MotazrPayController
                     'client_ref' => $clientRef,
                     'http_code' => $res['http_code'] ?? 0,
                 ]);
-                Response::error($res['message'] ?: 'Gagal membuat tagihan di MotaZR Pay.', 'MOTAZR_PAY_CREATE_FAILED', 502);
+                Response::error($res['message'] ?: 'Gagal membuat tagihan pembayaran otomatis.', 'MOTAZR_PAY_CREATE_FAILED', 502);
             }
 
             $p = $res['payment'];
@@ -239,7 +239,7 @@ class MotazrPayController
                 $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, NULL, "pending", :n, :a)')
                     ->execute([
                         ':tid' => $topupId,
-                        ':n' => 'Tagihan MotaZR Pay dibuat (' . $uuid . ') • Total Rp ' . number_format($totalPay, 0, ',', '.'),
+                        ':n' => 'Tagihan pembayaran dibuat (' . $uuid . ') • Total Rp ' . number_format($totalPay, 0, ',', '.'),
                         ':a' => 'user:' . $user['id'],
                     ]);
                 $pdo->commit();
@@ -251,13 +251,23 @@ class MotazrPayController
             }
 
             $created = self::fetchBillRow($pdo, $uuid, (int)$user['id']);
+            if (class_exists('NotificationDispatcher')) {
+                NotificationDispatcher::dispatch($pdo, 'topup_created', [
+                    'title' => 'Tagihan Pembayaran Dibuat',
+                    'body' => 'Selesaikan pembayaran Rp ' . number_format($totalPay, 0, ',', '.') . ' (' . $topupCode . ').',
+                    'target_type' => 'user',
+                    'target_id' => (int)$user['id'],
+                    'target_page_id' => 'topup',
+                    'channel_id' => 'transactions',
+                ]);
+            }
             Response::ok([
                 'invoice' => $created,
                 'topup_code' => $topupCode,
                 'payment_url' => $payUrl,
                 'gateway_fee' => $fee,
                 'total' => $totalPay,
-            ], 'Tagihan MotaZR Pay berhasil dibuat. Selesaikan pembayaran di halaman WebView aplikasi.', 201);
+            ], 'Tagihan pembayaran berhasil dibuat. Selesaikan pembayaran di halaman aplikasi.', 201);
         } finally {
             try {
                 $pdo->prepare('SELECT RELEASE_LOCK(:lk)')->execute([':lk' => $lockName]);
@@ -277,7 +287,7 @@ class MotazrPayController
 
         $inv = self::fetchBillRow($pdo, $uuid, (int)$user['id']);
         if (!$inv) {
-            Response::error('Tagihan MotaZR Pay tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
+            Response::error('Tagihan pembayaran tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
         }
 
         $syncErr = null;
@@ -289,7 +299,7 @@ class MotazrPayController
                     PaymentController::reconcileMotazrInvoice($pdo, (string)$inv['uuid'], (string)$inv['client_ref'], $res['payment'], (string)$res['raw'], 'motazr_pay_poll');
                     $inv = self::fetchBillRow($pdo, $uuid, (int)$user['id']) ?: $inv;
                 } else {
-                    $syncErr = (string)($res['message'] ?? 'Status dari MotaZR Pay belum dapat diperiksa.');
+                    $syncErr = (string)($res['message'] ?? 'Status pembayaran belum dapat diperiksa.');
                 }
             }
         }
@@ -319,7 +329,10 @@ class MotazrPayController
 
         $invPre = self::fetchBillRow($pdo, $uuid, (int)$user['id']);
         if (!$invPre) {
-            Response::error('Tagihan MotaZR Pay tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
+            Response::error('Tagihan pembayaran tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
+        }
+        if (($invPre['status'] ?? '') === 'cancelled') {
+            Response::ok(['invoice' => $invPre, 'already_cancelled' => true], 'Tagihan sudah dibatalkan sebelumnya.');
         }
         if (($invPre['status'] ?? '') !== 'pending') {
             Response::error('Hanya tagihan berstatus pending yang dapat dibatalkan.', 'INVALID_PAYMENT_STATE', 409);
@@ -335,7 +348,7 @@ class MotazrPayController
             }
             $cancelRes = MotazrPayService::cancelBill($cfg, (string)$invPre['uuid']);
             if (!$cancelRes['ok'] && empty($cancelRes['not_supported_remotely'])) {
-                Response::error($cancelRes['message'] ?: 'Gagal membatalkan tagihan MotaZR Pay.', 'MOTAZR_PAY_CANCEL_FAILED', 502);
+                Response::error($cancelRes['message'] ?: 'Gagal membatalkan tagihan pembayaran.', 'MOTAZR_PAY_CANCEL_FAILED', 502);
             }
         }
 
@@ -353,7 +366,7 @@ class MotazrPayController
             if (!empty($inv['topup_id'])) {
                 $pdo->prepare('UPDATE topups SET status = "rejected", admin_note = "Dibatalkan oleh pengguna" WHERE id = :tid AND status IN ("pending","waiting_confirmation","processing")')
                     ->execute([':tid' => $inv['topup_id']]);
-                $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, "pending", "rejected", "Tagihan MotaZR Pay dibatalkan pengguna", :a)')
+                $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, "pending", "rejected", "Tagihan pembayaran dibatalkan pengguna", :a)')
                     ->execute([':tid' => $inv['topup_id'], ':a' => 'user:' . $user['id']]);
             }
             $pdo->commit();
@@ -365,7 +378,7 @@ class MotazrPayController
         }
 
         $updated = self::fetchBillRow($pdo, $uuid, (int)$user['id']);
-        Response::ok(['invoice' => $updated], 'Tagihan MotaZR Pay dibatalkan.');
+        Response::ok(['invoice' => $updated], 'Tagihan pembayaran dibatalkan.');
     }
 
     /** POST /api/v1/qris/inquiry */
@@ -1157,10 +1170,21 @@ class MotazrPayController
     private static function sendQrisNotification(PDO $pdo, int $userId, bool $success, int $amount, string $merchant, string $ref): void
     {
         try {
-            $title = $success ? 'Bayar QRIS Berhasil' : 'Bayar QRIS Gagal (Saldo Kembali)';
-            $body = $success
-                ? ('Pembayaran QRIS ke ' . ($merchant ?: 'Merchant') . ' senilai Rp ' . number_format($amount, 0, ',', '.') . ' berhasil (' . $ref . ').')
-                : ('Pembayaran QRIS ' . $ref . ' gagal. Saldo Rp ' . number_format($amount, 0, ',', '.') . ' telah dikembalikan ke dompet Anda.');
+            $title = $success ? 'Pembayaran QRIS Berhasil' : 'Pembayaran QRIS Gagal (Saldo Kembali)';
+            $body = class_exists('NotificationDispatcher')
+                ? NotificationDispatcher::formatQrisMessage($merchant, $amount, $success ? 'BERHASIL' : 'GAGAL (Saldo Dikembalikan)')
+                : ('Pembayaran QRIS ke ' . ($merchant ?: 'Merchant QRIS') . ' sebesar Rp ' . number_format($amount, 0, ',', '.') . ($success ? ' telah BERHASIL' : ' telah GAGAL (Saldo Dikembalikan)'));
+            if (class_exists('NotificationDispatcher')) {
+                NotificationDispatcher::dispatch($pdo, 'qris_transfer', [
+                    'title' => $title,
+                    'body' => $body,
+                    'target_type' => 'user',
+                    'target_id' => $userId,
+                    'target_page_id' => 'mutasi',
+                    'channel_id' => 'transactions',
+                ]);
+                return;
+            }
             $pdo->prepare(
                 'INSERT INTO notifications (target_type, target_id, title, body, channel_id, importance, target_page_id)
                  VALUES ("user", :uid, :t, :b, "transactions", "high", "mutasi")'

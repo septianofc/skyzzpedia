@@ -1,0 +1,9 @@
+import requests
+
+resp = requests.get(
+    "https://app.septianfr.web.id/api/v1/products",
+    params={"category_id": 1, "popular": 1},
+    headers={"X-App-Id": "APP-SKYZZ-001"},
+    timeout=15,
+)
+print(resp.json())

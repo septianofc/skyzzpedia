@@ -1,0 +1,8 @@
+# Daftar paket membership & berlangganan
+curl -s "https://app.septianfr.web.id/api/v1/membership/plans" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+
+curl -X POST "https://app.septianfr.web.id/api/v1/membership/subscribe" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -d '{"membership_id":2,"payment_method":"saldo"}'

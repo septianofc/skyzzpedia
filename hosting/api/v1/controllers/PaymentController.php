@@ -93,7 +93,7 @@ class PaymentController
 
         $cfg = MotazrService::getConfig($pdo);
         if (!$cfg['enabled'] || $cfg['api_key'] === '') {
-            Response::error('Pembayaran Otomatis MotaZR Direct Payment sedang nonaktif atau belum dikonfigurasi.', 'MOTAZR_DISABLED', 503);
+            Response::error('Pembayaran transfer kode unik otomatis sedang nonaktif atau belum dikonfigurasi.', 'MOTAZR_DISABLED', 503);
         }
 
         // Lock per user to eliminate concurrent pending-payment race conditions
@@ -120,7 +120,7 @@ class PaymentController
                         'unique_code' => (int)($exInv['unique_code'] ?? 0),
                         'total' => (int)($exInv['total'] ?? 0),
                         'idempotent' => true,
-                    ], 'Invoice MotaZR yang sama dikembalikan (idempotent).');
+                    ], 'Tagihan pembayaran yang sama dikembalikan.');
                 }
             }
 
@@ -129,7 +129,7 @@ class PaymentController
 
             if ($amount < $cfg['min_amount'] || $amount > $cfg['max_amount']) {
                 Response::error(
-                    'Nominal top up MotaZR harus antara Rp ' . number_format($cfg['min_amount'], 0, ',', '.') .
+                    'Nominal top up transfer otomatis harus antara Rp ' . number_format($cfg['min_amount'], 0, ',', '.') .
                     ' sampai Rp ' . number_format($cfg['max_amount'], 0, ',', '.'),
                     'INVALID_TOPUP_AMOUNT',
                     422
@@ -156,7 +156,7 @@ class PaymentController
                     'client_ref' => $clientRef,
                     'http_code' => $res['http_code'] ?? 0,
                 ]);
-                Response::error($res['message'] ?: 'Gagal membuat pembayaran di gateway MotaZR.', 'MOTAZR_CREATE_FAILED', 502);
+                Response::error($res['message'] ?: 'Gagal membuat tagihan pembayaran otomatis.', 'MOTAZR_CREATE_FAILED', 502);
             }
 
             $p = $res['payment'];
@@ -215,14 +215,25 @@ class PaymentController
                 throw $e;
             }
 
-            $created = self::fetchInvoiceRowByUuid($pdo, $uuid);
+            $created = self::fetchInvoiceRowByUuid($pdo, $uuid, (int)$user['id']);
+            if (class_exists('NotificationDispatcher')) {
+                NotificationDispatcher::dispatch($pdo, 'topup_created', [
+                    'title' => 'Tagihan Top Up Dibuat',
+                    'body' => 'Transfer tepat Rp ' . number_format($totalPay, 0, ',', '.') . ' sebelum batas waktu (' . $topupCode . ').',
+                    'target_type' => 'user',
+                    'target_id' => (int)$user['id'],
+                    'target_page_id' => 'topup',
+                    'channel_id' => 'transactions',
+                ]);
+            }
+
             Response::ok([
                 'invoice' => $created,
                 'topup_code' => $topupCode,
                 'payment_url' => $p['url'],
                 'unique_code' => $uniqueCode,
                 'total' => $totalPay,
-            ], 'Invoice MotaZR berhasil dibuat. Bayar sesuai total hingga digit kode unik.', 201);
+            ], 'Tagihan pembayaran otomatis berhasil dibuat. Bayar sesuai total hingga digit kode unik.', 201);
         } finally {
             try {
                 $pdo->prepare('SELECT RELEASE_LOCK(:lk)')->execute([':lk' => $lockName]);
@@ -268,8 +279,74 @@ class PaymentController
         $topPendingStmt->execute([':uid' => $user['id']]);
         $pendingTopup = $topPendingStmt->fetch() ?: null;
 
+        // Also fetch standalone manual/other topups not bound to a payment_invoice so UI shows unified payments across all statuses
+        $standaloneStmt = $pdo->prepare(
+            'SELECT t.*, pm.name AS payment_method_name
+             FROM topups t
+             LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code
+             WHERE t.user_id = :uid
+               AND t.id NOT IN (SELECT topup_id FROM payment_invoices WHERE topup_id IS NOT NULL)
+             ORDER BY t.id DESC LIMIT 40'
+        );
+        $standaloneStmt->execute([':uid' => $user['id']]);
+        $standaloneTopups = $standaloneStmt->fetchAll();
+
+        $payments = [];
+        foreach ($rows as $inv) {
+            $payments[] = [
+                'id' => (int)$inv['id'],
+                'kind' => 'invoice',
+                'uuid' => (string)$inv['uuid'],
+                'client_ref' => (string)$inv['client_ref'],
+                'topup_code' => $inv['topup_code'] ?? '',
+                'gateway' => (string)$inv['gateway'],
+                'payment_method_name' => ($inv['gateway'] === 'motazr_pay') ? 'Pembayaran QRIS / VA / E-Wallet' : 'Transfer Kode Unik Otomatis',
+                'amount' => (int)$inv['amount'],
+                'unique_code' => (int)$inv['unique_code'],
+                'gateway_fee' => (int)($inv['gateway_fee'] ?? 0),
+                'total' => (int)$inv['total'],
+                'payment_url' => (string)($inv['payment_url'] ?? ''),
+                'description' => (string)($inv['description'] ?? ''),
+                'status' => (string)$inv['status'],
+                'expires_at' => $inv['expires_at'] ?? null,
+                'paid_at' => $inv['paid_at'] ?? null,
+                'created_at' => $inv['created_at'],
+            ];
+        }
+        foreach ($standaloneTopups as $tp) {
+            $stRaw = (string)($tp['status'] ?? 'pending');
+            $normSt = match ($stRaw) {
+                'approved' => 'paid',
+                'rejected' => 'cancelled',
+                'expired' => 'expired',
+                default => 'pending',
+            };
+            $payments[] = [
+                'id' => (int)$tp['id'],
+                'kind' => 'topup',
+                'uuid' => (string)$tp['topup_code'],
+                'client_ref' => (string)$tp['topup_code'],
+                'topup_code' => (string)$tp['topup_code'],
+                'gateway' => 'manual',
+                'payment_method_name' => (string)($tp['payment_method_name'] ?: $tp['payment_method_code']),
+                'amount' => (int)$tp['amount'],
+                'unique_code' => (int)$tp['unique_code'],
+                'gateway_fee' => (int)$tp['admin_fee'],
+                'total' => (int)$tp['total_pay'],
+                'payment_url' => '',
+                'description' => 'Top Up Saldo (' . strtoupper((string)($tp['processing_mode'] ?? 'manual')) . ')',
+                'status' => $normSt,
+                'raw_status' => $stRaw,
+                'expires_at' => $tp['expires_at'] ?? null,
+                'paid_at' => $tp['approved_at'] ?? null,
+                'created_at' => $tp['created_at'],
+            ];
+        }
+        usort($payments, static fn(array $a, array $b): int => strcmp((string)$b['created_at'], (string)$a['created_at']));
+
         Response::ok([
             'invoices' => $rows,
+            'payments' => $payments,
             'active_pending_invoice' => $activePending,
             'active_pending_topup' => $pendingTopup,
         ]);
@@ -332,7 +409,10 @@ class PaymentController
 
         $invPre = self::fetchInvoiceRowByUuid($pdo, $uuid, (int)$user['id']);
         if (!$invPre) {
-            Response::error('Invoice pembayaran tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
+            Response::error('Tagihan pembayaran tidak ditemukan.', 'PAYMENT_INVOICE_NOT_FOUND', 404);
+        }
+        if (($invPre['status'] ?? '') === 'cancelled') {
+            Response::ok(['invoice' => $invPre, 'already_cancelled' => true], 'Pembayaran sudah dibatalkan sebelumnya.');
         }
         if (($invPre['gateway'] ?? 'motazr') === 'motazr_pay') {
             MotazrPayController::cancelBill($pdo, $uuid);
@@ -358,7 +438,7 @@ class PaymentController
             $cancelRes = MotazrService::cancelPayment($cfg, (string)$invPre['uuid']);
             if (!$cancelRes['ok'] && empty($cancelRes['not_supported_remotely'])) {
                 Response::error(
-                    $cancelRes['message'] ?: 'Gagal membatalkan tagihan di gateway MotaZR. Coba periksa status atau ulangi sesaat lagi.',
+                    $cancelRes['message'] ?: 'Gagal membatalkan tagihan di gateway pembayaran. Coba periksa status atau ulangi sesaat lagi.',
                     'MOTAZR_CANCEL_FAILED',
                     502
                 );
@@ -385,7 +465,7 @@ class PaymentController
             if (!empty($inv['topup_id'])) {
                 $pdo->prepare('UPDATE topups SET status = "rejected", admin_note = "Dibatalkan oleh pengguna" WHERE id = :tid AND status IN ("pending","waiting_confirmation","processing")')
                     ->execute([':tid' => $inv['topup_id']]);
-                $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, "pending", "rejected", "Pembayaran MotaZR dibatalkan oleh pengguna", :a)')
+                $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, "pending", "rejected", "Pembayaran otomatis dibatalkan oleh pengguna", :a)')
                     ->execute([':tid' => $inv['topup_id'], ':a' => 'user:' . $user['id']]);
             }
             $pdo->commit();
@@ -579,19 +659,23 @@ class PaymentController
                     return ['ok' => false, 'http_code' => 409, 'status' => 'cancelled_invoice_paid', 'error' => 'Invoice telah dibatalkan sebelumnya; butuh rekonsiliasi admin'];
                 }
 
-                $gwLabel = (($inv['gateway'] ?? 'motazr') === 'motazr_pay') ? 'MotaZR Pay' : 'MotaZR';
+                $gwLabel = (($inv['gateway'] ?? 'motazr') === 'motazr_pay') ? 'Pembayaran Otomatis' : 'Transfer Otomatis';
                 $topupId = !empty($inv['topup_id']) ? (int)$inv['topup_id'] : 0;
                 $creditAmount = (int)$inv['amount'];
-                $walletRes = WalletService::mutate(
-                    $pdo,
-                    (int)$inv['user_id'],
-                    $creditAmount,
-                    'topup',
-                    'MOTAZR-' . $inv['uuid'],
-                    'Top Up Otomatis ' . $gwLabel . ' #' . $inv['client_ref'],
-                    (string)$inv['uuid'],
-                    $sourceActor
-                );
+                $isMembershipInvoice = str_starts_with((string)($inv['client_ref'] ?? ''), 'SUB');
+                $walletRes = ['idempotent' => true];
+                if (!$isMembershipInvoice) {
+                    $walletRes = WalletService::mutate(
+                        $pdo,
+                        (int)$inv['user_id'],
+                        $creditAmount,
+                        'topup',
+                        'MOTAZR-' . $inv['uuid'],
+                        'Top Up Otomatis #' . $inv['client_ref'],
+                        (string)$inv['uuid'],
+                        $sourceActor
+                    );
+                }
 
                 $paidAtSql = self::parseIsoToMysqlDatetime((string)($remotePayment['paid_at'] ?? '')) ?: date('Y-m-d H:i:s');
                 $pdo->prepare(
@@ -606,21 +690,23 @@ class PaymentController
                     $pdo->prepare('UPDATE topups SET status = "approved", approved_at = :pa, admin_note = :note WHERE id = :tid')
                         ->execute([
                             ':pa' => $paidAtSql,
-                            ':note' => 'Lunas otomatis via ' . $gwLabel . ' (' . $sourceActor . ')',
+                            ':note' => 'Lunas otomatis (' . $sourceActor . ')',
                             ':tid' => $topupId,
                         ]);
                     $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, :sf, "approved", :n, :a)')
                         ->execute([
                             ':tid' => $topupId,
                             ':sf' => $currentStatus,
-                            ':n' => 'Pembayaran ' . $gwLabel . ' berhasil. Saldo +Rp ' . number_format($creditAmount, 0, ',', '.'),
+                            ':n' => 'Pembayaran berhasil. Saldo +Rp ' . number_format($creditAmount, 0, ',', '.'),
                             ':a' => $sourceActor,
                         ]);
                 }
 
                 $pdo->commit();
 
-                if (empty($walletRes['idempotent'])) {
+                if ($isMembershipInvoice && class_exists('MembershipService')) {
+                    MembershipService::activateFromInvoiceIfLinked($pdo, $inv);
+                } elseif (empty($walletRes['idempotent'])) {
                     self::sendTopupPaidNotification($pdo, (int)$inv['user_id'], $creditAmount, (string)$inv['uuid']);
                 }
                 return ['ok' => true, 'http_code' => 200, 'status' => 'paid_credited', 'error' => null];
@@ -633,9 +719,19 @@ class PaymentController
                     $pdo->prepare('UPDATE topups SET status = "expired" WHERE id = :tid AND status = "pending"')
                         ->execute([':tid' => $inv['topup_id']]);
                     $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, "pending", "expired", :n, :a)')
-                        ->execute([':tid' => $inv['topup_id'], ':n' => 'Invoice MotaZR kedaluwarsa', ':a' => $sourceActor]);
+                        ->execute([':tid' => $inv['topup_id'], ':n' => 'Batas waktu tagihan berakhir', ':a' => $sourceActor]);
                 }
                 $pdo->commit();
+                if (class_exists('NotificationDispatcher')) {
+                    NotificationDispatcher::dispatch($pdo, 'topup_failed', [
+                        'title' => 'Tagihan Top Up Kedaluwarsa',
+                        'body' => 'Tagihan #' . $inv['client_ref'] . ' telah melewati batas waktu pembayaran.',
+                        'target_type' => 'user',
+                        'target_id' => (int)$inv['user_id'],
+                        'target_page_id' => 'topup',
+                        'channel_id' => 'transactions',
+                    ]);
+                }
                 return ['ok' => true, 'http_code' => 200, 'status' => 'expired', 'error' => null];
             }
 
@@ -646,7 +742,7 @@ class PaymentController
                     $pdo->prepare('UPDATE topups SET status = "rejected", admin_note = "Dibatalkan gateway" WHERE id = :tid AND status = "pending"')
                         ->execute([':tid' => $inv['topup_id']]);
                     $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, "pending", "rejected", :n, :a)')
-                        ->execute([':tid' => $inv['topup_id'], ':n' => 'Dibatalkan oleh gateway MotaZR', ':a' => $sourceActor]);
+                        ->execute([':tid' => $inv['topup_id'], ':n' => 'Tagihan dibatalkan sistem pembayaran', ':a' => $sourceActor]);
                 }
                 $pdo->commit();
                 return ['ok' => true, 'http_code' => 200, 'status' => 'cancelled', 'error' => null];
@@ -678,7 +774,18 @@ class PaymentController
     {
         try {
             $title = 'Top Up Saldo Berhasil';
-            $body = 'Top Up Rp ' . number_format($amount, 0, ',', '.') . ' melalui MotaZR berhasil masuk ke saldo Anda (' . $uuid . ').';
+            $body = 'Top Up Rp ' . number_format($amount, 0, ',', '.') . ' berhasil masuk ke saldo Anda (' . $uuid . ').';
+            if (class_exists('NotificationDispatcher')) {
+                NotificationDispatcher::dispatch($pdo, 'topup_success', [
+                    'title' => $title,
+                    'body' => $body,
+                    'target_type' => 'user',
+                    'target_id' => $userId,
+                    'target_page_id' => 'mutasi',
+                    'channel_id' => 'transactions',
+                ]);
+                return;
+            }
             $pdo->prepare(
                 'INSERT INTO notifications (target_type, target_id, title, body, channel_id, importance, target_page_id)
                  VALUES ("user", :uid, :t, :b, "transactions", "high", "mutasi")'

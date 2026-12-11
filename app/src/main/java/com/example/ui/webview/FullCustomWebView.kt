@@ -1,6 +1,7 @@
 package com.example.ui.webview
 
 import android.annotation.SuppressLint
+import android.view.MotionEvent
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -52,6 +53,7 @@ fun FullCustomWebView(
     pageEnvelopeJson: String = "{}",
     featuresJson: String = "{}",
     bridgeActions: SkyzzJsBridgeActions,
+    onPullRefresh: () -> Unit = {},
     onWebViewReady: (WebView) -> Unit
 ) {
     val trustedHost = remember(baseUrl) {
@@ -178,6 +180,23 @@ fun FullCustomWebView(
                     useWideViewPort = true
                     loadWithOverviewMode = true
                 }
+                var downY = 0f
+                var triggeredPull = false
+                setOnTouchListener { v, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downY = ev.y
+                            triggeredPull = false
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (!triggeredPull && v.scrollY == 0 && (ev.y - downY) > 190f) {
+                                triggeredPull = true
+                                onPullRefresh()
+                            }
+                        }
+                    }
+                    false
+                }
                 webChromeClient = WebChromeClient()
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -279,6 +298,8 @@ class SkyzzJsBridge(private val actions: SkyzzJsBridgeActions) {
     @JavascriptInterface fun openNative(screen: String, param: String) = actions.onOpenNative(screen, param)
     @JavascriptInterface fun openDaget(code: String) = actions.onOpenDaget(code)
     @JavascriptInterface fun openReceipt(type: String, refId: String) = actions.onOpenReceipt(type, refId)
+    @JavascriptInterface fun openReceipt(refId: String) =
+        actions.onOpenReceipt(if (refId.startsWith("TOP", ignoreCase = true)) "topup" else "transaction", refId)
     @JavascriptInterface fun openPermissions() = actions.onOpenPermissions()
     @JavascriptInterface fun syncDeviceFcm() = actions.onSyncDeviceFcm()
     @JavascriptInterface fun setSession(accessToken: String, refreshToken: String) =

@@ -17,7 +17,9 @@ class AuthController
         if (($settings['registration_enabled'] ?? '1') !== '1') {
             Response::error('Registrasi akun baru sedang ditutup sementara oleh admin', 'REGISTRATION_DISABLED', 403);
         }
-        $risk = Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'register');
+        $headers = AuthMiddleware::getAppHeaders();
+        AuthMiddleware::assertDeviceNotBlocked($pdo, (string)($headers['device_uuid'] ?? ''));
+        $risk = Security::evaluateDeviceRisk($pdo, $app, $headers, null, 'register');
 
         $piConfigured = (int)($settings['play_integrity_project_number'] ?? 0) > 0 && ($settings['has_play_integrity_sa'] ?? '0') === '1';
         if (($settings['strict_register_play_integrity'] ?? '0') === '1' && $piConfigured && ($risk['integrity_verdict'] ?? '') !== 'passed') {
@@ -75,6 +77,22 @@ class AuthController
             return ['ok' => false, 'http_status' => 409, 'code' => 'USER_EXISTS', 'message' => 'Email atau nomor telepon sudah terdaftar'];
         }
 
+        $emailVerified = 0;
+        if (($settings['otp_register_enabled'] ?? '0') === '1') {
+            $otpCode = trim((string)($b['otp_code'] ?? ''));
+            $otpCheck = OtpController::validateCode($pdo, $email, 'register', $otpCode, true);
+            if (empty($otpCheck['ok'])) {
+                return [
+                    'ok' => false,
+                    'http_status' => (int)($otpCheck['status'] ?? 422),
+                    'code' => (string)($otpCheck['code'] ?? 'OTP_REQUIRED'),
+                    'message' => (string)($otpCheck['message'] ?? 'Kode OTP email wajib diisi.'),
+                    'details' => ['otp_required' => true, 'email' => $email, 'purpose' => 'register'],
+                ];
+            }
+            $emailVerified = 1;
+        }
+
         $referrerId = null;
         if ($referralInput !== '') {
             $rStmt = $pdo->prepare('SELECT id FROM users WHERE referral_code = :rc AND status = "active" LIMIT 1');
@@ -88,8 +106,8 @@ class AuthController
         $pdo->beginTransaction();
         try {
             $pdo->prepare(
-                'INSERT INTO users (full_name, email, phone, password_hash, referral_code, referred_by, membership_id, status)
-                 VALUES (:n, :e, :p, :pw, :rc, :rb, 1, :st)'
+                'INSERT INTO users (full_name, email, phone, password_hash, referral_code, referred_by, membership_id, email_verified, status)
+                 VALUES (:n, :e, :p, :pw, :rc, :rb, 1, :ev, :st)'
             )->execute([
                 ':n' => $fullName,
                 ':e' => $email,
@@ -97,6 +115,7 @@ class AuthController
                 ':pw' => Security::hashPassword($password),
                 ':rc' => $refCode,
                 ':rb' => $referrerId,
+                ':ev' => $emailVerified,
                 ':st' => $status,
             ]);
             $userId = (int)$pdo->lastInsertId();
@@ -140,7 +159,9 @@ class AuthController
         $maxLogin = max(5, (int)($app['settings']['max_login_attempts'] ?? 10));
         Security::enforceRateLimit($pdo, 'auth_login', $maxLogin);
         Security::verifyAntiReplay($pdo, true);
-        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'login');
+        $headers = AuthMiddleware::getAppHeaders();
+        AuthMiddleware::assertDeviceNotBlocked($pdo, (string)($headers['device_uuid'] ?? ''));
+        Security::evaluateDeviceRisk($pdo, $app, $headers, null, 'login');
 
         $b = Response::jsonBody();
         $settings = $app['settings'] ?? [];
@@ -200,6 +221,21 @@ class AuthController
             ];
         }
 
+        $settings = $app['settings'] ?? [];
+        if (($settings['otp_login_enabled'] ?? '0') === '1') {
+            $otpCode = trim((string)($b['otp_code'] ?? ''));
+            $otpCheck = OtpController::validateCode($pdo, (string)$user['email'], 'login', $otpCode, true);
+            if (empty($otpCheck['ok'])) {
+                return [
+                    'ok' => false,
+                    'http_status' => (int)($otpCheck['status'] ?? 422),
+                    'code' => (string)($otpCheck['code'] ?? 'OTP_REQUIRED'),
+                    'message' => (string)($otpCheck['message'] ?? 'Verifikasi Email OTP wajib diselesaikan untuk masuk.'),
+                    'details' => ['otp_required' => true, 'email' => (string)$user['email'], 'purpose' => 'login'],
+                ];
+            }
+        }
+
         $session = self::issueSession($pdo, (int)$user['id'], $b);
         return [
             'ok' => true,
@@ -230,7 +266,7 @@ class AuthController
                         'reason' => $check['reason'] ?? '',
                         'user_agent' => mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 160),
                     ]);
-                    Response::error($check['reason'] ?: 'Tiket Gerbang Turnstile tidak valid.', 'TURNSTILE_TICKET_INVALID', 403);
+                    Response::error($check['reason'] ?: 'Tiket Verifikasi Keamanan tidak valid.', 'TURNSTILE_TICKET_INVALID', 403);
                 }
             } elseif ($strictGate && class_exists('CaptchaChallengeStore')) {
                 Security::logSecurityEvent($pdo, null, AuthMiddleware::getHeader('X-Device-Uuid'), 'spam_direct_auth_blocked', 'block', [
@@ -239,7 +275,7 @@ class AuthController
                     'user_agent' => mb_substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 160),
                 ]);
                 Response::error(
-                    'Akses ditolak: ' . ($purpose === 'register' ? 'pendaftaran' : 'login') . ' wajib melalui URL Gerbang Cloudflare Turnstile resmi.',
+                    'Akses ditolak: ' . ($purpose === 'register' ? 'pendaftaran' : 'login') . ' wajib melalui Gerbang Verifikasi Keamanan resmi.',
                     'TURNSTILE_GATE_REQUIRED',
                     403
                 );
@@ -247,7 +283,7 @@ class AuthController
                 $cfToken = trim((string)($b['cf_turnstile_response'] ?? $b['turnstile_token'] ?? AuthMiddleware::getHeader('X-Turnstile-Token')));
                 $cfCheck = Security::verifyCloudflareTurnstile($pdo, $cfToken);
                 if (empty($cfCheck['ok'])) {
-                    Response::error($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile wajib diselesaikan.', 'TURNSTILE_FAILED', 422);
+                    Response::error($cfCheck['reason'] ?: 'Verifikasi keamanan wajib diselesaikan.', 'TURNSTILE_FAILED', 422);
                 }
             }
         }
@@ -279,7 +315,9 @@ class AuthController
         if (($app['settings']['google_login_enabled'] ?? '1') !== '1') {
             Response::error('Login dengan Google sedang dinonaktifkan oleh admin', 'GOOGLE_LOGIN_DISABLED', 403);
         }
-        Security::evaluateDeviceRisk($pdo, $app, AuthMiddleware::getAppHeaders(), null, 'login');
+        $headers = AuthMiddleware::getAppHeaders();
+        AuthMiddleware::assertDeviceNotBlocked($pdo, (string)($headers['device_uuid'] ?? ''));
+        Security::evaluateDeviceRisk($pdo, $app, $headers, null, 'login');
 
         $b = Response::jsonBody();
         $idToken = trim((string)($b['id_token'] ?? ''));
@@ -552,6 +590,54 @@ class AuthController
         Response::ok(['submitted' => true], 'Permintaan banding Anda telah dikirim dan akan ditinjau oleh admin.', 201);
     }
 
+    /** POST /api/v1/auth/device-appeal — Submit appeal for a blocked device */
+    public static function submitDeviceAppeal(PDO $pdo): never
+    {
+        Security::enforceRateLimit($pdo, 'device_appeal', 5);
+        $h = AuthMiddleware::getAppHeaders();
+        $b = Response::jsonBody();
+        $deviceUuid = trim((string)($b['device_uuid'] ?? $h['device_uuid'] ?? ''));
+        $email = strtolower(trim((string)($b['email'] ?? '')));
+        $reason = trim((string)($b['reason'] ?? $b['message'] ?? ''));
+
+        if ($deviceUuid === '') {
+            Response::error('Identitas perangkat (device_uuid) tidak ditemukan.', 'MISSING_DEVICE_UUID', 400);
+        }
+        if (mb_strlen($reason) < 10) {
+            Response::error('Tuliskan alasan banding perangkat minimal 10 karakter.', 'INVALID_DEVICE_APPEAL', 422);
+        }
+
+        $userId = null;
+        if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $uStmt = $pdo->prepare('SELECT id FROM users WHERE email = :e LIMIT 1');
+            $uStmt->execute([':e' => $email]);
+            $foundId = $uStmt->fetchColumn();
+            if ($foundId) {
+                $userId = (int)$foundId;
+            }
+        }
+        if ($userId === null) {
+            $dStmt = $pdo->prepare('SELECT user_id FROM user_devices WHERE device_uuid = :du AND is_blocked = 1 ORDER BY id DESC LIMIT 1');
+            $dStmt->execute([':du' => mb_substr($deviceUuid, 0, 100)]);
+            $foundUid = $dStmt->fetchColumn();
+            if ($foundUid) {
+                $userId = (int)$foundUid;
+            }
+        }
+
+        $pdo->prepare(
+            'INSERT INTO device_appeals (user_id, device_uuid, email, reason, status)
+             VALUES (:uid, :du, :em, :rs, "pending")'
+        )->execute([
+            ':uid' => $userId,
+            ':du' => mb_substr($deviceUuid, 0, 100),
+            ':em' => $email,
+            ':rs' => mb_substr($reason, 0, 1500),
+        ]);
+
+        Response::ok(['submitted' => true, 'device_uuid' => $deviceUuid], 'Banding blokir perangkat Anda telah dikirim dan akan ditinjau oleh admin.', 201);
+    }
+
     /**
      * POST /api/v1/auth/account-deletion — Automatic Immediate Account Deletion (Section D)
      * Verifies password or PIN, revokes all sessions immediately, removes PII/devices/FCM/photo,
@@ -727,7 +813,7 @@ class AuthController
     {
         $stmt = $pdo->prepare(
             'SELECT u.id, u.full_name, u.email, u.phone, u.photo_url, u.referral_code,
-                    u.membership_id, u.biometric_enabled, u.status,
+                    u.membership_id, u.membership_expires_at, u.email_verified, u.biometric_enabled, u.status,
                     (u.app_pin_hash IS NOT NULL) AS has_app_pin,
                     (u.trx_pin_hash IS NOT NULL) AS has_trx_pin,
                     COALESCE(w.balance, 0) AS balance, COALESCE(w.pending_balance, 0) AS pending_balance,

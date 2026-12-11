@@ -1,0 +1,6 @@
+val req = Request.Builder()
+    .url("https://app.septianfr.web.id/api/v1/wallet/history?type=all")
+    .addHeader("Authorization", "Bearer $accessToken")
+    .get()
+    .build()
+client.newCall(req).execute().use { println(it.body?.string()) }

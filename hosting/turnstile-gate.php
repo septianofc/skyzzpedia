@@ -164,7 +164,9 @@ $purpose = strtolower(trim((string)($_GET['purpose'] ?? $purposeDefault)));
 if (!in_array($purpose, ['login', 'register', 'preview'], true)) {
     $purpose = 'login';
 }
-$theme = in_array(($_GET['theme'] ?? 'auto'), ['light', 'dark', 'auto'], true) ? $_GET['theme'] : 'auto';
+$themeRaw = strtolower(trim((string)($_GET['theme'] ?? 'auto')));
+$theme = in_array($themeRaw, ['light', 'dark', 'auto'], true) ? $themeRaw : 'auto';
+$themeJson = json_encode($theme, JSON_UNESCAPED_SLASHES);
 
 $nowTs = time();
 $dwellSig = CaptchaChallengeStore::signDwellToken('gate', $clientIp, $nowTs);
@@ -183,7 +185,7 @@ if ($isWidget) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-  <title>Turnstile Gate — <?= $appNameSafe ?></title>
+  <title>Verifikasi Keamanan — <?= $appNameSafe ?></title>
   <style>
     html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;overflow:hidden}
     .wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:78px;padding:4px 0;gap:6px}
@@ -197,7 +199,7 @@ if ($isWidget) {
   <input type="text" id="hpWebsiteUrl" class="hp-trap" tabindex="-1" autocomplete="off" aria-hidden="true">
   <div class="wrap">
     <div id="cfBox"></div>
-    <div id="cfStatus" class="st"><?= $turnstileActive ? 'Memuat Gerbang Cloudflare Turnstile...' : 'Gerbang Turnstile tidak aktif.' ?></div>
+    <div id="cfStatus" class="st"><?= $turnstileActive ? 'Memuat Verifikasi Keamanan...' : 'Verifikasi keamanan belum aktif.' ?></div>
     <button id="cfRetry" type="button" class="retry" onclick="resetWidget()">Muat Ulang Verifikasi</button>
   </div>
   <script>
@@ -252,11 +254,11 @@ if ($isWidget) {
         if (!res.ok || !data.success || !data.data || !data.data.gate_ticket) {
           throw new Error((data && data.message) ? data.message : 'Gagal menerbitkan tiket verifikasi.');
         }
-        if (st) st.textContent = 'Terverifikasi oleh Cloudflare Turnstile.';
+        if (st) st.textContent = 'Terverifikasi oleh sistem keamanan.';
         if (rb) rb.style.display = 'none';
         emit('success', cfToken, data.data.gate_ticket, '');
       } catch (err) {
-        if (st) st.textContent = err.message || 'Gagal validasi Gerbang Turnstile.';
+        if (st) st.textContent = err.message || 'Gagal validasi Verifikasi Keamanan.';
         if (rb) rb.style.display = 'inline-block';
         emit('error', '', '', err.message || 'Gagal validasi');
       }
@@ -276,10 +278,11 @@ if ($isWidget) {
       var st = document.getElementById('cfStatus');
       var rb = document.getElementById('cfRetry');
       try {
+        var safeTheme = ['light', 'dark', 'auto'].includes(<?= $themeJson ?>) ? <?= $themeJson ?> : 'auto';
         widgetId = window.turnstile.render('#cfBox', {
           sitekey: gateConfig.turnstileSiteKey,
           action: gateConfig.purpose,
-          theme: '<?= $e($theme) ?>',
+          theme: safeTheme,
           callback: function(token) { requestGateTicket(token); },
           'expired-callback': function() {
             if (st) st.textContent = 'Verifikasi kedaluwarsa, silakan centang ulang.';
@@ -287,7 +290,7 @@ if ($isWidget) {
             emit('expired', '', '', '');
           },
           'error-callback': function() {
-            if (st) st.textContent = 'Gagal memuat Cloudflare Turnstile. Ketuk Muat Ulang.';
+            if (st) st.textContent = 'Gagal memuat widget keamanan. Ketuk Muat Ulang.';
             if (rb) rb.style.display = 'inline-block';
             emit('error', '', '', '');
           }
@@ -317,7 +320,7 @@ if ($isWidget) {
     exit;
 }
 
-$pageTitle = 'Preview Cloudflare Turnstile — ' . ($app['app_name'] ?? 'Skyzz Pedia');
+$pageTitle = 'Verifikasi Keamanan — ' . ($app['app_name'] ?? 'Skyzz Pedia');
 $showTopBar = true;
 require __DIR__ . '/views/layouts/iphone-head.php';
 ?>
@@ -335,10 +338,10 @@ require __DIR__ . '/views/layouts/iphone-head.php';
   <main class="ios-shell">
     <section class="ios-card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap">
-        <span class="ios-pill">Cloudflare Turnstile Gate</span>
+        <span class="ios-pill">Verifikasi Keamanan</span>
         <span id="statusBadge" class="ios-pill <?= $turnstileActive ? 'ios-pill-ok' : 'ios-pill-warn' ?>"><?= $turnstileActive ? 'Siap Verifikasi' : 'Belum Aktif' ?></span>
       </div>
-      <h1 class="ios-title">Preview Cloudflare Turnstile</h1>
+      <h1 class="ios-title">Verifikasi Keamanan</h1>
       <p class="ios-sub">Verifikasi keamanan manusia untuk proteksi halaman Login &amp; Pendaftaran dari spam bot/VPS.</p>
 
       <input type="text" id="hpWebsiteUrl" name="website_url" class="hp-trap" tabindex="-1" autocomplete="off" aria-hidden="true">
@@ -351,11 +354,11 @@ require __DIR__ . '/views/layouts/iphone-head.php';
       <?php if ($turnstileActive): ?>
         <div class="cf-panel">
           <div id="cfTurnstileBox"></div>
-          <div id="cfTurnstileMsg" style="font-size:12.5px;color:var(--ios-muted);text-align:center">Memuat widget Cloudflare Turnstile...</div>
+          <div id="cfTurnstileMsg" style="font-size:12.5px;color:var(--ios-muted);text-align:center">Memuat widget Verifikasi Keamanan...</div>
         </div>
       <?php else: ?>
         <div class="ios-alert ios-alert-warn">
-          Cloudflare Turnstile belum aktif atau Site Key / Secret Key belum diisi di Admin Panel (menu <strong>34. Login &amp; Registrasi</strong>).
+          Verifikasi Keamanan belum aktif atau kunci widget belum diisi di Admin Panel (menu <strong>Login &amp; Registrasi</strong>).
         </div>
       <?php endif; ?>
 
@@ -363,25 +366,25 @@ require __DIR__ . '/views/layouts/iphone-head.php';
 
       <div id="ticketBox" class="ticket-box">
         <div class="ticket-head">
-          <span>Terverifikasi Cloudflare Turnstile</span>
+          <span>Terverifikasi Keamanan</span>
           <span id="ticketExp">Aktif 300 dtk</span>
         </div>
         <div id="ticketVal" class="ticket-val"></div>
         <div class="ios-actions">
-          <button type="button" class="ios-btn" style="flex:1;height:44px" onclick="copyTicket()">Salin Gate Ticket</button>
+          <button type="button" class="ios-btn" style="flex:1;height:44px" onclick="copyTicket()">Salin Tiket</button>
           <button type="button" class="ios-btn-outline" style="flex:1;height:44px" onclick="resetGate()">Uji Ulang</button>
         </div>
       </div>
 
       <?php if ($turnstileActive): ?>
         <div id="reloadRow" class="ios-actions">
-          <button type="button" class="ios-btn-outline" style="flex:1;height:44px" onclick="resetGate()">Muat Ulang Widget Turnstile</button>
+          <button type="button" class="ios-btn-outline" style="flex:1;height:44px" onclick="resetGate()">Muat Ulang Verifikasi</button>
         </div>
       <?php endif; ?>
 
       <div class="ios-meta">
-        <div>Status Turnstile<strong><?= $turnstileActive ? 'Aktif (Siteverify)' : 'Nonaktif' ?></strong></div>
-        <div>reCAPTCHA v3<strong><?= $recaptchaActive ? 'Aktif (Min ' . $e((string)$minScore) . ')' : 'Opsional' ?></strong></div>
+        <div>Gerbang Keamanan<strong><?= $turnstileActive ? 'Aktif (Siteverify)' : 'Nonaktif' ?></strong></div>
+        <div>Skor Keamanan<strong><?= $recaptchaActive ? 'Aktif (Min ' . $e((string)$minScore) . ')' : 'Opsional' ?></strong></div>
       </div>
     </section>
   </main>
@@ -450,7 +453,7 @@ require __DIR__ . '/views/layouts/iphone-head.php';
       var msgEl = document.getElementById('cfTurnstileMsg');
       var badge = document.getElementById('statusBadge');
       showErr('');
-      if (msgEl) msgEl.textContent = 'Memvalidasi token ke server Cloudflare...';
+      if (msgEl) msgEl.textContent = 'Memvalidasi token keamanan...';
 
       var rcToken = '';
       if (gateCfg.recaptchaSiteKey && window.grecaptcha && window.grecaptcha.execute) {
@@ -473,10 +476,10 @@ require __DIR__ . '/views/layouts/iphone-head.php';
         });
         var data = await res.json();
         if (!res.ok || !data.success || !data.data || !data.data.gate_ticket) {
-          throw new Error((data && data.message) ? data.message : 'Verifikasi Cloudflare Turnstile gagal.');
+          throw new Error((data && data.message) ? data.message : 'Verifikasi keamanan gagal.');
         }
         latestTicket = data.data.gate_ticket;
-        if (msgEl) msgEl.textContent = 'Verifikasi Cloudflare Turnstile berhasil.';
+        if (msgEl) msgEl.textContent = 'Verifikasi keamanan berhasil.';
         if (badge) { badge.textContent = 'Terverifikasi ✓'; badge.className = 'ios-pill ios-pill-ok'; }
         document.getElementById('ticketVal').textContent = latestTicket;
         document.getElementById('ticketBox').style.display = 'block';
@@ -487,7 +490,7 @@ require __DIR__ . '/views/layouts/iphone-head.php';
       } catch (err) {
         if (msgEl) msgEl.textContent = 'Verifikasi gagal.';
         if (badge) { badge.textContent = 'Gagal'; badge.className = 'ios-pill ios-pill-warn'; }
-        showErr(err.message || 'Gagal validasi Turnstile.');
+        showErr(err.message || 'Gagal validasi keamanan.');
         emitGate('error', '', '', err.message || 'Gagal validasi');
       }
     }
@@ -507,7 +510,7 @@ require __DIR__ . '/views/layouts/iphone-head.php';
       var reloadRow = document.getElementById('reloadRow');
       if (reloadRow) reloadRow.style.display = 'flex';
       var msgEl = document.getElementById('cfTurnstileMsg');
-      if (msgEl) msgEl.textContent = 'Centang verifikasi Cloudflare Turnstile di atas.';
+      if (msgEl) msgEl.textContent = 'Centang verifikasi keamanan di atas.';
       emitGate('expired', '', '', '');
       try {
         if (window.turnstile && gateWidgetId !== null) {
@@ -523,18 +526,19 @@ require __DIR__ . '/views/layouts/iphone-head.php';
     function initFullGateTurnstile() {
       if (!window.turnstile || !gateCfg.turnstileActive) return;
       var msgEl = document.getElementById('cfTurnstileMsg');
-      if (msgEl) msgEl.textContent = 'Centang verifikasi Cloudflare Turnstile di atas.';
+      if (msgEl) msgEl.textContent = 'Centang verifikasi keamanan di atas.';
+      var safeTheme = ['light', 'dark', 'auto'].includes(<?= $themeJson ?>) ? <?= $themeJson ?> : 'auto';
       gateWidgetId = window.turnstile.render('#cfTurnstileBox', {
         sitekey: gateCfg.turnstileSiteKey,
         action: currentPurpose,
-        theme: '<?= $e($theme) ?>',
+        theme: safeTheme,
         callback: function(tok) { verifyWithGate(tok); },
         'expired-callback': function() {
           if (msgEl) msgEl.textContent = 'Verifikasi kedaluwarsa, silakan centang ulang.';
           emitGate('expired', '', '', '');
         },
         'error-callback': function() {
-          if (msgEl) msgEl.textContent = 'Gagal memuat Cloudflare Turnstile. Ketuk Muat Ulang.';
+          if (msgEl) msgEl.textContent = 'Gagal memuat widget keamanan. Ketuk Muat Ulang.';
           emitGate('error', '', '', '');
         }
       });

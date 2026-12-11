@@ -1,0 +1,6 @@
+val req = Request.Builder()
+    .url("https://app.septianfr.web.id/api/v1/products?category_id=1")
+    .addHeader("X-App-Id", "APP-SKYZZ-001")
+    .get()
+    .build()
+client.newCall(req).execute().use { println(it.body?.string()) }

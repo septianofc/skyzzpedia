@@ -146,6 +146,56 @@ data class WalletHistoryData(
     val topups: List<TopupItem>
 )
 
+data class LoadingOverlayConfig(
+    val type: String = "default", // default | logo | gif | video
+    val mediaUrl: String = "",
+    val text: String = "Memuat..."
+)
+
+data class OneSignalConfig(
+    val enabled: Boolean = false,
+    val appId: String = ""
+)
+
+data class MembershipPlan(
+    val id: Int,
+    val name: String,
+    val badgeColor: String = "#1B8EF2",
+    val minPoints: Int = 0,
+    val discountPercent: Double = 0.0,
+    val cashbackPercent: Double = 0.0,
+    val pointsMultiplier: Double = 1.0,
+    val upgradePrice: Long = 0L,
+    val billingCycle: String = "lifetime",
+    val durationDays: Int = 0,
+    val benefits: List<String> = emptyList(),
+    val hasVoucher: Boolean = false
+)
+
+data class MembershipPlansBundle(
+    val plans: List<MembershipPlan>,
+    val currentMembershipId: Int? = null,
+    val currentMembershipName: String? = null,
+    val membershipExpiresAt: String? = null
+)
+
+data class MembershipSubscriptionItem(
+    val id: Long = 0L,
+    val membershipId: Int,
+    val membershipName: String,
+    val badgeColor: String = "#1B8EF2",
+    val invoiceUuid: String,
+    val clientRef: String,
+    val amount: Long,
+    val billingCycle: String = "monthly",
+    val status: String = "pending",
+    val startsAt: String = "",
+    val expiresAt: String = "",
+    val paymentUrl: String = "",
+    val invoiceStatus: String = "pending",
+    val createdAt: String = ""
+)
+
 data class DagetInfo(
     val code: String,
     val title: String,
@@ -162,7 +212,9 @@ data class DagetInfo(
     val alreadyClaimed: Boolean,
     val myClaimAmount: Long,
     val shareUrl: String,
-    val customStyle: String = "ocean"
+    val customStyle: String = "ocean",
+    val visibility: String = "private",
+    val remainingSlots: Int = 0
 )
 
 data class PaymentMethodOption(
@@ -177,7 +229,9 @@ data class PaymentMethodOption(
     val minAmount: Long,
     val maxAmount: Long,
     val requiresProof: Boolean,
-    val instructions: String
+    val instructions: String,
+    val allowTopup: Boolean = true,
+    val topupBlockReason: String = ""
 )
 
 data class MotazrInvoice(

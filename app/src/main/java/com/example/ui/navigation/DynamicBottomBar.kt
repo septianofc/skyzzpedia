@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +72,14 @@ fun DynamicBottomBar(
     onSelect: (NavItemConfig) -> Unit
 ) {
     if (items.isEmpty()) return
+    var lastTapMs by remember { mutableLongStateOf(0L) }
+    fun handleTabTap(item: NavItemConfig) {
+        if (item.navKey == activeNavKey) return
+        val now = System.currentTimeMillis()
+        if (now - lastTapMs < 250L) return
+        lastTapMs = now
+        onSelect(item)
+    }
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.BottomCenter
@@ -121,7 +130,7 @@ fun DynamicBottomBar(
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minWidth = 60.dp, minHeight = 76.dp)
-                            .clickable { onSelect(item) }
+                            .clickable { handleTabTap(item) }
                             .padding(top = 2.dp, bottom = 6.dp)
                             .testTag("nav_item_${item.navKey}")
                     ) {
@@ -166,7 +175,7 @@ fun DynamicBottomBar(
                             .height(64.dp)
                             .defaultMinSize(minHeight = 52.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { onSelect(item) }
+                            .clickable { handleTabTap(item) }
                             .padding(vertical = 4.dp)
                             .testTag("nav_item_${item.navKey}")
                     ) {

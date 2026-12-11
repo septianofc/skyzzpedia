@@ -108,12 +108,15 @@ fun SkyzzDagetScreen(
     var createQuota by remember { mutableStateOf("5") }
     var createSplit by remember { mutableStateOf("random") }
     var createStyle by remember { mutableStateOf("ocean") }
+    var createVisibility by remember { mutableStateOf("private") }
     var createNote by remember { mutableStateOf("Semoga berkah!") }
     var createPin by remember { mutableStateOf("") }
     var createTrxPin by remember { mutableStateOf("") }
     var createdDaget by remember { mutableStateOf<DagetInfo?>(null) }
 
-    // History tab state
+    // Public feed & History state
+    var publicDagets by remember { mutableStateOf<List<DagetInfo>>(emptyList()) }
+    var publicLoading by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf<List<DagetHistoryItem>>(emptyList()) }
 
     fun loadDaget(codeStr: String) {
@@ -128,12 +131,26 @@ fun SkyzzDagetScreen(
         }
     }
 
+    fun loadPublicFeed() {
+        scope.launch {
+            publicLoading = true
+            val (list, err) = engine.fetchPublicDagets()
+            publicDagets = list
+            publicLoading = false
+            if (err != null && list.isEmpty()) {
+                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     LaunchedEffect(initialCode) {
         if (initialCode.isNotBlank()) loadDaget(initialCode)
     }
 
     LaunchedEffect(tab) {
-        if (tab == 2 && isLoggedIn) {
+        if (tab == 1) {
+            loadPublicFeed()
+        } else if (tab == 3 && isLoggedIn) {
             val (h, _) = engine.fetchDagetHistory()
             history = h
         }
@@ -141,9 +158,10 @@ fun SkyzzDagetScreen(
 
     Column(Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Klaim Daget") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Buat Daget") })
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Riwayat") })
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Klaim") })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Publik") }, modifier = Modifier.testTag("daget_tab_public"))
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Buat") })
+            Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Riwayat") })
         }
 
         Column(
@@ -265,6 +283,79 @@ fun SkyzzDagetScreen(
                 }
 
                 1 -> {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Amplop Daget Publik", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        TextButton(onClick = { loadPublicFeed() }) { Text("Segarkan") }
+                    }
+                    when {
+                        publicLoading -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                        publicDagets.isEmpty() -> Card(shape = RoundedCornerShape(18.dp)) {
+                            Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Belum ada Skyzz Daget publik yang aktif saat ini.", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                            }
+                        }
+                        else -> publicDagets.forEach { item ->
+                            val envGrad = listOf(Color(0xFFC81E1E), Color(0xFFEA580C), Color(0xFFD97706))
+                            Card(
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("daget_public_card_${item.code}")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Brush.linearGradient(envGrad))
+                                        .padding(16.dp)
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Surface(color = Color(0xFFFEF08A), shape = CircleShape) {
+                                                Icon(
+                                                    Icons.Rounded.CardGiftcard,
+                                                    contentDescription = "Amplop Daget",
+                                                    tint = Color(0xFFB91C1C),
+                                                    modifier = Modifier.padding(8.dp).size(22.dp)
+                                                )
+                                            }
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(item.title, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                                                Text("Dari ${item.creatorName} • Mode ${item.splitType.uppercase()}", color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            Surface(color = Color.White.copy(alpha = 0.2f), shape = RoundedCornerShape(99.dp)) {
+                                                Text(
+                                                    text = "Sisa ${item.remainingSlots}/${item.maxClaims}",
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                        if (item.note.isNotBlank()) {
+                                            Text("\"${item.note}\"", color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                codeInput = item.code
+                                                tab = 0
+                                                loadDaget(item.code)
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFEF08A), contentColor = Color(0xFF991B1B)),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 46.dp).testTag("daget_public_open_${item.code}")
+                                        ) {
+                                            Text("Buka Amplop Sekarang", fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
                     if (!isLoggedIn) {
                         Card(shape = RoundedCornerShape(18.dp)) {
                             Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -294,6 +385,19 @@ fun SkyzzDagetScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(selected = createSplit == "random", onClick = { createSplit = "random" }, label = { Text("Acak (Random)") })
                             FilterChip(selected = createSplit == "equal", onClick = { createSplit = "equal" }, label = { Text("Rata (Equal)") })
+                        }
+                        Text("Visibilitas Amplop", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = createVisibility == "private",
+                                onClick = { createVisibility = "private" },
+                                label = { Text("Privat (Via Link)") }
+                            )
+                            FilterChip(
+                                selected = createVisibility == "public",
+                                onClick = { createVisibility = "public" },
+                                label = { Text("Publik (Feed Daget)") }
+                            )
                         }
                         Text("Tema Kartu Daget", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         Row(
@@ -336,7 +440,17 @@ fun SkyzzDagetScreen(
                                 val q = createQuota.toIntOrNull() ?: 1
                                 scope.launch {
                                     claimLoading = true
-                                    val (created, err) = engine.createDaget(createTitle, amt, q, createSplit, createNote, createPin, createTrxPin, createStyle)
+                                    val (created, err) = engine.createDaget(
+                                        title = createTitle,
+                                        totalAmount = amt,
+                                        maxClaims = q,
+                                        splitType = createSplit,
+                                        note = createNote,
+                                        pin = createPin,
+                                        trxPin = createTrxPin,
+                                        customStyle = createStyle,
+                                        visibility = createVisibility
+                                    )
                                     claimLoading = false
                                     if (created != null) {
                                         createdDaget = created
@@ -376,7 +490,7 @@ fun SkyzzDagetScreen(
                     }
                 }
 
-                2 -> {
+                3 -> {
                     if (!isLoggedIn) {
                         Button(onClick = onRequireLogin, modifier = Modifier.fillMaxWidth()) { Text("Masuk untuk Melihat Riwayat Daget") }
                     } else if (history.isEmpty()) {
@@ -723,4 +837,99 @@ fun AutoAccountDeletionDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
     )
+}
+
+@Composable
+fun DeviceBlockedScreen(
+    engine: SkyzzEngine,
+    onRetryBoot: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var emailInput by remember { mutableStateOf("") }
+    var reasonInput by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Spacer(Modifier.height(16.dp))
+        Box(
+            modifier = Modifier.size(76.dp).clip(CircleShape).background(MaterialTheme.colorScheme.errorContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.GppBad, contentDescription = "Perangkat Diblokir", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(40.dp))
+        }
+        Text("Perangkat Diblokir", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
+        Text(
+            text = "Akses aplikasi dari perangkat ini sementara dibatasi. Anda hanya dapat mengajukan banding perangkat di bawah ini.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+
+        Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Ajukan Banding Perangkat", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (submitted) {
+                    Text(
+                        "Banding perangkat Anda telah diterima dan sedang ditinjau oleh admin.",
+                        color = Color(0xFF15803D),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it },
+                        label = { Text("Email Akun (opsional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("device_appeal_email_input")
+                    )
+                    OutlinedTextField(
+                        value = reasonInput,
+                        onValueChange = { reasonInput = it },
+                        label = { Text("Alasan banding perangkat (min. 10 karakter)") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("device_appeal_reason_input")
+                    )
+                    Button(
+                        enabled = !submitting && reasonInput.trim().length >= 10,
+                        onClick = {
+                            scope.launch {
+                                submitting = true
+                                val (ok, msg) = engine.submitDeviceAppeal(emailInput, reasonInput)
+                                submitting = false
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                if (ok) submitted = true
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("device_appeal_submit_btn")
+                    ) {
+                        if (submitting) {
+                            CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                        } else {
+                            Text("Kirim Banding Perangkat", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = onRetryBoot,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("device_appeal_recheck_btn")
+        ) {
+            Text("Periksa Status Perangkat")
+        }
+    }
 }

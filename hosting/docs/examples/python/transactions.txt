@@ -1,0 +1,13 @@
+import uuid
+import requests
+
+resp = requests.post(
+    "https://app.septianfr.web.id/api/v1/transactions",
+    headers={
+        "Authorization": f"Bearer {ACCESS_TOKEN}",
+        "X-Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={"product_id": 10, "destination": "081234567890", "payment_method_code": "SALDO"},
+    timeout=15,
+)
+print(resp.json())

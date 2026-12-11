@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+  :root{--p:{{warna_utama}};--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--mut:#8E8E93;--bd:#E5E5EA}
+  @media(prefers-color-scheme:dark){:root{--bg:#0B1220;--card:#131E31;--ink:#F2F6FC;--mut:#94A3B8;--bd:#22334D}}
+  *{box-sizing:border-box}
+  body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:14px;margin-bottom:12px}
+  .menu{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:0.5px solid var(--bd);font-size:14px;font-weight:600;cursor:pointer}
+  .menu:last-child{border-bottom:none}
+  .mut{font-size:12px;color:var(--mut)}
+</style>
+</head>
+<body>
+  <div class="card" style="display:flex;align-items:center;gap:12px">
+    <img src="{{foto_profil}}" alt="Profil" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:1px solid var(--bd)">
+    <div>
+      <div style="font-size:16px;font-weight:800">{{nama_user}}</div>
+      <div class="mut">{{email_user}} &bull; {{nama_membership}}</div>
+      <div class="mut">Referral: <strong>{{kode_referral}}</strong></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="menu" onclick="Skyzz.openNative('pin_setup','')"><span>Keamanan PIN &amp; Biometrik</span><span>&rsaquo;</span></div>
+    <div class="menu" onclick="Skyzz.openPage('membership','{}')"><span>Paket Membership</span><span>&rsaquo;</span></div>
+    <div class="menu" onclick="Skyzz.openPage('mutasi','{}')"><span>Mutasi Saldo Lengkap</span><span>&rsaquo;</span></div>
+    <div class="menu" onclick="Skyzz.openAccountDeletion()"><span>Hapus Akun</span><span>&rsaquo;</span></div>
+    <div class="menu" style="color:#FF3B30" onclick="Skyzz.logout()"><span>Keluar Akun</span><span>&rsaquo;</span></div>
+  </div>
+  {{footer_custom}}
+</body>
+</html>

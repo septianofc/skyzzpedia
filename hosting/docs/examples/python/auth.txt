@@ -1,0 +1,12 @@
+import requests
+
+resp = requests.post(
+    "https://app.septianfr.web.id/api/v1/auth/login",
+    headers={
+        "X-App-Id": "APP-SKYZZ-001",
+        "X-Device-Uuid": "AND-DEVICE-001",
+    },
+    json={"identifier": "member@email.com", "password": "PasswordKuat123"},
+    timeout=15,
+)
+print(resp.json())

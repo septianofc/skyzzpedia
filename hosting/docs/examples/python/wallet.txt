@@ -1,0 +1,9 @@
+import requests
+
+resp = requests.get(
+    "https://app.septianfr.web.id/api/v1/wallet/history",
+    params={"type": "all"},
+    headers={"Authorization": f"Bearer {ACCESS_TOKEN}"},
+    timeout=15,
+)
+print(resp.json())

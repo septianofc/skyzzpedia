@@ -1,0 +1,10 @@
+# Buat transaksi PPOB baru
+curl -X POST "https://app.septianfr.web.id/api/v1/transactions" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "X-Idempotency-Key: trx-uuid-0001" \
+  -d '{"product_id":10,"destination":"081234567890","payment_method_code":"SALDO"}'
+
+# Ambil struk transaksi
+curl -s "https://app.septianfr.web.id/api/v1/transactions/TRX261210ABC/receipt" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"

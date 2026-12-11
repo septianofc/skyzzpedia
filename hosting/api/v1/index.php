@@ -10,6 +10,7 @@ $startTime = microtime(true);
 ini_set('display_errors', '0');
 
 require_once __DIR__ . '/../../core/Database.php';
+require_once __DIR__ . '/../../core/SchemaUpdater.php';
 require_once __DIR__ . '/../../core/Response.php';
 require_once __DIR__ . '/../../core/Security.php';
 require_once __DIR__ . '/../../core/RiskScoringEngine.php';
@@ -20,6 +21,11 @@ require_once __DIR__ . '/../../core/WalletService.php';
 require_once __DIR__ . '/../../core/OkeConnectService.php';
 require_once __DIR__ . '/../../core/DigiflazzService.php';
 require_once __DIR__ . '/../../core/FcmService.php';
+require_once __DIR__ . '/../../core/OneSignalService.php';
+require_once __DIR__ . '/../../core/NotificationDispatcher.php';
+require_once __DIR__ . '/../../core/MailService.php';
+require_once __DIR__ . '/../../core/MembershipService.php';
+require_once __DIR__ . '/../../core/PageRenderer.php';
 require_once __DIR__ . '/../../core/MotazrService.php';
 require_once __DIR__ . '/../../core/MotazrPayService.php';
 require_once __DIR__ . '/../../core/IpAccessControl.php';
@@ -27,6 +33,8 @@ require_once __DIR__ . '/../../core/CaptchaChallengeStore.php';
 require_once __DIR__ . '/../../core/BotShield.php';
 require_once __DIR__ . '/controllers/AppController.php';
 require_once __DIR__ . '/controllers/AuthController.php';
+require_once __DIR__ . '/controllers/OtpController.php';
+require_once __DIR__ . '/controllers/SubscriptionController.php';
 require_once __DIR__ . '/controllers/TransactionController.php';
 require_once __DIR__ . '/controllers/PaymentController.php';
 require_once __DIR__ . '/controllers/MotazrPayController.php';
@@ -73,6 +81,7 @@ if ($method === 'GET' && ($route === '/' || $route === '/index.php')) {
 
 try {
     $pdo = Database::pdo();
+    SchemaUpdater::ensure($pdo);
     Security::enforceRateLimit($pdo, 'api_global', (int)($cfg['security']['rate_limit_per_minute'] ?? 240));
 
     register_shutdown_function(static function () use ($pdo, $method, $route, $startTime): void {
@@ -121,10 +130,13 @@ try {
     // 2. Authentication, Appeals, Automatic Account Deletion, Profile, PIN, Membership & Referral
     if ($method === 'POST' && $route === '/auth/register') AuthController::register($pdo);
     if ($method === 'POST' && $route === '/auth/login') AuthController::login($pdo);
+    if ($method === 'POST' && $route === '/auth/otp/send') OtpController::sendOtp($pdo);
+    if ($method === 'POST' && $route === '/auth/otp/verify') OtpController::verifyOtp($pdo);
     if ($method === 'POST' && $route === '/auth/google') AuthController::googleLogin($pdo);
     if ($method === 'POST' && $route === '/auth/refresh') AuthController::refresh($pdo);
     if ($method === 'POST' && $route === '/auth/logout') AuthController::logout($pdo);
     if ($method === 'POST' && $route === '/auth/appeal') AuthController::submitAppeal($pdo);
+    if ($method === 'POST' && $route === '/auth/device-appeal') AuthController::submitDeviceAppeal($pdo);
     if ($method === 'GET'  && $route === '/auth/me') AuthController::me($pdo);
     if ($method === 'POST' && $route === '/auth/profile') AuthController::updateProfile($pdo);
     if ($method === 'POST' && $route === '/auth/profile/photo') AuthController::uploadProfilePhoto($pdo);
@@ -132,6 +144,9 @@ try {
     if ($method === 'POST' && $route === '/auth/verify-pin') AuthController::verifyPin($pdo);
     if ($method === 'POST' && $route === '/auth/account-deletion') AuthController::requestAccountDeletion($pdo);
     if ($method === 'GET'  && $route === '/membership') AuthController::membershipInfo($pdo);
+    if ($method === 'GET'  && $route === '/membership/plans') SubscriptionController::plans($pdo);
+    if ($method === 'POST' && $route === '/membership/subscribe') SubscriptionController::subscribe($pdo);
+    if ($method === 'GET'  && $route === '/membership/subscriptions') SubscriptionController::mySubscriptions($pdo);
     if ($method === 'GET'  && $route === '/referral') AuthController::referralInfo($pdo);
 
     // 3. Catalog, Manual/Auto Transactions, Receipts, Wallet, Topup History/Detail & Points
@@ -171,6 +186,7 @@ try {
     if ($method === 'POST' && $route === '/points/convert') TransactionController::convertPoints($pdo);
 
     // 4. SKYZZ DAGET & Verified Deep Link Resolver
+    if ($method === 'GET'  && $route === '/daget/public') DagetController::publicFeed($pdo);
     if ($method === 'GET'  && $route === '/daget/history/mine') DagetController::myHistory($pdo);
     if ($method === 'POST' && $route === '/daget/create') DagetController::createByMember($pdo);
     if ($method === 'POST' && preg_match('#^/daget/([A-Za-z0-9]+)/claim$#', $route, $m)) DagetController::claim($pdo, $m[1]);
@@ -196,6 +212,7 @@ try {
     if ($method === 'POST'   && $route === '/admin/users/save') AdminController::saveUser($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/users/(\d+)$#', $route, $m)) AdminController::deleteUser($pdo, (int)$m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/appeals/(\d+)/process$#', $route, $m)) AdminSystemController::processAppeal($pdo, (int)$m[1]);
+    if ($method === 'POST'   && preg_match('#^/admin/device-appeals/(\d+)/process$#', $route, $m)) AdminSystemController::processDeviceAppeal($pdo, (int)$m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/devices/(\d+)/toggle$#', $route, $m)) AdminSystemController::toggleDeviceBlock($pdo, (int)$m[1]);
     if ($method === 'POST'   && preg_match('#^/admin/sessions/(\d+)/revoke$#', $route, $m)) AdminSystemController::revokeUserSession($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/wallets/adjust') AdminController::adjustWallet($pdo);
@@ -233,11 +250,13 @@ try {
     if ($method === 'POST'   && $route === '/admin/navigation/save') AdminSystemController::saveNavigation($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/navigation/(\d+)$#', $route, $m)) AdminSystemController::deleteNavigation($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/settings/save') AdminSystemController::saveAppSettings($pdo);
+    if ($method === 'POST'   && $route === '/admin/smtp/test') AdminSystemController::testSmtpEmail($pdo);
     if ($method === 'POST'   && $route === '/admin/tokens/rotate') AdminSystemController::rotateApiTokens($pdo);
     if ($method === 'POST'   && $route === '/admin/versions/save') AdminSystemController::saveAppVersion($pdo);
     if ($method === 'POST'   && $route === '/admin/announcements/save') AdminSystemController::saveAnnouncement($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/announcements/(\d+)$#', $route, $m)) AdminSystemController::deleteAnnouncement($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/notifications/send') AdminSystemController::sendNotification($pdo);
+    if ($method === 'POST'   && $route === '/admin/notifications/process-queue') AdminSystemController::processNotificationQueue($pdo);
     if ($method === 'POST'   && preg_match('#^/admin/account-deletions/(\d+)/process$#', $route, $m)) AdminSystemController::processAccountDeletion($pdo, (int)$m[1]);
     if ($method === 'POST'   && $route === '/admin/admins/save') AdminSystemController::saveAdmin($pdo);
     if ($method === 'DELETE' && preg_match('#^/admin/admins/(\d+)$#', $route, $m)) AdminSystemController::deleteAdmin($pdo, (int)$m[1]);

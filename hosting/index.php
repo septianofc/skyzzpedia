@@ -17,8 +17,10 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/core/Database.php';
+require_once __DIR__ . '/core/SchemaUpdater.php';
 require_once __DIR__ . '/core/Security.php';
 require_once __DIR__ . '/core/ShortcodeEngine.php';
+require_once __DIR__ . '/core/PageRenderer.php';
 
 $path = trim((string)($_GET['path'] ?? ''), '/');
 if ($path === '') {
@@ -37,8 +39,14 @@ if ($path === '') {
     exit;
 }
 
+if ($path === 'docs' || str_starts_with($path, 'docs/')) {
+    require __DIR__ . '/docs/index.php';
+    exit;
+}
+
 try {
     $pdo = Database::pdo();
+    SchemaUpdater::ensure($pdo);
     $app = $pdo->query('SELECT * FROM app_configs ORDER BY id ASC LIMIT 1')->fetch() ?: [
         'app_name' => 'Skyzz Pedia',
         'store_name' => 'Skyzz Pedia',
@@ -83,6 +91,17 @@ $e = static fn(mixed $v): string => htmlspecialchars((string)$v, ENT_QUOTES | EN
 $baseUrl = rtrim((string)($app['website_url'] ?: Database::config()['base_url']), '/');
 $pkg = (string)($app['package_name'] ?: 'com.skyzzpediapay.app.id');
 $playUrl = 'https://play.google.com/store/apps/details?id=' . rawurlencode($pkg);
+$latestVer = null;
+try {
+    $latestVer = $pdo->query('SELECT play_store_url, download_url FROM app_versions WHERE is_active = 1 ORDER BY version_code DESC LIMIT 1')->fetch() ?: null;
+} catch (Throwable) {
+}
+$configuredPlayUrl = trim((string)($latestVer['play_store_url'] ?? ''));
+$apkDownloadUrl = trim((string)($settings['apk_download_url'] ?? ($latestVer['download_url'] ?? '')));
+$fallbackDownloadUrl = $configuredPlayUrl !== '' ? $configuredPlayUrl : ($apkDownloadUrl !== '' ? $apkDownloadUrl : $playUrl);
+$fallbackBtnLabel = $configuredPlayUrl !== ''
+    ? 'Unduh ' . ($app['app_name'] ?? 'Skyzz Pedia') . ' di Google Play'
+    : ($apkDownloadUrl !== '' ? 'Unduh APK Resmi ' . ($app['app_name'] ?? 'Skyzz Pedia') : 'Unduh ' . ($app['app_name'] ?? 'Skyzz Pedia') . ' di Google Play');
 
 // 1. /.well-known/assetlinks.json — Dynamic Verified Android App Links Manifest
 if ($path === '.well-known/assetlinks.json') {
@@ -117,7 +136,7 @@ if ($path === 'turnstile-widget') {
     exit;
 }
 
-// 2. /daget/{code} — SKYZZ DAGET Web Landing + App Link Fallback (iPhone Style)
+// 2. /daget/{code} — SKYZZ DAGET Web Landing + App Scheme + Intent Fallback (iPhone Style)
 if (str_starts_with($path, 'daget/')) {
     $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', substr($path, 6)));
     $stmt = $pdo->prepare('SELECT * FROM dagets WHERE code = :c LIMIT 1');
@@ -128,8 +147,9 @@ if (str_starts_with($path, 'daget/')) {
     $desc = $daget ? $e($daget['description']) : 'Pastikan tautan Skyzz Daget yang Anda buka valid.';
     $slots = $daget ? max(0, (int)$daget['max_recipients'] - (int)$daget['claimed_count']) : 0;
     $expired = $daget && !empty($daget['expires_at']) && strtotime((string)$daget['expires_at']) < time();
+    $schemeUrl = 'skyzzpedia://daget/' . rawurlencode($code);
     $intentUrl = 'intent://' . parse_url($baseUrl, PHP_URL_HOST) . '/daget/' . rawurlencode($code)
-        . '#Intent;scheme=https;package=' . rawurlencode($pkg) . ';S.browser_fallback_url=' . rawurlencode($playUrl) . ';end';
+        . '#Intent;scheme=https;package=' . rawurlencode($pkg) . ';S.browser_fallback_url=' . rawurlencode($fallbackDownloadUrl) . ';end';
 
     $pageTitle = ($daget ? (string)$daget['title'] : 'Skyzz Daget') . ' — ' . ($app['app_name'] ?? 'Skyzz Pedia');
     $showTopBar = true;
@@ -143,9 +163,9 @@ if (str_starts_with($path, 'daget/')) {
             ? 'Kuota habis atau sudah kedaluwarsa'
             : ('Sisa kuota: ' . $slots . ' dari ' . (int)$daget['max_recipients'] . ' penerima');
         echo "<div class=\"ios-alert " . ((!$daget['is_active'] || $expired || $slots <= 0) ? 'ios-alert-warn' : 'ios-alert-ok') . "\" style=\"margin-bottom:16px;text-align:center\">{$e($statusText)}</div>";
-        echo "<a class=\"ios-btn\" href=\"{$e($intentUrl)}\">Buka &amp; Klaim di Aplikasi {$appName}</a>";
+        echo "<a class=\"ios-btn\" href=\"{$e($schemeUrl)}\" onclick=\"setTimeout(function(){window.location.href='" . $e($intentUrl) . "';},350)\">Buka &amp; Klaim di Aplikasi {$appName}</a>";
     }
-    echo "<a class=\"ios-btn ios-btn-secondary\" href=\"{$e($playUrl)}\">Unduh {$appName} di Google Play</a>";
+    echo "<a class=\"ios-btn ios-btn-secondary\" href=\"{$e($fallbackDownloadUrl)}\">{$e($fallbackBtnLabel)}</a>";
     echo '</section></main>';
     require __DIR__ . '/views/layouts/iphone-footer.php';
     exit;
@@ -161,10 +181,10 @@ if (str_starts_with($path, 'open/') || $path === 'open') {
         $showTopBar = true;
         require __DIR__ . '/views/layouts/iphone-head.php';
         echo '<main class="ios-shell"><section class="ios-card" style="text-align:center">';
-        echo '<div><span class="ios-pill">MotaZR Pay • Return</span></div>';
+        echo '<div><span class="ios-pill">Status Pembayaran</span></div>';
         echo '<h1 class="ios-title">Kembali ke Aplikasi ' . $appName . '</h1>';
-        echo '<p class="ios-sub">Pembayaran Anda sedang diverifikasi langsung ke server MotaZR Pay.' . ($refLabel !== '' ? ' Referensi: <strong>' . $e($refLabel) . '</strong>.' : '') . ' Saldo akan masuk otomatis setelah status terkonfirmasi lunas.</p>';
-        echo "<a class=\"ios-btn\" href=\"{$e('intent://' . parse_url($baseUrl, PHP_URL_HOST) . '/open/motazr-pay-return#Intent;scheme=https;package=' . rawurlencode($pkg) . ';end')}\">Kembali ke {$appName}</a>";
+        echo '<p class="ios-sub">Pembayaran Anda sedang diverifikasi secara otomatis oleh sistem.' . ($refLabel !== '' ? ' Referensi: <strong>' . $e($refLabel) . '</strong>.' : '') . ' Saldo akan masuk otomatis setelah status terkonfirmasi lunas.</p>';
+        echo "<a class=\"ios-btn\" href=\"{$e('intent://' . parse_url($baseUrl, PHP_URL_HOST) . '/open/motazr-pay-return#Intent;scheme=https;package=' . rawurlencode($pkg) . ';end')}\">Kembali ke Aplikasi {$appName}</a>";
         echo '</section></main>';
         require __DIR__ . '/views/layouts/iphone-footer.php';
         exit;
@@ -285,19 +305,5 @@ if ((int)$page['requires_login'] === 1) {
     exit;
 }
 
-$rawTemplate = (string)$page['unified_code'];
-$rawFooter = trim((string)($page['footer_html'] ?? ''));
-if ($rawFooter === '') {
-    $rawFooter = trim((string)($settings['custom_page_default_footer'] ?? ''));
-}
-$renderedFooter = $rawFooter !== '' ? ShortcodeEngine::render($rawFooter, $app, null) : '';
-$extraVars = $renderedFooter !== '' ? ['footer_custom' => $renderedFooter] : [];
-$rendered = ShortcodeEngine::render($rawTemplate, $app, null, $extraVars);
-if ($renderedFooter !== '' && !str_contains($rawTemplate, '{{footer_custom}}')) {
-    $rendered .= '<footer class="skyzz-custom-footer">' . $renderedFooter . '</footer>';
-}
-
-$title = $e($page['name']);
-$cssVer = @filemtime(__DIR__ . '/assets/css/ios-ui.css') ?: 1;
-echo "<!doctype html><html lang=\"id\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>{$title}</title><link rel=\"stylesheet\" href=\"/assets/css/ios-ui.css?v={$cssVer}\"></head><body>{$rendered}</body></html>";
+echo PageRenderer::render($pdo, $app, $page, null);
 

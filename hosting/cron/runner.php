@@ -10,41 +10,31 @@ if (PHP_SAPI !== 'cli') {
     exit('Forbidden: CLI only');
 }
 
+define('SKYZZ_CRON_INCLUDED', true);
+
 require_once __DIR__ . '/../core/Database.php';
+require_once __DIR__ . '/../core/AuthMiddleware.php';
 require_once __DIR__ . '/../core/Security.php';
 require_once __DIR__ . '/../core/WalletService.php';
 require_once __DIR__ . '/../core/OkeConnectService.php';
 require_once __DIR__ . '/../core/DigiflazzService.php';
 require_once __DIR__ . '/../core/FcmService.php';
+require_once __DIR__ . '/../core/OneSignalService.php';
+require_once __DIR__ . '/../core/NotificationDispatcher.php';
+require_once __DIR__ . '/../core/MembershipService.php';
+require_once __DIR__ . '/fcm_worker.php';
+require_once __DIR__ . '/expire_worker.php';
+require_once __DIR__ . '/cleanup_worker.php';
 
 $start = microtime(true);
 $pdo = Database::pdo();
 $summary = [];
 
 try {
-    // 1. Expire unpaid waiting_payment transactions past expires_at
-    $expTrx = $pdo->exec(
-        'UPDATE transactions SET status = "cancelled", payment_status = "expired"
-         WHERE status = "waiting_payment" AND expires_at IS NOT NULL AND expires_at < NOW()'
-    );
-    $summary['expired_transactions'] = $expTrx;
+    // 1. Expiration checks (Transactions, Topups, Invoices, Membership Tiers)
+    $summary = array_merge($summary, skyzzRunExpireWorker($pdo));
 
-    // 2. Expire pending topups & MotaZR payment invoices past expires_at
-    $expTopup = $pdo->exec(
-        'UPDATE topups SET status = "expired"
-         WHERE status = "pending" AND expires_at IS NOT NULL AND expires_at < NOW()'
-    );
-    $summary['expired_topups'] = $expTopup;
-    try {
-        $expInv = $pdo->exec(
-            'UPDATE payment_invoices SET status = "expired"
-             WHERE status = "pending" AND expires_at IS NOT NULL AND expires_at < NOW()'
-        );
-        $summary['expired_payment_invoices'] = $expInv;
-    } catch (Throwable) {
-    }
-
-    // 3. Reconcile pending/processing H2H transactions (live providers only)
+    // 2. Reconcile pending/processing H2H transactions (live providers only)
     $pendingRows = $pdo->query(
         'SELECT t.*, p.provider_sku
          FROM transactions t
@@ -97,12 +87,28 @@ try {
                 $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded" WHERE id = :id')
                     ->execute([':id' => $trx['id']]);
             }
+            if (!empty($trx['user_id'])) {
+                NotificationDispatcher::dispatch(
+                    $pdo,
+                    $check['status'] === 'success' ? 'trx_success' : 'trx_failed',
+                    [
+                        'title' => $check['status'] === 'success' ? 'Transaksi Berhasil' : 'Transaksi Gagal',
+                        'body' => 'Pesanan ' . $trx['ref_id'] . ' tujuan ' . $trx['destination'] . ' berstatus ' . strtoupper($check['status']) . '.',
+                        'target_type' => 'user',
+                        'target_id' => (int)$trx['user_id'],
+                        'target_page_id' => 'riwayat',
+                        'channel_id' => 'transactions',
+                    ]
+                );
+            }
             $reconciled++;
         }
     }
     $summary['reconciled_h2h'] = $reconciled;
 
-    // 4. Dispatch queued FCM notifications
+    // 3. Process queued FCM notifications + legacy queued notifications
+    $summary['fcm_queue'] = skyzzRunFcmWorker($pdo, 50);
+
     $queuedNotifs = $pdo->query('SELECT * FROM notifications WHERE fcm_status = "queued" ORDER BY id ASC LIMIT 20')->fetchAll();
     $dispatched = 0;
     foreach ($queuedNotifs as $n) {
@@ -111,9 +117,8 @@ try {
     }
     $summary['dispatched_notifications'] = $dispatched;
 
-    // 5. Clean up expired sessions & stale rate_limits buckets
-    $summary['cleaned_sessions'] = $pdo->exec('DELETE FROM user_sessions WHERE refresh_expires_at < NOW() OR (revoked = 1 AND created_at < DATE_SUB(NOW(), INTERVAL 7 DAY))');
-    $summary['cleaned_rate_limits'] = $pdo->exec('DELETE FROM rate_limits WHERE window_start < DATE_SUB(NOW(), INTERVAL 2 HOUR)');
+    // 4. Clean up expired sessions, rate limits, & OTPs
+    $summary = array_merge($summary, skyzzRunCleanupWorker($pdo));
 
     $ms = (int)round((microtime(true) - $start) * 1000);
     $pdo->prepare('INSERT INTO cron_job_logs (job_name, status, summary, duration_ms) VALUES ("runner", "ok", :s, :ms)')

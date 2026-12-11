@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+  :root{--p:{{warna_utama}};--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--mut:#8E8E93;--bd:#E5E5EA}
+  @media(prefers-color-scheme:dark){:root{--bg:#0B1220;--card:#131E31;--ink:#F2F6FC;--mut:#94A3B8;--bd:#22334D}}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+  .hero{background:linear-gradient(135deg,var(--p),#0A4F9E);color:#fff;border-radius:22px;padding:18px;margin-bottom:14px;box-shadow:0 10px 24px rgba(27,142,242,.24)}
+  .hero-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .bal{font-size:24px;font-weight:800;margin:4px 0 10px}
+  .pill{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.18);font-size:11px;font-weight:700}
+  .actions{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
+  .act{background:rgba(255,255,255,.16);border:none;color:#fff;border-radius:14px;padding:10px 6px;font-size:11px;font-weight:700;cursor:pointer}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:14px;margin-bottom:12px}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .cat{background:var(--bg);border:1px solid var(--bd);border-radius:14px;padding:10px 6px;text-align:center;font-size:11px;font-weight:600;cursor:pointer;color:var(--ink)}
+  .row{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:0.5px solid var(--bd)}
+  .row:last-child{border-bottom:none}
+  .mut{color:var(--mut);font-size:12px}
+</style>
+</head>
+<body>
+  <section class="hero">
+    <div class="hero-row">
+      <div>
+        <div style="font-size:12px;opacity:.9">Halo, {{nama_user}}</div>
+        <div class="bal">Rp {{saldo_user}}</div>
+      </div>
+      <span class="pill">{{nama_membership}} • {{poin_member}} {{nama_poin}}</span>
+    </div>
+    <div class="actions">
+      <button type="button" class="act" onclick="Skyzz.openNative('topup','')">+ Isi Saldo</button>
+      <button type="button" class="act" onclick="Skyzz.openPage('mutasi','{}')">Mutasi</button>
+      <button type="button" class="act" onclick="Skyzz.openNative('daget','')">Skyzz Daget</button>
+      <button type="button" class="act" onclick="Skyzz.openPage('membership','{}')">Membership</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div style="font-size:14px;font-weight:700;margin-bottom:10px">Layanan Cepat</div>
+    <div id="catGrid" class="grid"><div class="mut">Memuat kategori...</div></div>
+  </section>
+
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <strong style="font-size:14px">Produk Populer</strong>
+      <span class="mut" onclick="Skyzz.openPage('produk','{}')" style="color:var(--p);font-weight:600;cursor:pointer">Semua</span>
+    </div>
+    <div id="popList"><div class="mut">Memuat produk...</div></div>
+  </section>
+
+  {{footer_custom}}
+
+<script>
+  window.onCatsReady = function(raw) {
+    try {
+      var r = JSON.parse(raw);
+      var box = document.getElementById('catGrid');
+      if (!r.success || !Array.isArray(r.data)) { box.innerHTML = '<div class=mut>Gagal memuat kategori</div>'; return; }
+      box.innerHTML = r.data.slice(0, 8).map(function(c) {
+        return '<button type="button" class="cat" onclick="Skyzz.openPage(\'produk\', JSON.stringify({category_id:' + c.id + '}))">' +
+               (c.name || 'Kategori') + '</button>';
+      }).join('');
+    } catch (_) {}
+  };
+  window.onPopReady = function(raw) {
+    try {
+      var r = JSON.parse(raw);
+      var box = document.getElementById('popList');
+      if (!r.success || !Array.isArray(r.data)) { box.innerHTML = '<div class=mut>Belum ada produk</div>'; return; }
+      box.innerHTML = r.data.slice(0, 6).map(function(p) {
+        return '<div class="row" onclick="Skyzz.openPage(\'checkout\', JSON.stringify({product_id:' + p.id + '}))">' +
+               '<div><div style="font-size:13px;font-weight:700">' + p.name + '</div><div class="mut">' + (p.category_name || '') + '</div></div>' +
+               '<div style="font-size:13px;font-weight:800;color:var(--p)">Rp ' + Number(p.selling_price || 0).toLocaleString('id-ID') + '</div></div>';
+      }).join('');
+    } catch (_) {}
+  };
+  if (window.Skyzz) {
+    Skyzz.api('GET', '/categories', '', 'onCatsReady');
+    Skyzz.api('GET', '/products?popular=1', '', 'onPopReady');
+  }
+</script>
+</body>
+</html>

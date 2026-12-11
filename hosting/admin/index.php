@@ -29,5 +29,10 @@ require __DIR__ . '/views/shell.php';
   <script src="/admin/assets/js/admin-core.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-core.js') ?: 1 ?>"></script>
   <script src="/admin/assets/js/admin-commerce.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-commerce.js') ?: 1 ?>"></script>
   <script src="/admin/assets/js/admin-system.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-system.js') ?: 1 ?>"></script>
+  <script src="/admin/assets/js/admin-notifications.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-notifications.js') ?: 1 ?>"></script>
+  <script src="/admin/assets/js/admin-membership.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-membership.js') ?: 1 ?>"></script>
+  <script src="/admin/assets/js/admin-smtp.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-smtp.js') ?: 1 ?>"></script>
+  <script src="/admin/assets/js/admin-docs.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-docs.js') ?: 1 ?>"></script>
+  <script src="/admin/assets/js/admin-pages-extra.js?v=<?= @filemtime(__DIR__ . '/assets/js/admin-pages-extra.js') ?: 1 ?>"></script>
 </body>
 </html>

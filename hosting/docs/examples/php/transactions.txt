@@ -1,0 +1,18 @@
+<?php
+$ch = curl_init('https://app.septianfr.web.id/api/v1/transactions');
+curl_setopt_array($ch, [
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_POST => true,
+    CURLOPT_HTTPHEADER => [
+        'Content-Type: application/json',
+        'Authorization: Bearer ' . $accessToken,
+        'X-Idempotency-Key: ' . uniqid('trx_', true),
+    ],
+    CURLOPT_POSTFIELDS => json_encode([
+        'product_id' => 10,
+        'destination' => '081234567890',
+        'payment_method_code' => 'SALDO',
+    ]),
+]);
+$trx = json_decode(curl_exec($ch), true);
+curl_close($ch);

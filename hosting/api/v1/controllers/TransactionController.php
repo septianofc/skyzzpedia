@@ -28,7 +28,9 @@ class TransactionController
         $popular = isset($_GET['popular']) && $_GET['popular'] === '1';
 
         $sql = 'SELECT p.id, p.category_id, c.name AS category_name, c.slug AS category_slug, c.input_type, c.input_label,
-                       p.code, p.name, p.description, p.image_url, p.selling_price, p.stock, p.is_popular, p.status
+                       c.is_blocked AS category_is_blocked, c.block_reason AS category_block_reason,
+                       p.code, p.name, p.description, p.image_url, p.selling_price, p.stock, p.is_popular, p.status,
+                       p.is_blocked, p.block_reason
                 FROM products p
                 INNER JOIN categories c ON c.id = p.category_id
                 WHERE p.status = "active" AND c.enabled = 1';
@@ -66,7 +68,8 @@ class TransactionController
     {
         $user = AuthMiddleware::optionalUser($pdo);
         $stmt = $pdo->prepare(
-            'SELECT p.*, c.name AS category_name, c.input_type, c.input_label
+            'SELECT p.*, c.name AS category_name, c.input_type, c.input_label,
+                    c.is_blocked AS category_is_blocked, c.block_reason AS category_block_reason
              FROM products p INNER JOIN categories c ON c.id = p.category_id
              WHERE p.id = :id AND p.status = "active" LIMIT 1'
         );
@@ -156,11 +159,23 @@ class TransactionController
             }
         }
 
-        $pStmt = $pdo->prepare('SELECT * FROM products WHERE id = :id AND status = "active" AND stock > 0 LIMIT 1');
+        $pStmt = $pdo->prepare(
+            'SELECT p.*, c.is_blocked AS category_is_blocked, c.block_reason AS category_block_reason
+             FROM products p INNER JOIN categories c ON c.id = p.category_id
+             WHERE p.id = :id AND p.status = "active" AND p.stock > 0 LIMIT 1'
+        );
         $pStmt->execute([':id' => $productId]);
         $product = $pStmt->fetch();
         if (!$product) {
             Response::error('Produk tidak tersedia atau stok habis', 'PRODUCT_UNAVAILABLE', 404);
+        }
+        if ((int)($product['category_is_blocked'] ?? 0) === 1) {
+            $reason = trim((string)($product['category_block_reason'] ?? '')) ?: 'Kategori produk ini sedang dinonaktifkan sementara oleh admin.';
+            Response::error($reason, 'CATEGORY_BLOCKED', 403);
+        }
+        if ((int)($product['is_blocked'] ?? 0) === 1) {
+            $reason = trim((string)($product['block_reason'] ?? '')) ?: 'Produk ini sedang diblokir sementara oleh admin.';
+            Response::error($reason, 'PRODUCT_BLOCKED', 403);
         }
 
         $processingMode = self::resolveTransactionMode($pdo, $product, $app);
@@ -257,6 +272,15 @@ class TransactionController
         // CRITICAL: Only dispatch to H2H automatically when resolved mode is AUTO (never when MANUAL!)
         if ($isWallet && $processingMode === 'auto') {
             self::dispatchToProvider($pdo, $trxId, $product, $refId, $destination, $user);
+        } elseif (class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, 'trx_pending', [
+                'title' => 'Transaksi Dalam Antrean',
+                'body' => $product['name'] . ' (' . $refId . ') menunggu proses.',
+                'target_type' => 'user',
+                'target_id' => (int)$user['id'],
+                'target_page_id' => 'riwayat',
+                'channel_id' => 'transactions',
+            ]);
         }
 
         $tStmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id LIMIT 1');
@@ -718,13 +742,17 @@ class TransactionController
         $amount = (int)($b['amount'] ?? 0);
         $payCode = trim((string)($b['payment_method_code'] ?? 'QRIS'));
         if (strtolower($payCode) === 'motazr') {
-            Response::error('Metode MotaZR Direct Payment harus dibuat melalui endpoint /payments/motazr.', 'USE_MOTAZR_ENDPOINT', 400);
+            Response::error('Metode pembayaran transfer otomatis harus dibuat melalui menu Pembayaran Otomatis.', 'USE_MOTAZR_ENDPOINT', 400);
         }
-        $pmStmt = $pdo->prepare('SELECT * FROM payment_methods WHERE LOWER(code) = LOWER(:c) AND enabled = 1 AND allow_topup = 1 LIMIT 1');
+        $pmStmt = $pdo->prepare('SELECT * FROM payment_methods WHERE LOWER(code) = LOWER(:c) AND enabled = 1 LIMIT 1');
         $pmStmt->execute([':c' => $payCode]);
         $pm = $pmStmt->fetch();
         if (!$pm) {
             Response::error('Metode top up tidak tersedia', 'INVALID_TOPUP_METHOD', 400);
+        }
+        if ((int)($pm['allow_topup'] ?? 0) !== 1) {
+            $blkReason = trim((string)($pm['topup_block_reason'] ?? '')) ?: 'Metode pembayaran ini sedang diblokir untuk Top Up oleh admin.';
+            Response::error($blkReason, 'TOPUP_METHOD_BLOCKED', 403);
         }
         if ($amount < (int)$pm['min_amount'] || $amount > (int)$pm['max_amount']) {
             Response::error('Nominal top up di luar batas yang diizinkan (Rp ' . number_format((float)$pm['min_amount'], 0, ',', '.') . ' - Rp ' . number_format((float)$pm['max_amount'], 0, ',', '.') . ')', 'INVALID_TOPUP_AMOUNT', 422);
@@ -759,6 +787,17 @@ class TransactionController
         $topupId = (int)$pdo->lastInsertId();
         $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, NULL, "pending", :n, :a)')
             ->execute([':tid' => $topupId, ':n' => 'Invoice Top Up dibuat (Mode: ' . strtoupper($topupMode) . ')', ':a' => 'user:' . $user['id']]);
+
+        if (class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, 'topup_created', [
+                'title' => 'Permintaan Top Up Dibuat',
+                'body' => 'Top Up ' . $code . ' sebesar Rp ' . number_format($totalPay, 0, ',', '.') . ' menunggu pembayaran.',
+                'target_type' => 'user',
+                'target_id' => (int)$user['id'],
+                'target_page_id' => 'topup',
+                'channel_id' => 'transactions',
+            ]);
+        }
 
         Response::ok([
             'id' => $topupId,
@@ -914,9 +953,38 @@ class TransactionController
                 WalletService::mutate($pdo, (int)$user['id'], (int)$tRow['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund otomatis transaksi gagal ' . $refId, $refId, 'system');
                 $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded" WHERE id = :id')->execute([':id' => $trxId]);
             }
+            if (class_exists('NotificationDispatcher')) {
+                NotificationDispatcher::dispatch($pdo, 'trx_failed', [
+                    'title' => 'Transaksi Gagal',
+                    'body' => $product['name'] . ' (' . $refId . ') gagal diproses dan saldo telah dikembalikan.',
+                    'target_type' => 'user',
+                    'target_id' => (int)$user['id'],
+                    'target_page_id' => 'riwayat',
+                    'channel_id' => 'transactions',
+                ]);
+            }
         } elseif ($res['status'] === 'success' && $user) {
             $pts = max(1, (int)floor((int)$product['selling_price'] / 5000) * (int)round((float)($user['points_multiplier'] ?? 1)));
             WalletService::addPoints($pdo, (int)$user['id'], $pts, 'Reward transaksi ' . $refId, $refId);
+            if (class_exists('NotificationDispatcher')) {
+                NotificationDispatcher::dispatch($pdo, 'trx_success', [
+                    'title' => 'Transaksi Berhasil',
+                    'body' => $product['name'] . ' (' . $refId . ') berhasil.' . (!empty($res['serial_number']) ? ' SN: ' . $res['serial_number'] : ''),
+                    'target_type' => 'user',
+                    'target_id' => (int)$user['id'],
+                    'target_page_id' => 'riwayat',
+                    'channel_id' => 'transactions',
+                ]);
+            }
+        } elseif ($user && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, 'trx_pending', [
+                'title' => 'Transaksi Diproses',
+                'body' => $product['name'] . ' (' . $refId . ') sedang diproses.',
+                'target_type' => 'user',
+                'target_id' => (int)$user['id'],
+                'target_page_id' => 'riwayat',
+                'channel_id' => 'transactions',
+            ]);
         }
     }
 
@@ -974,6 +1042,25 @@ class TransactionController
         if ($newStatus === 'failed' && !empty($trx['user_id']) && strtolower((string)$trx['payment_method_code']) === 'saldo') {
             WalletService::mutate($pdo, (int)$trx['user_id'], (int)$trx['total_amount'], 'refund', 'REFUND-' . $refId, 'Refund webhook gagal ' . $refId, $refId, 'webhook');
             $pdo->prepare('UPDATE transactions SET status = "refunded", payment_status = "refunded", refunded_at = COALESCE(refunded_at, NOW()) WHERE id = :id')->execute([':id' => $trx['id']]);
+            if (class_exists('NotificationDispatcher')) {
+                NotificationDispatcher::dispatch($pdo, 'trx_failed', [
+                    'title' => 'Transaksi Gagal (Saldo Kembali)',
+                    'body' => $trx['product_name'] . ' (' . $refId . ') gagal. Saldo Rp ' . number_format((float)$trx['total_amount'], 0, ',', '.') . ' dikembalikan.',
+                    'target_type' => 'user',
+                    'target_id' => (int)$trx['user_id'],
+                    'target_page_id' => 'riwayat',
+                    'channel_id' => 'transactions',
+                ]);
+            }
+        } elseif ($newStatus === 'success' && !empty($trx['user_id']) && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, 'trx_success', [
+                'title' => 'Transaksi Berhasil',
+                'body' => $trx['product_name'] . ' (' . $refId . ') berhasil.' . ($sn !== '' ? ' SN: ' . $sn : ''),
+                'target_type' => 'user',
+                'target_id' => (int)$trx['user_id'],
+                'target_page_id' => 'riwayat',
+                'channel_id' => 'transactions',
+            ]);
         }
     }
 

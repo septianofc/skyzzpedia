@@ -86,7 +86,7 @@ object SkyzzPageLinkParser {
                         val pid = sanitizeSlug(subTarget)
                         if (pid.isNotBlank()) ParsedCustomLink.CustomPage(pid, queryMap, paramsJson) else null
                     }
-                    "qris", "qris_scanner", "qris_history", "motazr_pay_webview", "history", "topup", "receipt", "permissions", "printer", "mutasi", "wallet_history" ->
+                    "qris", "qris_scanner", "qris_history", "motazr_pay_webview", "history", "topup", "receipt", "permissions", "printer", "mutasi", "wallet_history", "membership", "pin_setup" ->
                         ParsedCustomLink.Native(value.lowercase(), subTarget)
                     "motazr-pay-return" ->
                         ParsedCustomLink.Native("motazr_pay_return", queryMap["client_ref"] ?: subTarget)

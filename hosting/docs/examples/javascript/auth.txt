@@ -1,0 +1,13 @@
+// Login & kirim OTP via Fetch API
+async function loginMember(identifier, password) {
+  const res = await fetch('https://app.septianfr.web.id/api/v1/auth/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-App-Id': 'APP-SKYZZ-001',
+      'X-Device-Uuid': 'AND-DEVICE-001'
+    },
+    body: JSON.stringify({ identifier, password })
+  });
+  return res.json();
+}

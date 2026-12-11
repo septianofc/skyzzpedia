@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import com.example.BuildConfig
+import com.example.SkyzzApplication
 import com.example.security.PlayIntegrityModule
 import com.example.security.ShieldVault
 import com.google.firebase.FirebaseApp
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -146,7 +149,11 @@ data class FeatureFlags(
     val motazrPayQrisEnabled: Boolean = false,
     val defaultPaymentGateway: String = "motazr",
     val motazrPayDetailMode: String = "native",
-    val motazrPayCustomTemplateId: String = "motazr_pay_detail"
+    val motazrPayCustomTemplateId: String = "motazr_pay_detail",
+    val otpLoginEnabled: Boolean = false,
+    val otpRegisterEnabled: Boolean = false,
+    val apkDownloadUrl: String = "",
+    val deviceBlocked: Boolean = false
 )
 
 data class UserProfile(
@@ -186,7 +193,9 @@ data class AppBootstrapConfig(
     val unreadNotifications: Int,
     val user: UserProfile?,
     val pendingNotifications: List<AppNotificationItem> = emptyList(),
-    val fromCache: Boolean = false
+    val fromCache: Boolean = false,
+    val loadingConfig: LoadingOverlayConfig = LoadingOverlayConfig(),
+    val onesignal: OneSignalConfig = OneSignalConfig()
 )
 
 data class RenderedPage(
@@ -199,7 +208,11 @@ data class RenderedPage(
     val renderedFooterHtml: String = "",
     val rawEnvelopeJson: String = "{}",
     val requiresLogin: Boolean,
-    val fromCache: Boolean = false
+    val fromCache: Boolean = false,
+    val pageMode: String = "unified_code",
+    val externalUrl: String = "",
+    val kotlinSpec: String = "",
+    val pageCategory: String = "custom_feature"
 )
 
 /**
@@ -229,6 +242,7 @@ class SkyzzEngine(private val context: Context) {
     val isLoggedInFlow: StateFlow<Boolean> = _isLoggedInFlow.asStateFlow()
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val cancelLock = Mutex()
 
     private val httpClient: OkHttpClient = buildHardenedHttpClient()
 
@@ -447,6 +461,7 @@ class SkyzzEngine(private val context: Context) {
         pageCachePrefs.edit().clear().apply()
         apiCachePrefs.edit().clear().apply()
         _isLoggedInFlow.value = false
+        runCatching { SkyzzApplication.logoutOneSignalUser() }
     }
 
     // Local device App Lock PIN hash (salted SHA-256) + biometric toggle
@@ -745,6 +760,7 @@ class SkyzzEngine(private val context: Context) {
             p == ShieldVault.pathAuthPin() || p == ShieldVault.pathAuthVerifyPin() || p == ShieldVault.pathAuthAccountDeletion() ||
             p == ShieldVault.pathTransactions() || p == ShieldVault.pathWalletTopup() ||
             p == ShieldVault.pathPaymentsMotazr() || p == ShieldVault.pathPaymentsMotazrPay() ||
+            p == ShieldVault.pathMembershipSubscribe() ||
             p == ShieldVault.pathQrisPay() || p == ShieldVault.pathPointsConvert() ||
             p == "$dagetPrefix${"create"}" || (p.startsWith(dagetPrefix) && p.endsWith("/claim")) ||
             (p.startsWith(paymentsPrefix) && p.endsWith("/cancel")) ||
@@ -908,7 +924,7 @@ class SkyzzEngine(private val context: Context) {
 
         val cacheEnabled = data.optBoolean("cache_enabled", true)
         val rendered = buildRenderedPage(safeId, data, fromCache = false)
-        if (cacheEnabled && rendered.html.isNotBlank()) {
+        if (cacheEnabled && (rendered.html.isNotBlank() || rendered.externalUrl.isNotBlank() || rendered.kotlinSpec.isNotBlank())) {
             saveCachedPage(safeId, queryParams, data.toString())
         }
         markOnline()
@@ -919,6 +935,10 @@ class SkyzzEngine(private val context: Context) {
         val rawHtml = data.optString("rendered_html", "")
         val renderedFooter = data.optString("rendered_footer_html", "").trim()
         val pageType = data.optString("page_type", "unified_code")
+        val pageMode = data.optString("page_mode", "unified_code").ifBlank { "unified_code" }
+        val externalUrl = data.optString("external_url", "").trim()
+        val kotlinSpec = data.optString("kotlin_spec", "").trim()
+        val pageCategory = data.optString("page_category", "custom_feature").ifBlank { "custom_feature" }
         val version = data.optInt("version", 1)
         val cacheId = data.optString("cache_id", "")
         val trimmed = rawHtml.trim()
@@ -945,7 +965,11 @@ class SkyzzEngine(private val context: Context) {
             renderedFooterHtml = renderedFooter,
             rawEnvelopeJson = data.toString(),
             requiresLogin = data.optBoolean("requires_login", false),
-            fromCache = fromCache
+            fromCache = fromCache,
+            pageMode = pageMode,
+            externalUrl = externalUrl,
+            kotlinSpec = kotlinSpec,
+            pageCategory = pageCategory
         )
     }
 
@@ -1380,7 +1404,11 @@ class SkyzzEngine(private val context: Context) {
                 motazrPayQrisEnabled = featObj.optBoolean("motazr_pay_qris_enabled", false),
                 defaultPaymentGateway = featObj.optString("default_payment_gateway", "motazr"),
                 motazrPayDetailMode = featObj.optString("motazr_pay_detail_mode", "native"),
-                motazrPayCustomTemplateId = featObj.optString("motazr_pay_custom_template_id", "motazr_pay_detail")
+                motazrPayCustomTemplateId = featObj.optString("motazr_pay_custom_template_id", "motazr_pay_detail"),
+                otpLoginEnabled = featObj.optBoolean("otp_login_enabled", false),
+                otpRegisterEnabled = featObj.optBoolean("otp_register_enabled", false),
+                apkDownloadUrl = featObj.optString("apk_download_url", ""),
+                deviceBlocked = featObj.optBoolean("device_blocked", false)
             ),
             receiptSettings = data.optJSONObject("receipt")?.let { r ->
                 ReceiptSettingsConfig(
@@ -1412,7 +1440,20 @@ class SkyzzEngine(private val context: Context) {
             unreadNotifications = data.optInt("unread_notifications", 0),
             user = user,
             pendingNotifications = pendingNotifs,
-            fromCache = false
+            fromCache = false,
+            loadingConfig = data.optJSONObject("loading_config")?.let { lc ->
+                LoadingOverlayConfig(
+                    type = lc.optString("type", "default").ifBlank { "default" },
+                    mediaUrl = lc.optString("media_url", ""),
+                    text = lc.optString("text", "Memuat...").ifBlank { "Memuat..." }
+                )
+            } ?: LoadingOverlayConfig(),
+            onesignal = data.optJSONObject("onesignal")?.let { os ->
+                OneSignalConfig(
+                    enabled = os.optBoolean("enabled", false),
+                    appId = os.optString("app_id", "")
+                )
+            } ?: OneSignalConfig()
         )
     }
 
@@ -1555,11 +1596,11 @@ class SkyzzEngine(private val context: Context) {
         }.getOrElse { null to "Gagal memuat detail top up" }
     }
 
-    suspend fun cancelManualTopup(topupCode: String): Pair<Boolean, String> {
+    suspend fun cancelManualTopup(topupCode: String): Pair<Boolean, String> = cancelLock.withLock {
         val (code, raw) = callApiRaw("${ShieldVault.pathWalletTopup()}/${Uri.encode(topupCode)}/cancel", "POST", "{}", allowOfflineCache = false)
         val parsed = runCatching { JSONObject(raw) }.getOrNull()
         val ok = code in 200..299 && parsed?.optBoolean("success", false) == true
-        return ok to (parsed?.optString("message").orEmpty().ifBlank { "Gagal membatalkan top up" })
+        ok to (parsed?.optString("message").orEmpty().ifBlank { "Gagal membatalkan top up" })
     }
 
     suspend fun fetchTopupReceipt(topupCode: String): Pair<ReceiptPayload?, String?> {
@@ -1567,7 +1608,7 @@ class SkyzzEngine(private val context: Context) {
         return parseReceiptResponse(code, raw, "topup")
     }
 
-    // ==================== MOTAZR DIRECT PAYMENT & TOP UP GUARD ====================
+    // ==================== AUTO PAYMENT GATEWAY & TOP UP GUARD ====================
 
     suspend fun fetchPaymentMethodsForTopup(): Pair<List<PaymentMethodOption>, String?> {
         val (code, raw) = callApiRaw("${ShieldVault.pathPaymentMethods()}?mode=topup", allowOfflineCache = false)
@@ -1579,6 +1620,14 @@ class SkyzzEngine(private val context: Context) {
             val arr = root.optJSONArray("data") ?: JSONArray()
             val list = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
+                val allowRaw = o.opt("allow_topup")
+                val allowTopup = when (allowRaw) {
+                    is Boolean -> allowRaw
+                    is Number -> allowRaw.toInt() != 0
+                    is String -> allowRaw.trim().let { it == "1" || it.equals("true", true) }
+                    else -> true
+                }
+                val blockReason = o.optString("topup_block_reason", "").let { if (it == "null") "" else it }
                 PaymentMethodOption(
                     code = o.optString("code", ""),
                     name = o.optString("name", o.optString("code", "")),
@@ -1591,7 +1640,9 @@ class SkyzzEngine(private val context: Context) {
                     minAmount = o.optLong("min_amount", 10000L),
                     maxAmount = o.optLong("max_amount", 50000000L),
                     requiresProof = o.optInt("requires_proof", 1) == 1 || o.optBoolean("requires_proof", true),
-                    instructions = o.optString("instructions", "")
+                    instructions = o.optString("instructions", ""),
+                    allowTopup = allowTopup,
+                    topupBlockReason = blockReason
                 )
             }
             list to null
@@ -1627,7 +1678,7 @@ class SkyzzEngine(private val context: Context) {
         val (code, raw) = callApiRaw(ShieldVault.pathPaymentsMotazr(), "POST", body, idem, allowOfflineCache = false)
         return runCatching {
             val root = JSONObject(raw)
-            val msg = root.optString("message", "Gagal membuat pembayaran MotaZR")
+            val msg = root.optString("message", "Gagal membuat pembayaran otomatis")
             val errCode = root.optString("error_code", "")
             val d = root.optJSONObject("data")
             if (code == 409 && errCode == "PENDING_PAYMENT_EXISTS") {
@@ -1643,7 +1694,7 @@ class SkyzzEngine(private val context: Context) {
             val inv = d.optJSONObject("invoice")?.let { parseMotazrInvoice(it) }
                 ?: parseMotazrInvoice(d)
             MotazrCreateOutcome.Created(inv, msg)
-        }.getOrElse { MotazrCreateOutcome.Error("Gagal memproses respons pembayaran MotaZR") }
+        }.getOrElse { MotazrCreateOutcome.Error("Gagal memproses respons pembayaran otomatis") }
     }
 
     suspend fun createManualTopup(
@@ -1682,30 +1733,30 @@ class SkyzzEngine(private val context: Context) {
         return runCatching {
             val root = JSONObject(raw)
             if (code !in 200..299 || !root.optBoolean("success", false)) {
-                return null to root.optString("message", "Invoice MotaZR tidak ditemukan")
+                return null to root.optString("message", "Tagihan pembayaran tidak ditemukan")
             }
             val d = root.getJSONObject("data")
             val inv = parseMotazrInvoice(d.getJSONObject("invoice"))
             val logs = parseTimelineLogs(d.optJSONArray("logs"))
             val syncErr = d.optString("gateway_sync_error", "").ifBlank { null }
             MotazrDetailData(inv, logs, syncErr) to null
-        }.getOrElse { null to "Gagal memeriksa status pembayaran MotaZR" }
+        }.getOrElse { null to "Gagal memeriksa status pembayaran" }
     }
 
-    suspend fun cancelMotazrPayment(uuidOrRef: String): Pair<MotazrInvoice?, String> {
+    suspend fun cancelMotazrPayment(uuidOrRef: String): Pair<MotazrInvoice?, String> = cancelLock.withLock {
         val (code, raw) = callApiRaw("${ShieldVault.pathPayments()}/${Uri.encode(uuidOrRef)}/cancel", "POST", "{}", allowOfflineCache = false)
-        return runCatching {
+        return@withLock runCatching {
             val root = JSONObject(raw)
             val msg = root.optString("message", "Gagal membatalkan pembayaran")
             if (code !in 200..299 || !root.optBoolean("success", false)) {
-                return null to msg
+                return@runCatching null to msg
             }
             val inv = root.optJSONObject("data")?.optJSONObject("invoice")?.let { parseMotazrInvoice(it) }
             inv to msg
         }.getOrElse { null to "Gagal membatalkan pembayaran" }
     }
 
-    // ==================== MOTAZR PAY (TAGIHAN WEBVIEW) & QRIS DISBURSEMENT ====================
+    // ==================== AUTO PAYMENT GATEWAY & QRIS DISBURSEMENT ====================
 
     suspend fun fetchPaymentGateways(): Pair<PaymentGatewaysBundle?, String?> {
         val (code, raw) = callApiRaw(ShieldVault.pathPaymentGateways(), allowOfflineCache = false)
@@ -1737,7 +1788,7 @@ class SkyzzEngine(private val context: Context) {
         val (code, raw) = callApiRaw(ShieldVault.pathPaymentsMotazrPay(), "POST", body, idem, allowOfflineCache = false)
         return runCatching {
             val root = JSONObject(raw)
-            val msg = root.optString("message", "Gagal membuat tagihan MotaZR Pay")
+            val msg = root.optString("message", "Gagal membuat tagihan pembayaran")
             val errCode = root.optString("error_code", "")
             val d = root.optJSONObject("data")
             if (code == 409 && errCode == "PENDING_PAYMENT_EXISTS") {
@@ -1752,7 +1803,7 @@ class SkyzzEngine(private val context: Context) {
             }
             val inv = d.optJSONObject("invoice")?.let { parseMotazrInvoice(it) } ?: parseMotazrInvoice(d)
             MotazrCreateOutcome.Created(inv, msg)
-        }.getOrElse { MotazrCreateOutcome.Error("Gagal memproses respons tagihan MotaZR Pay") }
+        }.getOrElse { MotazrCreateOutcome.Error("Gagal memproses respons tagihan pembayaran") }
     }
 
     suspend fun qrisInquiry(qrString: String, amount: Long? = null): Pair<QrisInquiryResult?, String?> {
@@ -1903,6 +1954,23 @@ class SkyzzEngine(private val context: Context) {
         }.getOrElse { null to "Gagal mengklaim Skyzz Daget" }
     }
 
+    suspend fun fetchPublicDagets(): Pair<List<DagetInfo>, String?> {
+        val (code, raw) = callApiRaw("${ShieldVault.pathDaget()}/public", allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return emptyList<DagetInfo>() to root.optString("message", "Gagal memuat Daget publik")
+            }
+            val d = root.optJSONObject("data")
+            val arr = d?.optJSONArray("dagets") ?: root.optJSONArray("data") ?: JSONArray()
+            val list = (0 until arr.length()).map { i ->
+                val item = arr.getJSONObject(i)
+                parseDagetInfo(item, item.optString("code", ""), webBaseUrl)
+            }
+            list to null
+        }.getOrElse { emptyList<DagetInfo>() to "Gagal membaca feed Skyzz Daget publik" }
+    }
+
     suspend fun createDaget(
         title: String,
         totalAmount: Long,
@@ -1911,9 +1979,11 @@ class SkyzzEngine(private val context: Context) {
         note: String,
         pin: String,
         trxPin: String,
-        customStyle: String = "ocean"
+        customStyle: String = "ocean",
+        visibility: String = "private"
     ): Pair<DagetInfo?, String?> {
         val idem = "DGNEW-${getDeviceUuid().take(8)}-${System.currentTimeMillis()}"
+        val cleanVis = if (visibility.equals("public", ignoreCase = true)) "public" else "private"
         val body = JSONObject().apply {
             put("title", title)
             put("total_amount", totalAmount)
@@ -1924,6 +1994,7 @@ class SkyzzEngine(private val context: Context) {
             put("description", note)
             put("note", note)
             put("custom_style", customStyle.ifBlank { "ocean" })
+            put("visibility", cleanVis)
             if (pin.isNotBlank()) put("pin", pin)
             if (trxPin.isNotBlank()) put("trx_pin", trxPin)
         }.toString()
@@ -1951,7 +2022,9 @@ class SkyzzEngine(private val context: Context) {
                 alreadyClaimed = false,
                 myClaimAmount = 0L,
                 shareUrl = d.optString("share_url", "$webBaseUrl/daget/$dgCode"),
-                customStyle = customStyle.ifBlank { "ocean" }
+                customStyle = customStyle.ifBlank { "ocean" },
+                visibility = cleanVis,
+                remainingSlots = maxClaims
             ) to null
         }.getOrElse { null to "Gagal membuat Skyzz Daget" }
     }
@@ -2024,6 +2097,150 @@ class SkyzzEngine(private val context: Context) {
         val parsed = runCatching { JSONObject(raw) }.getOrNull()
         val ok = code in 200..299 && parsed?.optBoolean("success", false) == true
         return ok to (parsed?.optString("message") ?: "Gagal mengirim banding")
+    }
+
+    suspend fun submitDeviceAppeal(email: String, reason: String): Pair<Boolean, String> {
+        val authBase = ShieldVault.pathAuthLogin().substringBeforeLast("/")
+        val body = JSONObject().apply {
+            put("device_uuid", getDeviceUuid())
+            if (email.isNotBlank()) put("email", email.trim())
+            put("reason", reason.trim())
+        }.toString()
+        val (code, raw) = callApiRaw("$authBase/device-appeal", "POST", body, allowOfflineCache = false)
+        val parsed = runCatching { JSONObject(raw) }.getOrNull()
+        val ok = code in 200..299 && parsed?.optBoolean("success", false) == true
+        return ok to (parsed?.optString("message")?.ifBlank { null } ?: "Gagal mengirim banding perangkat")
+    }
+
+    suspend fun sendEmailOtp(email: String, purpose: String = "login"): Pair<Boolean, String> {
+        val authBase = ShieldVault.pathAuthLogin().substringBeforeLast("/")
+        val body = JSONObject(mapOf("email" to email.trim(), "purpose" to purpose)).toString()
+        val (code, raw) = callApiRaw("$authBase/otp/send", "POST", body, allowOfflineCache = false)
+        val parsed = runCatching { JSONObject(raw) }.getOrNull()
+        val ok = code in 200..299 && parsed?.optBoolean("success", false) == true
+        return ok to (parsed?.optString("message")?.ifBlank { null } ?: "Gagal mengirim kode OTP email")
+    }
+
+    suspend fun verifyEmailOtp(email: String, otpCode: String, purpose: String = "login"): Pair<Boolean, String> {
+        val authBase = ShieldVault.pathAuthLogin().substringBeforeLast("/")
+        val body = JSONObject(
+            mapOf("email" to email.trim(), "purpose" to purpose, "otp_code" to otpCode.trim())
+        ).toString()
+        val (code, raw) = callApiRaw("$authBase/otp/verify", "POST", body, allowOfflineCache = false)
+        val parsed = runCatching { JSONObject(raw) }.getOrNull()
+        val ok = code in 200..299 && parsed?.optBoolean("success", false) == true
+        return ok to (parsed?.optString("message")?.ifBlank { null } ?: "Kode OTP tidak valid")
+    }
+
+    suspend fun fetchMembershipPlans(): Pair<MembershipPlansBundle?, String?> {
+        val (code, raw) = callApiRaw(ShieldVault.pathMembershipPlans(), allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return null to root.optString("message", "Gagal memuat paket membership")
+            }
+            val d = root.getJSONObject("data")
+            val arr = d.optJSONArray("plans") ?: JSONArray()
+            val plans = (0 until arr.length()).map { i ->
+                val p = arr.getJSONObject(i)
+                val benArr = p.optJSONArray("benefits") ?: JSONArray()
+                val benefits = (0 until benArr.length()).map { benArr.optString(it) }.filter { it.isNotBlank() }
+                MembershipPlan(
+                    id = p.optInt("id", 0),
+                    name = p.optString("name", "Tier"),
+                    badgeColor = p.optString("badge_color", "#1B8EF2").ifBlank { "#1B8EF2" },
+                    minPoints = p.optInt("min_points", 0),
+                    discountPercent = p.optDouble("discount_percent", 0.0),
+                    cashbackPercent = p.optDouble("cashback_percent", 0.0),
+                    pointsMultiplier = p.optDouble("points_multiplier", 1.0),
+                    upgradePrice = p.optLong("upgrade_price", 0L),
+                    billingCycle = p.optString("billing_cycle", "lifetime"),
+                    durationDays = p.optInt("duration_days", 0),
+                    benefits = benefits,
+                    hasVoucher = p.optBoolean("has_voucher", false)
+                )
+            }
+            val curId = if (d.isNull("current_membership_id")) null else d.optInt("current_membership_id")
+            val curName = if (d.isNull("current_membership_name")) null else d.optString("current_membership_name")
+            val expAt = if (d.isNull("membership_expires_at")) null else d.optString("membership_expires_at")
+            MembershipPlansBundle(plans, curId, curName, expAt) to null
+        }.getOrElse { null to "Gagal membaca data paket membership" }
+    }
+
+    suspend fun subscribeMembership(membershipId: Int, voucherCode: String = ""): MotazrCreateOutcome {
+        val idem = "SUB-${getDeviceUuid().take(8)}-${System.currentTimeMillis()}"
+        val body = JSONObject().apply {
+            put("membership_id", membershipId)
+            if (voucherCode.isNotBlank()) put("voucher_code", voucherCode.trim())
+        }.toString()
+        val (code, raw) = callApiRaw(ShieldVault.pathMembershipSubscribe(), "POST", body, idem, allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            val msg = root.optString("message", "Gagal membuat tagihan membership")
+            val errCode = root.optString("error_code", "")
+            val d = root.optJSONObject("data")
+            if (code == 409 && errCode == "PENDING_PAYMENT_EXISTS") {
+                return MotazrCreateOutcome.PendingExists(
+                    message = msg,
+                    activeInvoice = d?.optJSONObject("active_invoice")?.let { parseMotazrInvoice(it) },
+                    activeTopup = d?.optJSONObject("active_topup")?.let { parseTopupObj(it) }
+                )
+            }
+            if (code !in 200..299 || !root.optBoolean("success", false) || d == null) {
+                return MotazrCreateOutcome.Error(msg)
+            }
+            val inv = MotazrInvoice(
+                uuid = d.optString("invoice_uuid", d.optString("client_ref", "")),
+                clientRef = d.optString("client_ref", ""),
+                topupId = 0L,
+                topupCode = "",
+                amount = d.optLong("amount", 0L),
+                uniqueCode = d.optInt("unique_code", 0),
+                total = d.optLong("total_amount", d.optLong("amount", 0L)),
+                duplicateFlag = false,
+                paymentUrl = d.optString("payment_url", ""),
+                status = "pending",
+                expiresAt = d.optString("expires_at", ""),
+                paidAt = "",
+                cancelledAt = "",
+                createdAt = "",
+                gateway = d.optString("gateway", "motazr_pay"),
+                gatewayFee = d.optLong("fee", 0L),
+                description = "Upgrade Membership ${d.optString("membership_name", "")}".trim()
+            )
+            MotazrCreateOutcome.Created(inv, msg)
+        }.getOrElse { MotazrCreateOutcome.Error("Gagal memproses langganan membership") }
+    }
+
+    suspend fun fetchMembershipSubscriptions(): Pair<List<MembershipSubscriptionItem>, String?> {
+        val (code, raw) = callApiRaw(ShieldVault.pathMembershipSubscriptions(), allowOfflineCache = false)
+        return runCatching {
+            val root = JSONObject(raw)
+            if (code !in 200..299 || !root.optBoolean("success", false)) {
+                return emptyList<MembershipSubscriptionItem>() to root.optString("message", "Gagal memuat riwayat membership")
+            }
+            val arr = root.getJSONObject("data").optJSONArray("subscriptions") ?: JSONArray()
+            val list = (0 until arr.length()).map { i ->
+                val s = arr.getJSONObject(i)
+                MembershipSubscriptionItem(
+                    id = s.optLong("id", 0L),
+                    membershipId = s.optInt("membership_id", 0),
+                    membershipName = s.optString("membership_name", "Membership"),
+                    badgeColor = s.optString("badge_color", "#1B8EF2").ifBlank { "#1B8EF2" },
+                    invoiceUuid = s.optString("invoice_uuid", ""),
+                    clientRef = s.optString("client_ref", ""),
+                    amount = s.optLong("amount", 0L),
+                    billingCycle = s.optString("billing_cycle", "monthly"),
+                    status = s.optString("status", "pending"),
+                    startsAt = s.optString("starts_at", "").let { if (it == "null") "" else it },
+                    expiresAt = s.optString("expires_at", "").let { if (it == "null") "" else it },
+                    paymentUrl = s.optString("payment_url", "").let { if (it == "null") "" else it },
+                    invoiceStatus = s.optString("invoice_status", "pending").let { if (it == "null") "pending" else it },
+                    createdAt = s.optString("created_at", "")
+                )
+            }
+            list to null
+        }.getOrElse { emptyList<MembershipSubscriptionItem>() to "Gagal membaca riwayat langganan membership" }
     }
 
     suspend fun deleteAccountAutomatic(password: String, pin: String, reason: String): Pair<Boolean, String> {
@@ -2251,6 +2468,35 @@ class SkyzzEngine(private val context: Context) {
             createdAt = o.optString("created_at", "")
         )
 
+        internal fun buildFeaturesJson(cfg: AppBootstrapConfig): String {
+            val f = cfg.features
+            return JSONObject().apply {
+                put("registration_enabled", f.registrationEnabled)
+                put("google_login_enabled", f.googleLoginEnabled)
+                put("pin_app_enabled", f.pinAppEnabled)
+                put("pin_trx_enabled", f.pinTrxEnabled)
+                put("biometric_enabled", f.biometricEnabled)
+                put("turnstile_enabled", f.turnstileEnabled)
+                put("turnstile_site_key", f.turnstileSiteKey)
+                put("turnstile_gate_slug", f.turnstileGateSlug)
+                put("turnstile_gate_url", f.turnstileGateUrl)
+                put("turnstile_gate_strict", f.turnstileGateStrict)
+                put("recaptcha_v3_enabled", f.recaptchaV3Enabled)
+                put("recaptcha_v3_site_key", f.recaptchaV3SiteKey)
+                put("recaptcha_v3_all_forms", f.recaptchaV3AllForms)
+                put("recaptcha_v3_min_score", f.recaptchaV3MinScore)
+                put("otp_login_enabled", f.otpLoginEnabled)
+                put("otp_register_enabled", f.otpRegisterEnabled)
+                put("apk_download_url", f.apkDownloadUrl)
+                put("device_blocked", f.deviceBlocked)
+                put("direct_payment_enabled", f.directPaymentEnabled)
+                put("motazr_pay_enabled", f.motazrPayEnabled)
+                put("motazr_pay_qris_enabled", f.motazrPayQrisEnabled)
+                put("default_payment_gateway", f.defaultPaymentGateway)
+                put("home_page_id", f.homePageId)
+            }.toString()
+        }
+
         internal fun parseDagetInfo(dg: JSONObject, fallbackCode: String, webBaseUrl: String): DagetInfo {
             val myClaimObj = dg.optJSONObject("my_claim")
             val statusStr = dg.optString("status", "").ifBlank {
@@ -2260,6 +2506,8 @@ class SkyzzEngine(private val context: Context) {
                     else -> "inactive"
                 }
             }
+            val maxC = dg.optInt("max_claims", dg.optInt("max_recipients", 1))
+            val claimedC = dg.optInt("claimed_count", 0)
             val codeVal = dg.optString("code", fallbackCode)
             return DagetInfo(
                 code = codeVal,
@@ -2268,16 +2516,18 @@ class SkyzzEngine(private val context: Context) {
                 creatorName = dg.optString("creator_name", "Skyzz Pedia"),
                 totalAmount = dg.optLong("total_amount", 0L),
                 remainingAmount = dg.optLong("remaining_amount", 0L),
-                maxClaims = dg.optInt("max_claims", dg.optInt("max_recipients", 1)),
-                claimedCount = dg.optInt("claimed_count", 0),
+                maxClaims = maxC,
+                claimedCount = claimedC,
                 splitType = dg.optString("split_type", dg.optString("split_mode", "random")),
                 requiresPin = dg.optBoolean("requires_pin", false),
                 status = statusStr,
-                expiresAt = dg.optString("expires_at", ""),
-                alreadyClaimed = dg.optBoolean("already_claimed", myClaimObj != null),
+                expiresAt = dg.optString("expires_at", "").let { if (it == "null") "" else it },
+                alreadyClaimed = dg.optBoolean("already_claimed", dg.optBoolean("claimed_by_me", myClaimObj != null)),
                 myClaimAmount = dg.optLong("my_claim_amount", myClaimObj?.optLong("amount", 0L) ?: 0L),
                 shareUrl = dg.optString("share_url", "$webBaseUrl/daget/$codeVal"),
-                customStyle = dg.optString("custom_style", "ocean").ifBlank { "ocean" }
+                customStyle = dg.optString("custom_style", "ocean").ifBlank { "ocean" },
+                visibility = dg.optString("visibility", "private").ifBlank { "private" },
+                remainingSlots = dg.optInt("remaining_slots", maxOf(0, maxC - claimedC))
             )
         }
     }

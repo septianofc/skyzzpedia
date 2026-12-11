@@ -9,6 +9,60 @@ declare(strict_types=1);
  */
 class DagetController
 {
+    /** GET /api/v1/daget/public */
+    public static function publicFeed(PDO $pdo): never
+    {
+        $user = AuthMiddleware::optionalUser($pdo);
+        $hasVis = self::hasVisibilityColumn($pdo);
+        $visWhere = $hasVis ? 'd.visibility = "public" AND ' : '';
+        $rows = $pdo->query(
+            "SELECT d.id, d.code, d.creator_type, d.title, d.description, d.total_amount, d.remaining_amount,
+                    d.max_recipients, d.claimed_count, d.split_mode, (d.pin_hash IS NOT NULL) AS requires_pin,
+                    d.expires_at, d.created_at, COALESCE(d.custom_style, 'ocean') AS custom_style,
+                    COALESCE(u.full_name, 'Skyzz Pedia Official') AS creator_name
+             FROM dagets d
+             LEFT JOIN users u ON u.id = d.creator_user_id
+             WHERE {$visWhere}d.is_active = 1 AND d.remaining_amount > 0 AND d.claimed_count < d.max_recipients
+               AND (d.expires_at IS NULL OR d.expires_at > NOW())
+             ORDER BY d.id DESC LIMIT 40"
+        )->fetchAll();
+
+        $claimedIds = [];
+        if ($user && !empty($rows)) {
+            $ids = array_map(static fn(array $r): int => (int)$r['id'], $rows);
+            $ph = implode(',', array_fill(0, count($ids), '?'));
+            $cStmt = $pdo->prepare("SELECT daget_id FROM daget_claims WHERE user_id = ? AND daget_id IN ({$ph})");
+            $cStmt->execute(array_merge([(int)$user['id']], $ids));
+            $claimedIds = array_map('intval', $cStmt->fetchAll(PDO::FETCH_COLUMN));
+        }
+
+        $baseUrl = rtrim((string)Database::config()['base_url'], '/');
+        $items = array_map(static function (array $d) use ($claimedIds, $baseUrl): array {
+            $id = (int)$d['id'];
+            return [
+                'id' => $id,
+                'code' => (string)$d['code'],
+                'share_url' => $baseUrl . '/daget/' . $d['code'],
+                'title' => (string)$d['title'],
+                'description' => (string)($d['description'] ?? ''),
+                'creator_name' => (string)$d['creator_name'],
+                'custom_style' => (string)($d['custom_style'] ?? 'ocean'),
+                'total_amount' => (int)$d['total_amount'],
+                'remaining_amount' => (int)$d['remaining_amount'],
+                'max_recipients' => (int)$d['max_recipients'],
+                'claimed_count' => (int)$d['claimed_count'],
+                'remaining_slots' => max(0, (int)$d['max_recipients'] - (int)$d['claimed_count']),
+                'split_mode' => (string)$d['split_mode'],
+                'requires_pin' => (bool)$d['requires_pin'],
+                'claimed_by_me' => in_array($id, $claimedIds, true),
+                'expires_at' => $d['expires_at'],
+                'created_at' => $d['created_at'],
+            ];
+        }, $rows);
+
+        Response::ok(['dagets' => $items]);
+    }
+
     /** GET /api/v1/daget/{code} */
     public static function detail(PDO $pdo, string $code): never
     {
@@ -23,7 +77,8 @@ class DagetController
             Security::evaluateDeviceRisk($pdo, $app, $h, $user ? (int)$user['id'] : null, 'history', $user ? (int)$user['session_id'] : null);
         }
         $hasCustomStyle = self::hasCustomStyleColumn($pdo);
-        $extraSelect = $hasCustomStyle ? ', d.custom_style' : '';
+        $hasVis = self::hasVisibilityColumn($pdo);
+        $extraSelect = ($hasCustomStyle ? ', d.custom_style' : '') . ($hasVis ? ', d.visibility' : '');
         $stmt = $pdo->prepare(
             'SELECT d.id, d.code, d.creator_type, d.title, d.description, d.total_amount, d.remaining_amount,
                     d.max_recipients, d.claimed_count, d.split_mode, (d.pin_hash IS NOT NULL) AS requires_pin,
@@ -69,6 +124,7 @@ class DagetController
                 'title' => $d['title'],
                 'description' => $d['description'],
                 'custom_style' => (string)($d['custom_style'] ?? 'ocean'),
+                'visibility' => (string)($d['visibility'] ?? 'private'),
                 'creator_name' => $d['creator_name'],
                 'total_amount' => (int)$d['total_amount'],
                 'remaining_amount' => (int)$d['remaining_amount'],
@@ -105,6 +161,7 @@ class DagetController
         $pin = trim((string)($b['pin'] ?? ''));
         $trxPin = trim((string)($b['trx_pin'] ?? ''));
         $customStyle = preg_replace('/[^a-zA-Z0-9_#-]/', '', trim((string)($b['custom_style'] ?? 'ocean'))) ?: 'ocean';
+        $visibility = ($b['visibility'] ?? 'private') === 'public' ? 'public' : 'private';
         $expiresHours = max(1, min(720, (int)($b['expires_hours'] ?? 24)));
 
         if ($totalAmount < 1000 || $totalAmount > 50000000) {
@@ -131,6 +188,7 @@ class DagetController
 
         $code = Security::generateCryptoCode(10);
         $hasStyle = self::hasCustomStyleColumn($pdo);
+        $hasVis = self::hasVisibilityColumn($pdo);
         $pdo->beginTransaction();
         try {
             WalletService::mutate(
@@ -163,6 +221,11 @@ class DagetController
                 $vals .= ', :cs';
                 $execParams[':cs'] = mb_substr($customStyle, 0, 60);
             }
+            if ($hasVis) {
+                $cols .= ', visibility';
+                $vals .= ', :vis';
+                $execParams[':vis'] = $visibility;
+            }
             $pdo->prepare("INSERT INTO dagets ({$cols}) VALUES ({$vals})")->execute($execParams);
             $pdo->commit();
         } catch (RuntimeException $e) {
@@ -177,9 +240,20 @@ class DagetController
             Response::error('Terjadi gangguan saat membuat Skyzz Daget', 'DAGET_ERROR', 500);
         }
 
+        if ($visibility === 'public' && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, 'daget', [
+                'title' => 'Skyzz Daget Publik Baru!',
+                'body' => $user['full_name'] . ' membagikan Daget Rp ' . number_format((float)$totalAmount, 0, ',', '.') . ' (' . $title . '). Segera klaim!',
+                'target_type' => 'all',
+                'target_page_id' => 'daget',
+                'channel_id' => 'promos',
+            ]);
+        }
+
         $baseUrl = rtrim((string)Database::config()['base_url'], '/');
         Response::ok([
             'code' => $code,
+            'visibility' => $visibility,
             'share_url' => $baseUrl . '/daget/' . $code,
             'total_amount' => $totalAmount,
             'max_recipients' => $maxRecipients,
@@ -312,6 +386,17 @@ class DagetController
             Response::error('Gagal mengklaim Skyzz Daget. Coba sesaat lagi.', 'DAGET_CLAIM_FAILED', 500);
         }
 
+        if (class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, 'daget', [
+                'title' => 'Klaim Skyzz Daget Berhasil!',
+                'body' => 'Selamat! Anda menerima Rp ' . number_format((float)$payout, 0, ',', '.') . ' dari ' . $daget['title'] . '.',
+                'target_type' => 'user',
+                'target_id' => (int)$user['id'],
+                'target_page_id' => 'mutasi',
+                'channel_id' => 'promos',
+            ]);
+        }
+
         Response::ok([
             'code' => $clean,
             'claimed_amount' => $payout,
@@ -349,6 +434,15 @@ class DagetController
     {
         try {
             return (bool)$pdo->query("SHOW COLUMNS FROM dagets LIKE 'custom_style'")->fetch();
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private static function hasVisibilityColumn(PDO $pdo): bool
+    {
+        try {
+            return (bool)$pdo->query("SHOW COLUMNS FROM dagets LIKE 'visibility'")->fetch();
         } catch (Throwable) {
             return false;
         }

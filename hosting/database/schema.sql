@@ -117,6 +117,9 @@ CREATE TABLE IF NOT EXISTS custom_pages (
     page_id VARCHAR(80) NOT NULL UNIQUE,
     name VARCHAR(120) NOT NULL,
     page_type VARCHAR(40) NOT NULL DEFAULT 'unified_code',
+    page_mode ENUM('unified_code','webview_url','kotlin_spec') NOT NULL DEFAULT 'unified_code',
+    external_url VARCHAR(500) DEFAULT NULL,
+    kotlin_spec MEDIUMTEXT DEFAULT NULL,
     page_category ENUM('core_template','custom_feature') NOT NULL DEFAULT 'custom_feature',
     unified_code LONGTEXT NOT NULL,
     footer_html MEDIUMTEXT DEFAULT NULL,
@@ -148,10 +151,14 @@ CREATE TABLE IF NOT EXISTS memberships (
     min_transactions INT UNSIGNED NOT NULL DEFAULT 0,
     min_spend BIGINT UNSIGNED NOT NULL DEFAULT 0,
     upgrade_price BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    billing_cycle ENUM('lifetime','daily','weekly','monthly','yearly') NOT NULL DEFAULT 'lifetime',
+    duration_days INT UNSIGNED NOT NULL DEFAULT 0,
     discount_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00,
     cashback_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00,
     commission_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00,
     points_multiplier DECIMAL(4,2) NOT NULL DEFAULT 1.00,
+    benefits_json TEXT DEFAULT NULL,
+    voucher_code VARCHAR(40) DEFAULT NULL,
     enabled TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -167,6 +174,8 @@ CREATE TABLE IF NOT EXISTS users (
     referral_code VARCHAR(32) NOT NULL UNIQUE,
     referred_by BIGINT UNSIGNED DEFAULT NULL,
     membership_id INT UNSIGNED NOT NULL DEFAULT 1,
+    membership_expires_at DATETIME DEFAULT NULL,
+    email_verified TINYINT(1) NOT NULL DEFAULT 0,
     google_sub VARCHAR(128) DEFAULT NULL UNIQUE,
     biometric_enabled TINYINT(1) NOT NULL DEFAULT 0,
     status ENUM('active','pending_moderation','suspended','deleted') NOT NULL DEFAULT 'active',
@@ -286,6 +295,8 @@ CREATE TABLE IF NOT EXISTS categories (
     input_type VARCHAR(40) NOT NULL DEFAULT 'phone',
     input_label VARCHAR(80) NOT NULL DEFAULT 'Nomor Tujuan',
     processing_mode ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit',
+    is_blocked TINYINT(1) NOT NULL DEFAULT 0,
+    block_reason VARCHAR(255) DEFAULT NULL,
     sort_order INT NOT NULL DEFAULT 0,
     enabled TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -327,6 +338,8 @@ CREATE TABLE IF NOT EXISTS products (
     commission BIGINT UNSIGNED NOT NULL DEFAULT 0,
     stock INT NOT NULL DEFAULT 9999,
     processing_mode ENUM('inherit','manual','auto') NOT NULL DEFAULT 'inherit',
+    is_blocked TINYINT(1) NOT NULL DEFAULT 0,
+    block_reason VARCHAR(255) DEFAULT NULL,
     is_popular TINYINT(1) NOT NULL DEFAULT 0,
     status ENUM('active','inactive','empty') NOT NULL DEFAULT 'active',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -368,6 +381,7 @@ CREATE TABLE IF NOT EXISTS payment_methods (
     requires_login TINYINT(1) NOT NULL DEFAULT 1,
     requires_proof TINYINT(1) NOT NULL DEFAULT 1,
     allow_topup TINYINT(1) NOT NULL DEFAULT 1,
+    topup_block_reason VARCHAR(255) DEFAULT NULL,
     allow_checkout TINYINT(1) NOT NULL DEFAULT 1,
     instructions TEXT,
     sort_order INT NOT NULL DEFAULT 0,
@@ -673,6 +687,73 @@ CREATE TABLE IF NOT EXISTS deeplink_clicks (
     FOREIGN KEY (deeplink_id) REFERENCES deeplinks(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS device_appeals (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED DEFAULT NULL,
+    device_uuid VARCHAR(100) NOT NULL,
+    email VARCHAR(160) DEFAULT '',
+    reason TEXT NOT NULL,
+    status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+    admin_note VARCHAR(500) DEFAULT NULL,
+    reviewed_by INT UNSIGNED DEFAULT NULL,
+    reviewed_at DATETIME DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_dev_appeals_status (status, created_at),
+    INDEX idx_dev_appeals_uuid (device_uuid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS notification_queue (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    notification_id BIGINT UNSIGNED NOT NULL,
+    provider ENUM('fcm','onesignal','device_id') NOT NULL DEFAULT 'fcm',
+    target_user_id BIGINT UNSIGNED DEFAULT NULL,
+    target_device_uuid VARCHAR(100) DEFAULT NULL,
+    fcm_token VARCHAR(255) DEFAULT NULL,
+    payload_json MEDIUMTEXT DEFAULT NULL,
+    status ENUM('QUEUED','PROCESSING','ACCEPTED','FAILED','INVALID_TOKEN') NOT NULL DEFAULT 'QUEUED',
+    attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    http_code INT DEFAULT NULL,
+    error_message VARCHAR(500) DEFAULT NULL,
+    processed_at DATETIME DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_nq_status (status, created_at),
+    INDEX idx_nq_notif (notification_id),
+    FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS email_otps (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED DEFAULT NULL,
+    email VARCHAR(160) NOT NULL,
+    purpose ENUM('login','register','reset','verify') NOT NULL DEFAULT 'login',
+    otp_hash CHAR(64) NOT NULL,
+    attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    expires_at DATETIME NOT NULL,
+    verified_at DATETIME DEFAULT NULL,
+    ip_address VARCHAR(45) DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_otp_email_purpose (email, purpose, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS membership_subscriptions (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    membership_id INT UNSIGNED NOT NULL,
+    invoice_uuid VARCHAR(100) DEFAULT NULL,
+    client_ref VARCHAR(100) NOT NULL UNIQUE,
+    amount BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    billing_cycle ENUM('lifetime','daily','weekly','monthly','yearly') NOT NULL DEFAULT 'monthly',
+    status ENUM('pending','active','expired','cancelled') NOT NULL DEFAULT 'pending',
+    starts_at DATETIME DEFAULT NULL,
+    expires_at DATETIME DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_msub_user (user_id, status),
+    INDEX idx_msub_exp (status, expires_at),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (membership_id) REFERENCES memberships(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 9. SKYZZ DAGET (Atomic Claimable Balance Links)
 CREATE TABLE IF NOT EXISTS dagets (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -683,6 +764,7 @@ CREATE TABLE IF NOT EXISTS dagets (
     title VARCHAR(140) NOT NULL,
     description VARCHAR(500) DEFAULT '',
     custom_style VARCHAR(64) NOT NULL DEFAULT 'ocean',
+    visibility ENUM('public','private') NOT NULL DEFAULT 'private',
     total_amount BIGINT UNSIGNED NOT NULL,
     remaining_amount BIGINT UNSIGNED NOT NULL,
     max_recipients INT UNSIGNED NOT NULL,
@@ -693,7 +775,7 @@ CREATE TABLE IF NOT EXISTS dagets (
     expires_at DATETIME DEFAULT NULL,
     is_active TINYINT(1) NOT NULL DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_daget_active (is_active, expires_at),
+    INDEX idx_daget_active (is_active, visibility, expires_at),
     FOREIGN KEY (creator_user_id) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -862,7 +944,36 @@ INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALU
 ('receipt_support_text', 'Bantuan CS: WhatsApp 6281234567890', 'receipt'),
 ('firebase_enabled', '0', 'firebase'),
 ('fcm_project_id', '', 'firebase'),
-('fcm_service_account_json', '', 'firebase');
+('fcm_service_account_path', '', 'firebase'),
+('fcm_service_account_json', '', 'firebase'),
+('notification_provider', 'fcm', 'notifications'),
+('onesignal_enabled', '0', 'notifications'),
+('onesignal_app_id', '69b537e3-dfd6-48d3-a677-19331c3f6f89', 'notifications'),
+('onesignal_rest_api_key', '', 'notifications'),
+('notif_event_trx_success', '1', 'notifications'),
+('notif_event_trx_failed', '1', 'notifications'),
+('notif_event_trx_pending', '1', 'notifications'),
+('notif_event_topup_created', '1', 'notifications'),
+('notif_event_topup_pending', '1', 'notifications'),
+('notif_event_topup_success', '1', 'notifications'),
+('notif_event_topup_failed', '1', 'notifications'),
+('notif_event_qris_transfer', '1', 'notifications'),
+('notif_event_daget', '1', 'notifications'),
+('notif_event_membership', '1', 'notifications'),
+('notif_event_admin', '1', 'notifications'),
+('otp_login_enabled', '0', 'auth'),
+('otp_register_enabled', '0', 'auth'),
+('otp_expiry_minutes', '10', 'auth'),
+('smtp_host', 'smtp.gmail.com', 'smtp'),
+('smtp_port', '587', 'smtp'),
+('smtp_encryption', 'tls', 'smtp'),
+('smtp_user', '', 'smtp'),
+('smtp_app_password', '', 'smtp'),
+('smtp_from_name', 'Skyzz Pedia', 'smtp'),
+('app_loading_type', 'default', 'general'),
+('app_loading_media_url', '', 'general'),
+('app_loading_text', 'Memuat...', 'general'),
+('apk_download_url', '', 'general');
 
 INSERT IGNORE INTO app_versions (app_id, version_name, version_code, min_version_code, download_url, play_store_url, force_update, message, changelog_json)
 VALUES ('APP-SKYZZ-001', 'v1.0.0.0', 1, 1, 'https://app.septianfr.web.id/downloads/skyzz-pedia-v1.0.0.0.apk', 'https://play.google.com/store/apps/details?id=com.skyzzpediapay.app.id', 0, 'Skyzz Pedia v1.0.0.0 siap digunakan.', '["Full Dynamic JSON App Engine","Integrasi H2H OkeConnect & Digiflazz","Custom Halaman HTML/CSS/JS + Shortcode"]');
@@ -1155,9 +1266,9 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     <input id="idn" class="inp" placeholder="Email atau Nomor HP" autocomplete="username">
     <input id="pwd" type="password" class="inp" placeholder="Kata Sandi" autocomplete="current-password">
     <div id="cfWrap" class="cf-box">
-      <div class="cf-lbl"><span>Cloudflare Turnstile Gate</span><span id="cfState" style="color:#007AFF">Menunggu</span></div>
-      <iframe id="cfFrame" title="Verifikasi Cloudflare Turnstile"></iframe>
-      <button type="button" class="btn-alt" onclick="openStandaloneGate()">Buka Gerbang Turnstile Alternatif</button>
+      <div class="cf-lbl"><span>Verifikasi Keamanan</span><span id="cfState" style="color:#007AFF">Menunggu</span></div>
+      <iframe id="cfFrame" title="Verifikasi Keamanan"></iframe>
+      <button type="button" class="btn-alt" onclick="openStandaloneGate()">Buka Halaman Verifikasi</button>
     </div>
     <button id="btnLog" class="btn" onclick="doLogin()">Masuk</button>
     <div id="err" style="color:#FF3B30;font-size:13px;margin-top:10px;min-height:18px"></div>
@@ -1165,7 +1276,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
   </div></div>
   <script>
     var feat=window.SKYZZ_FEATURES||{};
-    var gateBase=feat.turnstile_gate_url||"{{url_website}}/turnstile-gate";
+    var gateBase=feat.turnstile_gate_url||"{{url_website}}/turnstile-gate/?mode=widget&purpose=login";
     var cfEnabled=Boolean(feat.turnstile_enabled),cfToken="",gateTicket="";
     if(cfEnabled){cfWrap.style.display="block";cfFrame.src=gateBase+(gateBase.indexOf("?")>-1?"&":"?")+"mode=widget&purpose=login";}
     window.addEventListener("message",function(ev){
@@ -1180,11 +1291,11 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
       }else if(d.event==="disabled"){cfEnabled=false;cfWrap.style.display="none";}
       else{cfToken="";gateTicket="";cfState.textContent="Perlu Verifikasi";cfState.style.color="#FF3B30";}
     });
-    function openStandaloneGate(){Skyzz.openExternalUrl(gateBase+(gateBase.indexOf("?")>-1?"&":"?")+"mode=login");}
+    function openStandaloneGate(){Skyzz.openExternalUrl("{{url_website}}/turnstile-gate/?mode=login");}
     function resetCf(){cfToken="";gateTicket="";if(cfEnabled&&cfFrame.contentWindow){try{cfFrame.contentWindow.postMessage({source:"skyzz_turnstile_cmd",cmd:"reset"},"*");}catch(_){}}}
     async function doLogin(){
       err.textContent="";
-      if(cfEnabled&&!gateTicket&&!cfToken){err.textContent="Selesaikan verifikasi Cloudflare Turnstile terlebih dahulu.";return;}
+      if(cfEnabled&&!gateTicket&&!cfToken){err.textContent="Selesaikan verifikasi keamanan terlebih dahulu.";return;}
       btnLog.disabled=true;
       var rcToken="";
       if(feat.recaptcha_v3_enabled&&window.SkyzzRecaptcha&&typeof window.SkyzzRecaptcha.execute==="function"){
@@ -1205,7 +1316,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
       else{err.textContent=r.message||"Login gagal";resetCf();}
     };
   </script>',
-  4, 'page-login-v4', 0, '["auth.login"]'
+  4, 'page-login-v5', 0, '["auth.login"]'
 ),
 (
   'register', 'Daftar Member', 'unified_code',
@@ -1237,9 +1348,9 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     <input id="pw" type="password" class="inp" placeholder="Kata Sandi (min. 6 karakter)" autocomplete="new-password">
     <input id="rf" class="inp" placeholder="Kode Referral (Opsional)">
     <div id="cfWrap" class="cf-box">
-      <div class="cf-lbl"><span>Cloudflare Turnstile Gate</span><span id="cfState" style="color:#007AFF">Menunggu</span></div>
-      <iframe id="cfFrame" title="Verifikasi Cloudflare Turnstile"></iframe>
-      <button type="button" class="btn-alt" onclick="openStandaloneGate()">Buka Gerbang Turnstile Alternatif</button>
+      <div class="cf-lbl"><span>Verifikasi Keamanan</span><span id="cfState" style="color:#007AFF">Menunggu</span></div>
+      <iframe id="cfFrame" title="Verifikasi Keamanan"></iframe>
+      <button type="button" class="btn-alt" onclick="openStandaloneGate()">Buka Halaman Verifikasi</button>
     </div>
     <button id="btnReg" class="btn" onclick="doReg()">Daftar Sekarang</button>
     <div id="err" style="color:#FF3B30;font-size:13px;margin-top:10px;min-height:18px"></div>
@@ -1247,7 +1358,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
   </div></div>
   <script>
     var feat=window.SKYZZ_FEATURES||{};
-    var gateBase=feat.turnstile_gate_url||"{{url_website}}/turnstile-gate";
+    var gateBase=feat.turnstile_gate_url||"{{url_website}}/turnstile-gate/?mode=widget&purpose=register";
     var cfEnabled=Boolean(feat.turnstile_enabled),cfToken="",gateTicket="";
     if(cfEnabled){cfWrap.style.display="block";cfFrame.src=gateBase+(gateBase.indexOf("?")>-1?"&":"?")+"mode=widget&purpose=register";}
     window.addEventListener("message",function(ev){
@@ -1262,11 +1373,11 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
       }else if(d.event==="disabled"){cfEnabled=false;cfWrap.style.display="none";}
       else{cfToken="";gateTicket="";cfState.textContent="Perlu Verifikasi";cfState.style.color="#FF3B30";}
     });
-    function openStandaloneGate(){Skyzz.openExternalUrl(gateBase+(gateBase.indexOf("?")>-1?"&":"?")+"mode=register");}
+    function openStandaloneGate(){Skyzz.openExternalUrl("{{url_website}}/turnstile-gate/?mode=register");}
     function resetCf(){cfToken="";gateTicket="";if(cfEnabled&&cfFrame.contentWindow){try{cfFrame.contentWindow.postMessage({source:"skyzz_turnstile_cmd",cmd:"reset"},"*");}catch(_){}}}
     async function doReg(){
       err.textContent="";
-      if(cfEnabled&&!gateTicket&&!cfToken){err.textContent="Selesaikan verifikasi Cloudflare Turnstile terlebih dahulu.";return;}
+      if(cfEnabled&&!gateTicket&&!cfToken){err.textContent="Selesaikan verifikasi keamanan terlebih dahulu.";return;}
       btnReg.disabled=true;
       var rcToken="";
       if(feat.recaptcha_v3_enabled&&window.SkyzzRecaptcha&&typeof window.SkyzzRecaptcha.execute==="function"){
@@ -1290,7 +1401,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
       else{err.textContent=r.message||"Registrasi gagal";resetCf();}
     };
   </script>',
-  4, 'page-register-v4', 0, '["auth.register"]'
+  4, 'page-register-v5', 0, '["auth.register"]'
 ),
 (
   'notifikasi', 'Notifikasi & Pengumuman', 'unified_code',

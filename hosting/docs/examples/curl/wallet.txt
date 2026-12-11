@@ -1,0 +1,9 @@
+# Cek mutasi saldo dompet
+curl -s "https://app.septianfr.web.id/api/v1/wallet/history?type=all" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+
+# Buat tagihan isi saldo otomatis
+curl -X POST "https://app.septianfr.web.id/api/v1/payments/motazr-pay" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -d '{"amount":50000,"method":"qris"}'

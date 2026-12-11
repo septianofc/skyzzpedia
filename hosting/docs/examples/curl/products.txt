@@ -1,0 +1,6 @@
+# Ambil daftar kategori & produk PPOB
+curl -s "https://app.septianfr.web.id/api/v1/categories" \
+  -H "X-App-Id: APP-SKYZZ-001"
+
+curl -s "https://app.septianfr.web.id/api/v1/products?category_id=1&q=telkomsel" \
+  -H "X-App-Id: APP-SKYZZ-001"

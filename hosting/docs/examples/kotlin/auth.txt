@@ -1,0 +1,11 @@
+val client = OkHttpClient()
+val body = """{"identifier":"member@email.com","password":"PasswordKuat123"}"""
+    .toRequestBody("application/json".toMediaType())
+
+val req = Request.Builder()
+    .url("https://app.septianfr.web.id/api/v1/auth/login")
+    .addHeader("X-App-Id", "APP-SKYZZ-001")
+    .addHeader("X-Device-Uuid", deviceUuid)
+    .post(body)
+    .build()
+client.newCall(req).execute().use { println(it.body?.string()) }

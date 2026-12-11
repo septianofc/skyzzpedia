@@ -1,0 +1,11 @@
+# 1. Login Member
+curl -X POST "https://app.septianfr.web.id/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -H "X-App-Id: APP-SKYZZ-001" \
+  -H "X-Device-Uuid: AND-DEVICE-001" \
+  -d '{"identifier":"member@email.com","password":"PasswordKuat123"}'
+
+# 2. Kirim & Verifikasi Email OTP
+curl -X POST "https://app.septianfr.web.id/api/v1/auth/otp/send" \
+  -H "Content-Type: application/json" \
+  -d '{"email":"member@email.com","purpose":"login"}'

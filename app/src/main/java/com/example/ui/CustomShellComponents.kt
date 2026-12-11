@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -27,36 +29,60 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MarkEmailRead
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import com.example.R
 import com.example.core.ConnectionError
+import com.example.core.LoadingOverlayConfig
 import com.example.core.OfflineStatus
+import com.example.core.SkyzzEngine
 import com.example.core.VersionControlConfig
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Visible Offline Mode Alert Banner shown whenever internet/server connection drops
@@ -432,4 +458,210 @@ fun ForceUpdateScreen(version: VersionControlConfig, onOpenUrl: (String) -> Unit
             }
         }
     }
+}
+
+@Composable
+fun TopPullRefreshBar(visible: Boolean) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(),
+        exit = shrinkVertically()
+    ) {
+        LinearProgressIndicator(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .testTag("top_pull_refresh_bar")
+        )
+    }
+}
+
+@Composable
+fun GlobalLoadingOverlay(
+    config: LoadingOverlayConfig,
+    visible: Boolean
+) {
+    if (!visible) return
+    val context = LocalContext.current
+    val pulse = rememberInfiniteTransition(label = "loading_overlay_pulse")
+    val scale by pulse.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+        label = "loading_scale"
+    )
+    val gifImageLoader = remember(context) {
+        ImageLoader.Builder(context)
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.86f))
+            .testTag("global_loading_overlay"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp,
+            shadowElevation = 6.dp,
+            modifier = Modifier.padding(24.dp).widthIn(min = 180.dp, max = 300.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val safeMedia = config.mediaUrl.trim()
+                when (config.type.lowercase()) {
+                    "logo" -> {
+                        Image(
+                            painter = painterResource(R.drawable.logo_skyzz_pedia),
+                            contentDescription = "Memuat Skyzz Pedia",
+                            modifier = Modifier.size(64.dp).scale(scale)
+                        )
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    }
+                    "gif" -> {
+                        if (safeMedia.startsWith("https://", ignoreCase = true)) {
+                            AsyncImage(
+                                model = safeMedia,
+                                imageLoader = gifImageLoader,
+                                contentDescription = config.text,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(88.dp).clip(RoundedCornerShape(14.dp))
+                            )
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(36.dp))
+                        }
+                    }
+                    "video" -> {
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(66.dp), strokeWidth = 3.dp)
+                            Icon(
+                                Icons.Rounded.PlayCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp).scale(scale)
+                            )
+                        }
+                    }
+                    else -> {
+                        CircularProgressIndicator(modifier = Modifier.size(36.dp))
+                    }
+                }
+                Text(
+                    text = config.text.ifBlank { "Memuat..." },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmailOtpDialog(
+    email: String,
+    purpose: String,
+    engine: SkyzzEngine,
+    onDismiss: () -> Unit,
+    onVerified: (otpCode: String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var otpCode by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var cooldown by remember { mutableIntStateOf(0) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(cooldown) {
+        while (cooldown > 0) {
+            delay(1_000L)
+            cooldown--
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        icon = { Icon(Icons.Rounded.MarkEmailRead, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("Verifikasi OTP Email", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Masukkan kode OTP 6 digit yang dikirim ke ${email.ifBlank { "email akun Anda" }}.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = otpCode,
+                    onValueChange = { v -> if (v.length <= 6 && v.all(Char::isDigit)) otpCode = v },
+                    label = { Text("Kode OTP (6 digit)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("otp_code_input")
+                )
+                if (statusMsg != null) {
+                    Text(statusMsg!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                OutlinedButton(
+                    enabled = !busy && cooldown == 0 && email.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            val (ok, msg) = engine.sendEmailOtp(email, purpose)
+                            busy = false
+                            statusMsg = msg
+                            if (ok) cooldown = 30
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 44.dp).testTag("otp_send_btn")
+                ) {
+                    Text(if (cooldown > 0) "Kirim Ulang ($cooldown dtk)" else "Kirim Kode OTP ke Email")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy && otpCode.length == 6 && email.isNotBlank(),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        val (ok, msg) = engine.verifyEmailOtp(email, otpCode, purpose)
+                        busy = false
+                        if (ok) {
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            onVerified(otpCode)
+                        } else {
+                            statusMsg = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("otp_verify_btn")
+            ) {
+                if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                else Text("Verifikasi")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Batal") }
+        }
+    )
 }

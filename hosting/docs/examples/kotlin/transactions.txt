@@ -1,0 +1,10 @@
+val payload = """{"product_id":10,"destination":"081234567890","payment_method_code":"SALDO"}"""
+    .toRequestBody("application/json".toMediaType())
+
+val req = Request.Builder()
+    .url("https://app.septianfr.web.id/api/v1/transactions")
+    .addHeader("Authorization", "Bearer $accessToken")
+    .addHeader("X-Idempotency-Key", UUID.randomUUID().toString())
+    .post(payload)
+    .build()
+client.newCall(req).execute().use { println(it.body?.string()) }

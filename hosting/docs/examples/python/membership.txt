@@ -1,0 +1,9 @@
+import requests
+
+resp = requests.post(
+    "https://app.septianfr.web.id/api/v1/membership/subscribe",
+    headers={"Authorization": f"Bearer {ACCESS_TOKEN}"},
+    json={"membership_id": 2, "payment_method": "saldo"},
+    timeout=15,
+)
+print(resp.json())

@@ -1,0 +1,7 @@
+// Ambil katalog kategori dan produk
+async function fetchProducts(categoryId) {
+  const res = await fetch(`https://app.septianfr.web.id/api/v1/products?category_id=${categoryId}`, {
+    headers: { 'X-App-Id': 'APP-SKYZZ-001' }
+  });
+  return res.json();
+}

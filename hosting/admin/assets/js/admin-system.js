@@ -26,10 +26,12 @@
     const stateKey = isCoreMode ? 'editCorePage' : 'editCustomPage';
     const cur = A.state[stateKey] || pages[0] || { page_category: categoryMode };
 
-    const codeArea = el('textarea', { name: 'unified_code', class: 'code', required: true });
+    const codeArea = el('textarea', { name: 'unified_code', class: 'code' });
     codeArea.value = cur.unified_code || '';
     const footerArea = el('textarea', { name: 'footer_html', class: 'code', style: 'min-height:110px', placeholder: '<div style="text-align:center;padding:12px;font-size:12px;color:#64748B">© {{tahun_sekarang}} {{nama_aplikasi}}</div>' });
     footerArea.value = cur.footer_html || '';
+    const ktArea = el('textarea', { name: 'kotlin_spec', class: 'code', style: 'min-height:110px', placeholder: '{"title":"Layar Native","sections":[{"type":"card","title":"Info","body":"Konten native"}]}' });
+    ktArea.value = cur.kotlin_spec || '';
 
     const versionBox = el('div', { class: 'btn-group', style: 'margin-top:8px' });
     async function loadVersions(pid) {
@@ -85,6 +87,15 @@
         fieldSelect('Tipe Halaman', 'page_type', [['unified_code', 'HTML/CSS/JS Terpadu'], ['json', 'JSON Data Terstruktur (Dirender APK)']], cur.page_type || 'unified_code'),
       ]),
       el('div', { class: 'form-row-3' }, [
+        fieldSelect('Mode Render Halaman', 'page_mode', [
+          ['unified_code', 'HTML / CSS / JS Terpadu'],
+          ['webview_url', 'URL Eksternal Tertanda HMAC'],
+          ['kotlin_spec', 'JSON Native Compose Spec'],
+        ], cur.page_mode || 'unified_code'),
+        fieldInput('URL Eksternal (jika mode URL Eksternal)', 'external_url', cur.external_url || '', 'url', { placeholder: 'https://...' }),
+        el('div'),
+      ]),
+      el('div', { class: 'form-row-3' }, [
         fieldSelect('Kategori Halaman (Pemisah 23A / 23B)', 'page_category', [
           ['core_template', '23A. Template Fitur Inti'],
           ['custom_feature', '23B. Custom Page Khusus (Fitur Tambahan)'],
@@ -108,6 +119,10 @@
       el('div', { class: 'field' }, [
         el('label', { text: 'Kode Halaman Terpadu (HTML + CSS + JavaScript + Shortcode atau JSON jika tipe JSON)' }),
         codeArea,
+      ]),
+      el('div', { class: 'field' }, [
+        el('label', { text: 'Spesifikasi Native Compose JSON (jika Mode Render = JSON Native Compose Spec)' }),
+        ktArea,
       ]),
       el('div', { class: 'field' }, [
         el('label', { text: 'Footer HTML Kustom Halaman (Opsional — mendukung {{footer_custom}} & shortcode)' }),
@@ -325,12 +340,22 @@
       onSubmit: async (ev) => {
         ev.preventDefault();
         const o = formToObj(form);
-        const defaultFooter = o.custom_page_default_footer ?? '';
+        const settingsPayload = {
+          custom_page_default_footer: o.custom_page_default_footer ?? '',
+          app_loading_type: o.app_loading_type || 'default',
+          app_loading_media_url: o.app_loading_media_url ?? '',
+          app_loading_text: o.app_loading_text ?? 'Memuat...',
+          apk_download_url: o.apk_download_url ?? '',
+        };
         delete o.custom_page_default_footer;
+        delete o.app_loading_type;
+        delete o.app_loading_media_url;
+        delete o.app_loading_text;
+        delete o.apk_download_url;
         try {
           await api('/admin/settings/save', {
             method: 'POST',
-            json: { setting_group: 'general', app_config: o, settings: { custom_page_default_footer: defaultFooter } },
+            json: { setting_group: 'general', app_config: o, settings: settingsPayload },
           });
           toast('Pengaturan aplikasi disimpan');
           await refreshData();
@@ -347,6 +372,17 @@
         fieldInput('Email Support', 'admin_email', ac.admin_email || ''),
         fieldInput('Versi Tampilan', 'app_version', ac.app_version || 'v1.0.0.0'),
       ]),
+      el('div', { class: 'form-row-3' }, [
+        fieldSelect('Gaya Global Loading Overlay APK', 'app_loading_type', [
+          ['default', 'Default Spinner Material'],
+          ['logo', 'Logo Aplikasi Beranimasi'],
+          ['gif', 'Animasi GIF URL'],
+          ['video', 'Video Pendek MP4 URL'],
+        ], st.app_loading_type || 'default'),
+        fieldInput('URL Media Loading Overlay (Logo/GIF/MP4)', 'app_loading_media_url', st.app_loading_media_url || ''),
+        fieldInput('Teks Global Loading Overlay', 'app_loading_text', st.app_loading_text || 'Memuat...'),
+      ]),
+      fieldInput('URL Download APK Resmi (Fallback Landing Web / Daget)', 'apk_download_url', st.apk_download_url || '', 'url', { placeholder: 'https://app.septianfr.web.id/downloads/skyzz-pedia.apk' }),
       fieldCheck('Aktifkan Maintenance Mode (Hentikan Akses Member Sementara)', 'maintenance_mode', Boolean(Number(ac.maintenance_mode || 0))),
       fieldInput('Pesan Maintenance Mode', 'maintenance_message', ac.maintenance_message || '', 'textarea'),
       fieldInput('Footer Default Semua Custom Page (HTML/Shortcode, aktif jika halaman tidak punya footer_html sendiri)', 'custom_page_default_footer', st.custom_page_default_footer || '', 'textarea', { class: 'code' }),
@@ -1106,10 +1142,13 @@
       el('div', { class: 'form-row-3' }, [
         fieldInput('Catatan / Ucapan', 'description', 'Selamat mendapatkan saldo gratis dari Skyzz Pedia!'),
         fieldSelect('Gaya Kartu & Hero Tautan Daget', 'custom_style', [['ocean', 'Ocean Blue'], ['sunset', 'Sunset Orange'], ['emerald', 'Emerald Green'], ['royal', 'Royal Indigo'], ['gold', 'Gold Luxury']], 'ocean'),
-        fieldInput('Kedaluwarsa (YYYY-MM-DD HH:MM:SS)', 'expires_at', ''),
+        fieldSelect('Visibilitas Daget', 'visibility', [['public', 'Publik (Tampil di Feed APK)'], ['private', 'Privat (Khusus Link/Kode)']], 'private'),
       ]),
-      el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
-        fieldCheck('Status Daget Aktif', 'is_active', true),
+      el('div', { class: 'form-row' }, [
+        fieldInput('Kedaluwarsa (YYYY-MM-DD HH:MM:SS)', 'expires_at', ''),
+        el('div', { class: 'btn-group', style: 'align-items:center' }, [
+          fieldCheck('Status Daget Aktif', 'is_active', true),
+        ]),
       ]),
       el('div', { class: 'btn-group' }, [
         el('button', { type: 'submit', class: 'btn btn-primary', text: 'Buat / Simpan Skyzz Daget' }),
@@ -1120,10 +1159,10 @@
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Buat Tautan Saldo SKYZZ DAGET' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [el('h3', { text: `Daftar Skyzz Daget (${(d.dagets || []).length})` })]),
-      makeTable(['Kode & Tautan', 'Judul', 'Total / Sisa', 'Klaim', 'Mode & Gaya', 'Status', 'Aksi'], (d.dagets || []).map((dg) => [
+      makeTable(['Kode & Tautan', 'Judul', 'Total / Sisa', 'Klaim', 'Mode, Gaya & Visibilitas', 'Status', 'Aksi'], (d.dagets || []).map((dg) => [
         el('a', { href: `${baseUrl}/daget/${dg.code}`, target: '_blank', rel: 'noopener', text: dg.code }),
         dg.title, `${A.fmtRp(dg.total_amount)} / ${A.fmtRp(dg.remaining_amount)}`, `${dg.claimed_count} / ${dg.max_recipients}`,
-        el('div', { class: 'btn-group' }, [pill(dg.split_mode || 'random', 'info'), pill(dg.custom_style || 'ocean', 'ok')]),
+        el('div', { class: 'btn-group' }, [pill(dg.split_mode || 'random', 'info'), pill(dg.custom_style || 'ocean', 'ok'), pill((dg.visibility || 'private').toUpperCase(), dg.visibility === 'public' ? 'ok' : 'warn')]),
         statusPill(Number(dg.is_active) === 1 ? 'active' : 'inactive'),
         el('div', { class: 'btn-group' }, [
           el('button', { class: 'btn btn-outline btn-sm', text: 'Salin Link', onClick: () => { navigator.clipboard?.writeText(`${baseUrl}/daget/${dg.code}`); toast('Tautan Daget disalin'); } }),
@@ -1135,6 +1174,7 @@
               form.elements.code.value = dg.code || '';
               form.elements.split_mode.value = dg.split_mode || 'random';
               form.elements.custom_style.value = dg.custom_style || 'ocean';
+              form.elements.visibility.value = dg.visibility || 'private';
               form.elements.total_amount.value = dg.total_amount || 1000;
               form.elements.max_recipients.value = dg.max_recipients || 1;
               form.elements.description.value = dg.description || '';

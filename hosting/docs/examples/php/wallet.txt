@@ -1,0 +1,8 @@
+<?php
+$ch = curl_init('https://app.septianfr.web.id/api/v1/wallet/history?type=all');
+curl_setopt_array($ch, [
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $accessToken],
+]);
+$history = json_decode(curl_exec($ch), true);
+curl_close($ch);

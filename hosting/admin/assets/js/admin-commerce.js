@@ -254,7 +254,8 @@
         return true;
       });
       host.appendChild(makeTable(['Kode', 'Nama Produk', 'Kategori', 'Provider / SKU', 'Modal', 'Harga Jual', 'Stok', 'Status', 'Aksi'], list.map((p) => [
-        p.code, p.name, p.category_name, `${p.provider_code} / ${p.provider_sku}`, fmtRp(p.capital_price), fmtRp(p.selling_price), p.stock, statusPill(p.status),
+        p.code, p.name, p.category_name, `${p.provider_code} / ${p.provider_sku}`, fmtRp(p.capital_price), fmtRp(p.selling_price), p.stock,
+        el('div', { class: 'btn-group' }, [statusPill(p.status), Number(p.is_blocked) === 1 ? pill('Diblokir', 'err') : null]),
         el('div', { class: 'btn-group' }, [
           el('button', { class: 'btn btn-outline btn-sm', text: 'Edit', onClick: () => { A.state.editProduct = p; A.selectMenu('tambah_produk'); } }),
           el('button', {
@@ -303,9 +304,13 @@
         fieldInput('Label Input', 'input_label', 'Nomor Tujuan'),
         fieldSelect('Mode Proses Kategori', 'processing_mode', [['inherit', 'Ikuti Global/Provider'], ['manual', 'MANUAL (Verifikasi Admin)'], ['auto', 'AUTO (Kirim H2H Otomatis)']], 'inherit'),
       ]),
-      el('div', { class: 'form-row' }, [
+      el('div', { class: 'form-row-3' }, [
         fieldInput('Urutan', 'sort_order', '0', 'number'),
-        fieldCheck('Kategori Aktif', 'enabled', true),
+        fieldInput('Alasan Blokir Kategori (opsional)', 'block_reason', '', 'text', { placeholder: 'Sedang gangguan dari pusat' }),
+        el('div', { class: 'btn-group', style: 'align-items:center' }, [
+          fieldCheck('Kategori Aktif', 'enabled', true),
+          fieldCheck('Blokir Kategori', 'is_blocked', false),
+        ]),
       ]),
       el('button', { type: 'submit', class: 'btn btn-primary', text: 'Simpan Kategori' }),
     ]);
@@ -313,7 +318,8 @@
     ws.appendChild(el('div', { class: 'card' }, [el('div', { class: 'card-head' }, [el('h3', { text: 'Tambah / Edit Kategori' })]), form]));
     ws.appendChild(el('div', { class: 'card' }, [
       makeTable(['Urutan', 'Nama', 'Slug', 'Input', 'Mode Proses', 'Status', 'Aksi'], (d.categories || []).map((c) => [
-        c.sort_order, c.name, c.slug, `${c.input_type} (${c.input_label})`, pill((c.processing_mode || 'inherit').toUpperCase(), c.processing_mode === 'auto' ? 'ok' : 'info'), statusPill(c.enabled ? 'active' : 'inactive'),
+        c.sort_order, c.name, c.slug, `${c.input_type} (${c.input_label})`, pill((c.processing_mode || 'inherit').toUpperCase(), c.processing_mode === 'auto' ? 'ok' : 'info'),
+        el('div', { class: 'btn-group' }, [statusPill(c.enabled ? 'active' : 'inactive'), Number(c.is_blocked) === 1 ? pill('Diblokir', 'err') : null]),
         el('div', { class: 'btn-group' }, [
           el('button', {
             class: 'btn btn-outline btn-sm', text: 'Edit',
@@ -322,6 +328,8 @@
               form.elements.icon_name.value = c.icon_name || ''; form.elements.input_type.value = c.input_type;
               form.elements.input_label.value = c.input_label; form.elements.processing_mode.value = c.processing_mode || 'inherit';
               form.elements.sort_order.value = c.sort_order;
+              form.elements.block_reason.value = c.block_reason || '';
+              form.elements.is_blocked.checked = Boolean(Number(c.is_blocked || 0));
               form.elements.enabled.checked = Boolean(Number(c.enabled));
             },
           }),
@@ -369,9 +377,13 @@
         fieldInput('Harga Jual (Rp)', 'selling_price', p.selling_price || 0, 'number', { required: true }),
         fieldSelect('Mode Proses Produk', 'processing_mode', [['inherit', 'Ikuti Kategori/Global'], ['manual', 'MANUAL (Wajib Admin)'], ['auto', 'AUTO (Otomatis H2H)']], p.processing_mode || 'inherit'),
       ]),
-      el('div', { class: 'form-row' }, [
+      el('div', { class: 'form-row-3' }, [
         fieldInput('Stok', 'stock', p.stock ?? 9999, 'number'),
-        fieldCheck('Tampilkan sebagai Produk Populer', 'is_popular', Boolean(Number(p.is_popular || 0))),
+        fieldInput('Alasan Blokir Produk (opsional)', 'block_reason', p.block_reason || '', 'text', { placeholder: 'Produk sedang maintenance' }),
+        el('div', { class: 'btn-group', style: 'align-items:center' }, [
+          fieldCheck('Produk Populer', 'is_popular', Boolean(Number(p.is_popular || 0))),
+          fieldCheck('Blokir Produk', 'is_blocked', Boolean(Number(p.is_blocked || 0))),
+        ]),
       ]),
       fieldInput('Deskripsi Produk', 'description', p.description || '', 'textarea'),
       el('div', { class: 'btn-group' }, [
@@ -751,6 +763,7 @@
         fieldSelect('Mode Top Up', 'topup_mode', [['inherit', 'Ikuti Global (Default Manual)'], ['manual', 'MANUAL'], ['auto', 'AUTO']], 'inherit'),
       ]),
       fieldInput('URL Gambar QRIS', 'qris_image_url', ''),
+      fieldInput('Alasan Blokir Top Up (jika Tidak Diizinkan Top Up)', 'topup_block_reason', '', 'text', { placeholder: 'Metode ini khusus checkout produk, tidak tersedia untuk Top Up' }),
       fieldInput('Instruksi Pembayaran', 'instructions', '', 'textarea'),
       el('div', { class: 'btn-group' }, [
         fieldCheck('Untuk Top Up', 'allow_topup', true),
@@ -774,7 +787,9 @@
               form.elements.account_number.value = pm.account_number || '';
               form.elements.account_name.value = pm.account_name || ''; form.elements.admin_fee.value = pm.admin_fee;
               form.elements.min_amount.value = pm.min_amount; form.elements.max_amount.value = pm.max_amount;
-              form.elements.qris_image_url.value = pm.qris_image_url || ''; form.elements.instructions.value = pm.instructions || '';
+              form.elements.qris_image_url.value = pm.qris_image_url || '';
+              form.elements.topup_block_reason.value = pm.topup_block_reason || '';
+              form.elements.instructions.value = pm.instructions || '';
               form.elements.allow_topup.checked = Boolean(Number(pm.allow_topup));
               form.elements.allow_checkout.checked = Boolean(Number(pm.allow_checkout));
               form.elements.requires_proof.checked = Boolean(Number(pm.requires_proof));
