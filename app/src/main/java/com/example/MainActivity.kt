@@ -114,6 +114,7 @@ import com.example.ui.security.SecurityRejectedScreen
 import com.example.ui.theme.SkyzzPediaTheme
 import com.example.ui.webview.FullCustomWebView
 import com.example.ui.webview.SkyzzJsBridgeActions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -163,7 +164,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        runCatching { SkyzzFirebaseMessagingService.ensureChannels(applicationContext) }
         pendingIntentState.value = intent
         setContent {
             SkyzzPediaApp(
@@ -206,8 +206,13 @@ private fun SkyzzPediaApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch {
-                    val fresh = withContext(Dispatchers.IO) { engine.refreshSecurityState() }
-                    securityAudit = fresh
+                    try {
+                        val fresh = withContext(Dispatchers.IO) { engine.refreshSecurityState(forceRefresh = false) }
+                        securityAudit = fresh
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
@@ -266,7 +271,9 @@ private fun SkyzzPediaApp(
         if (safeCb.isBlank()) return
         val quoted = JSONObject.quote(payloadJson)
         activeWebView?.post {
-            activeWebView?.evaluateJavascript("if(window.$safeCb){window.$safeCb($quoted);}", null)
+            runCatching {
+                activeWebView?.evaluateJavascript("if(window.$safeCb){window.$safeCb($quoted);}", null)
+            }
         }
     }
 
@@ -350,30 +357,44 @@ private fun SkyzzPediaApp(
                 obj.keys().forEach { k -> put(k, obj.optString(k, "")) }
             }
         }
-        val cached = engine.loadCachedPage(entry.pageId, paramsMap)
-        if (cached != null) {
-            activePage = cached
-            pageError = null
-        } else {
-            activePage = null
-        }
         pageLoadJob = scope.launch {
-            pageLoading = cached == null
-            if (cached == null) pageError = null
-            when (val res = engine.fetchCustomPage(entry.pageId, paramsMap)) {
-                is EngineResult.Success -> {
-                    activePage = res.data
-                    pageError = null
+            var cached: RenderedPage? = null
+            try {
+                pageLoading = activePage?.pageId != entry.pageId
+                cached = withContext(Dispatchers.IO) {
+                    runCatching { engine.loadCachedPage(entry.pageId, paramsMap) }.getOrNull()
                 }
-                is EngineResult.Failure -> {
-                    if (res.error is ConnectionError.SecurityRejected) {
-                        pageError = res.error
-                    } else if (cached == null && (activePage == null || activePage?.pageId != entry.pageId)) {
-                        pageError = res.error
+                if (cached != null) {
+                    activePage = cached
+                    pageError = null
+                    pageLoading = false
+                } else {
+                    activePage = null
+                    pageError = null
+                    pageLoading = true
+                }
+                when (val res = engine.fetchCustomPage(entry.pageId, paramsMap)) {
+                    is EngineResult.Success -> {
+                        activePage = res.data
+                        pageError = null
+                    }
+                    is EngineResult.Failure -> {
+                        if (res.error is ConnectionError.SecurityRejected) {
+                            pageError = res.error
+                        } else if (cached == null && (activePage == null || activePage?.pageId != entry.pageId)) {
+                            pageError = res.error
+                        }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (cached == null && (activePage == null || activePage?.pageId != entry.pageId)) {
+                    pageError = ConnectionError.ServerUnreachable("Gagal memuat halaman.")
+                }
+            } finally {
+                pageLoading = false
             }
-            pageLoading = false
         }
     }
 
@@ -404,74 +425,95 @@ private fun SkyzzPediaApp(
     fun runOnlineBootstrap(reloadCurrentPage: Boolean = false, silent: Boolean = false) {
         scope.launch {
             isRetrying = true
-            if (bootState !is BootState.Ready && !silent) {
-                bootState = BootState.Loading("Menghubungkan ke server...")
-            }
-            when (val res = engine.bootstrapOnline { msg ->
+            try {
                 if (bootState !is BootState.Ready && !silent) {
-                    bootState = BootState.Loading(msg)
+                    bootState = BootState.Loading("Menghubungkan ke server...")
                 }
-            }) {
-                is EngineResult.Success -> {
-                    val cfg = res.data
-                    val prevCacheId = (bootState as? BootState.Ready)?.config?.cacheId
-                    bootState = BootState.Ready(cfg)
-                    deviceBlockedByApi = cfg.features.deviceBlocked
-                    SkyzzApplication.initOneSignalIfNeeded(context, cfg.onesignal.enabled, cfg.onesignal.appId)
-                    cfg.user?.id?.toInt()?.let { SkyzzApplication.loginOneSignalUser(it) }
-                    if (cfg.securityRisk.message.isNotBlank() && cfg.securityRisk.action != "allow") {
-                        Toast.makeText(context, cfg.securityRisk.message, Toast.LENGTH_LONG).show()
+                when (val res = engine.bootstrapOnline { msg ->
+                    if (bootState !is BootState.Ready && !silent) {
+                        bootState = BootState.Loading(msg)
                     }
-                    // Deliver Device-ID / pending notifications & run telemetry asynchronously (non-blocking)
-                    if (cfg.pendingNotifications.isNotEmpty()) {
-                        launch { engine.syncPendingDeviceNotifications(cfg.pendingNotifications) }
-                    }
-                    launch { engine.runBackgroundTelemetryAndNotifications() }
+                }) {
+                    is EngineResult.Success -> {
+                        val cfg = res.data
+                        val prevCacheId = (bootState as? BootState.Ready)?.config?.cacheId
+                        bootState = BootState.Ready(cfg)
+                        deviceBlockedByApi = cfg.features.deviceBlocked
+                        launch(Dispatchers.IO) {
+                            runCatching {
+                                SkyzzApplication.initOneSignalIfNeeded(context, cfg.onesignal.enabled, cfg.onesignal.appId)
+                                cfg.user?.id?.toInt()?.let { SkyzzApplication.loginOneSignalUser(it) }
+                            }
+                        }
+                        if (cfg.securityRisk.message.isNotBlank() && cfg.securityRisk.action != "allow") {
+                            Toast.makeText(context, cfg.securityRisk.message, Toast.LENGTH_LONG).show()
+                        }
+                        // Deliver Device-ID / pending notifications & run telemetry asynchronously (non-blocking)
+                        if (cfg.pendingNotifications.isNotEmpty()) {
+                            launch(Dispatchers.IO) {
+                                runCatching { engine.syncPendingDeviceNotifications(cfg.pendingNotifications) }
+                            }
+                        }
+                        launch(Dispatchers.IO) {
+                            runCatching { engine.runBackgroundTelemetryAndNotifications() }
+                        }
 
-                    val currentPageId = pageStack.lastOrNull()?.pageId?.lowercase().orEmpty()
-                    val authPageIds = setOf("login", "register", "daftar")
+                        val currentPageId = pageStack.lastOrNull()?.pageId?.lowercase().orEmpty()
+                        val authPageIds = setOf("login", "register", "daftar")
 
-                    if (cfg.user == null) {
-                        // Never leave cached/home/custom pages visible to a signed-out user.
-                        nativeStack.clear()
-                        if (currentPageId !in authPageIds) {
+                        if (cfg.user == null) {
+                            // Never leave cached/home/custom pages visible to a signed-out user.
+                            nativeStack.clear()
+                            if (currentPageId !in authPageIds) {
+                                pageStack.clear()
+                                activePage = null
+                                pageError = null
+                                activeNavKey = "login"
+                                val loginEntry = PageEntry("login", "{}")
+                                pageStack.add(loginEntry)
+                                loadPageEntry(loginEntry)
+                            } else if (reloadCurrentPage || activePage == null || activePage?.fromCache == true || prevCacheId != cfg.cacheId) {
+                                loadPageEntry(pageStack.last())
+                            }
+                        } else if (currentPageId in authPageIds || pageStack.isEmpty()) {
+                            // After successful login, leave the auth flow and open the configured home page.
+                            nativeStack.clear()
                             pageStack.clear()
-                            activePage = null
-                            pageError = null
-                            activeNavKey = "login"
-                            val loginEntry = PageEntry("login", "{}")
-                            pageStack.add(loginEntry)
-                            loadPageEntry(loginEntry)
+                            val firstTab = cfg.navigation.firstOrNull()
+                            val homeId = firstTab?.target ?: cfg.features.homePageId
+                            activeNavKey = firstTab?.navKey ?: "beranda"
+                            val rootEntry = PageEntry(homeId, "{}")
+                            pageStack.add(rootEntry)
+                            loadPageEntry(rootEntry)
                         } else if (reloadCurrentPage || activePage == null || activePage?.fromCache == true || prevCacheId != cfg.cacheId) {
                             loadPageEntry(pageStack.last())
                         }
-                    } else if (currentPageId in authPageIds || pageStack.isEmpty()) {
-                        // After successful login, leave the auth flow and open the configured home page.
-                        nativeStack.clear()
-                        pageStack.clear()
-                        val firstTab = cfg.navigation.firstOrNull()
-                        val homeId = firstTab?.target ?: cfg.features.homePageId
-                        activeNavKey = firstTab?.navKey ?: "beranda"
-                        val rootEntry = PageEntry(homeId, "{}")
-                        pageStack.add(rootEntry)
-                        loadPageEntry(rootEntry)
-                    } else if (reloadCurrentPage || activePage == null || activePage?.fromCache == true || prevCacheId != cfg.cacheId) {
-                        loadPageEntry(pageStack.last())
                     }
-                }
-                is EngineResult.Failure -> {
-                    val err = res.error
-                    if (err is ConnectionError.SecurityRejected || bootState !is BootState.Ready) {
-                        bootState = BootState.Error(err)
-                    } else {
-                        offlineAlertDismissed = false
-                        if (!silent) {
-                            Toast.makeText(context, "Koneksi terputus — Menampilkan data cache (Mode Offline)", Toast.LENGTH_SHORT).show()
+                    is EngineResult.Failure -> {
+                        val err = res.error
+                        if (err is ConnectionError.SecurityRejected || bootState !is BootState.Ready) {
+                            bootState = BootState.Error(err)
+                        } else {
+                            offlineAlertDismissed = false
+                            if (!silent) {
+                                Toast.makeText(context, "Koneksi terputus — Menampilkan data cache (Mode Offline)", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (bootState !is BootState.Ready) {
+                    bootState = BootState.Error(
+                        ConnectionError.ServerUnreachable("Gagal menghubungi server. Silakan coba lagi.")
+                    )
+                } else {
+                    offlineAlertDismissed = false
+                }
+            } finally {
+                isRetrying = false
             }
-            isRetrying = false
         }
     }
 
@@ -591,34 +633,48 @@ private fun SkyzzPediaApp(
     }
 
     DisposableEffect(Unit) {
-        engine.startNetworkMonitor {
-            scope.launch { runOnlineBootstrap(reloadCurrentPage = true, silent = true) }
-        }
         onDispose { engine.stopNetworkMonitor() }
     }
 
     LaunchedEffect(Unit) {
-        val (cachedCfg, cachedHomeId, cachedNavKey, cachedHomePage, initialAudit, pinFree) = withContext(Dispatchers.IO) {
-            val audit = engine.refreshSecurityState()
-            val hasPin = engine.hasLocalAppPin()
-            val cfg = engine.loadCachedBootstrap()
-            val homeId = cfg?.navigation?.firstOrNull()?.target ?: cfg?.features?.homePageId ?: "beranda"
-            val navKey = cfg?.navigation?.firstOrNull()?.navKey ?: "beranda"
-            val page = if (cfg != null) engine.loadCachedPage(homeId) else null
-            ColdStartSnapshot(cfg, homeId, navKey, page, audit, !hasPin)
-        }
-        securityAudit = initialAudit
-        appUnlocked = pinFree
-        if (cachedCfg != null) {
-            activeNavKey = cachedNavKey
-            if (pageStack.isEmpty()) pageStack.add(PageEntry(cachedHomeId, "{}"))
-            if (cachedHomePage != null) activePage = cachedHomePage
-            bootState = BootState.Ready(cachedCfg)
-            if (cachedHomePage == null) {
-                loadPageEntry(PageEntry(cachedHomeId, "{}"))
+        try {
+            val (cachedCfg, cachedHomeId, cachedNavKey, cachedHomePage, initialAudit, pinFree) = withContext(Dispatchers.IO) {
+                runCatching { SkyzzFirebaseMessagingService.ensureChannels(context.applicationContext) }
+                runCatching { engine.refreshSessionStateFromStorage() }
+                val audit = engine.refreshSecurityState(forceRefresh = false)
+                val hasPin = runCatching { engine.hasLocalAppPin() }.getOrDefault(false)
+                val cfg = runCatching { engine.loadCachedBootstrap() }.getOrNull()
+                val homeId = cfg?.navigation?.firstOrNull()?.target ?: cfg?.features?.homePageId ?: "beranda"
+                val navKey = cfg?.navigation?.firstOrNull()?.navKey ?: "beranda"
+                val page = if (cfg != null) runCatching { engine.loadCachedPage(homeId) }.getOrNull() else null
+                runCatching {
+                    engine.startNetworkMonitor {
+                        scope.launch { runOnlineBootstrap(reloadCurrentPage = true, silent = true) }
+                    }
+                }
+                ColdStartSnapshot(cfg, homeId, navKey, page, audit, !hasPin)
+            }
+            securityAudit = initialAudit
+            appUnlocked = pinFree
+            if (cachedCfg != null) {
+                activeNavKey = cachedNavKey
+                if (pageStack.isEmpty()) pageStack.add(PageEntry(cachedHomeId, "{}"))
+                if (cachedHomePage != null) activePage = cachedHomePage
+                bootState = BootState.Ready(cachedCfg)
+                if (cachedHomePage == null) {
+                    loadPageEntry(PageEntry(cachedHomeId, "{}"))
+                }
+            }
+            runOnlineBootstrap(silent = cachedCfg != null)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            if (bootState !is BootState.Ready) {
+                bootState = BootState.Error(
+                    ConnectionError.ServerUnreachable("Gagal memulai aplikasi. Ketuk Coba Lagi.")
+                )
             }
         }
-        runOnlineBootstrap(silent = cachedCfg != null)
     }
 
     // Cold-start & warm-start notification intent router + periodic built-in Device-ID notification polling
@@ -626,8 +682,14 @@ private fun SkyzzPediaApp(
         if (readyCfg == null) return@LaunchedEffect
         while (isActive) {
             delay(20_000L)
-            if (engine.isInternetAvailable()) {
-                engine.syncPendingDeviceNotifications()
+            try {
+                val online = withContext(Dispatchers.IO) { engine.isInternetAvailable() }
+                if (online) {
+                    engine.syncPendingDeviceNotifications()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
             }
         }
     }
@@ -705,17 +767,23 @@ private fun SkyzzPediaApp(
                 serverReason = serverRejectedError?.detail ?: readyCfg?.securityRisk?.message.orEmpty(),
                 onRecheck = {
                     scope.launch {
-                        val fresh = withContext(Dispatchers.IO) { engine.refreshSecurityState() }
-                        securityAudit = fresh
-                        if (fresh.hasFatalViolation) {
-                            Toast.makeText(
-                                context,
-                                "Nonaktifkan VPN, Proxy, Sertifikat MITM, Mode Pengembangan, atau Root terlebih dahulu.",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            pageError = null
-                            runOnlineBootstrap(reloadCurrentPage = true)
+                        try {
+                            val fresh = withContext(Dispatchers.IO) { engine.refreshSecurityState(forceRefresh = true) }
+                            securityAudit = fresh
+                            if (fresh.hasFatalViolation) {
+                                Toast.makeText(
+                                    context,
+                                    "Nonaktifkan VPN, Proxy, Sertifikat MITM, Mode Pengembangan, atau Root terlebih dahulu.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                pageError = null
+                                runOnlineBootstrap(reloadCurrentPage = true)
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            Toast.makeText(context, "Gagal memeriksa ulang status keamanan.", Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
@@ -1527,10 +1595,12 @@ private fun SkyzzPediaApp(
                             otpPromptState = null
                             activeWebView?.post {
                                 val quotedCode = JSONObject.quote(verifiedCode)
-                                activeWebView?.evaluateJavascript(
-                                    "if(window.onSkyzzEmailOtpVerified){window.onSkyzzEmailOtpVerified($quotedCode);}",
-                                    null
-                                )
+                                runCatching {
+                                    activeWebView?.evaluateJavascript(
+                                        "if(window.onSkyzzEmailOtpVerified){window.onSkyzzEmailOtpVerified($quotedCode);}",
+                                        null
+                                    )
+                                }
                             }
                         }
                     )

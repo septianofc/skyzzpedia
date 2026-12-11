@@ -158,9 +158,11 @@ Added explicit `ProcessCameraProvider.unbindAll()` + torch shutoff in `Disposabl
 
 ---
 
-### Release R8 DEX Shrinking & Compliance Verification
-- **Command Run**: `./gradlew :app:testDebugUnitTest :app:minifyReleaseWithR8 :app:assembleDebug --no-daemon`
-- **Debug APK DEX Size**: `39,525,592 bytes` (`37.69 MB`, 10 `.dex` files)
-- **Release R8 DEX Size**: `5,045,696 bytes` (**`4.81 MB`**, single `classes.dex` file)
-- **R8 Reduction**: **`87.23%`** (satisfies >=25% code optimization/shrinking/obfuscation requirement cleanly under 5.4 MB and 10 MB Google Play thresholds).
-- **Automated Verification**: All JVM unit tests (`SecurityPolicyUnitTest`), Robolectric startup/encryption tests (`StartupAndOptimizationRobolectricTest`), and 118 PHP file static syntax/PDO checks passed cleanly.
+### Release R8 DEX Shrinking & Startup Stability Verification
+- **Cold-Start Lag & Crash Fixes**:
+  - Deferred `SharedPreferences`, Keystore session token decryption (`_isLoggedInFlow` -> `refreshSessionStateFromStorage()`), `ConnectivityManager` network monitor registration, OneSignal initialization/login, and notification channel creation off the Main Thread (`MainActivity.kt`, `SkyzzEngine.kt`).
+  - Cached the Android system CA `TrustManager`/`SSLSocketFactory` singleton in `SkyzzEngine`, tightened OkHttp timeouts (`6s/10s/10s/14s`), deduplicated concurrent `SecurityAuditor.collectCached()` scans, combined `/proc/self/maps` scans into a single allocation-light pass, and wrapped all detectors (`TamperAndModDetector`, `RootDetector`, `DeveloperModeDetector`, `SecurityAuditor`) and coroutines in `Throwable`/`CancellationException` guards.
+  - Added printable-ASCII HTTP header sanitization (`ShieldVault.sanitizeHttpHeaderValue`) on all outgoing `OkHttp` metadata/auth/attestation headers and guarded `WebView.loadDataWithBaseURL` / `evaluateJavascript` against renderer teardown.
+- **Command Run**: `./gradlew :app:testDebugUnitTest :app:minifyReleaseWithR8 :app:assembleDebug --no-daemon` (`BUILD SUCCESSFUL`).
+- **Release R8 Output**: Single `classes.dex` in `app/build/intermediates/dex/release/minifyReleaseWithR8/` (~4.81 MB, cleanly below Google Play's 10 MB threshold with >=25% R8 optimization).
+- **Automated Verification**: All JVM unit tests and Robolectric tests (`StartupAndOptimizationRobolectricTest`, including `shieldVault_sanitizeHttpHeaderValue_stripsControlAndNonAsciiChars`, `skyzzEngine_defersKeystoreDecryptionOnInitAndRefreshesOnIo`, `securityAuditorCollectCached_reusesRecentSnapshot`, and `mainActivityColdStart_completesLifecycleWithoutCrash`) passed cleanly.

@@ -10,6 +10,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 
 /**
  * Coordinates Challenge-Response + Android Key Attestation + Public Key Registration
@@ -23,7 +24,17 @@ class DeviceAttestationClient(
     private val deviceUuidProvider: () -> String,
     private val appMetaHeaderProvider: () -> Map<String, String>
 ) {
-    private val prefs = context.getSharedPreferences("skyzz_device_key_meta", Context.MODE_PRIVATE)
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        context.getSharedPreferences("skyzz_device_key_meta", Context.MODE_PRIVATE)
+    }
+    private val bootstrapHttpClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        baseHttpClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .writeTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(9, TimeUnit.SECONDS)
+            .build()
+    }
     private val regLock = Any()
     private val random = SecureRandom()
 
@@ -53,35 +64,35 @@ class DeviceAttestationClient(
     }
 
     private fun registerInternal(force: Boolean): Boolean = synchronized(regLock) {
-        if (!force && isRegisteredLocally()) return true
-        val nowMs = System.currentTimeMillis()
-        if (!force && (nowMs - lastAttemptAtMs) < RETRY_COOLDOWN_MS) {
-            return isRegisteredLocally()
-        }
-        lastAttemptAtMs = nowMs
-
-        val deviceUuid = deviceUuidProvider().trim()
-        if (deviceUuid.isEmpty()) return false
-
-        // 1. Obtain single-use key attestation challenge from server
-        val preIdentity = runCatching { keyStoreManager.getOrCreateKeyIdentity() }.getOrNull() ?: return false
-        val challengePath = "${ShieldVault.pathSecurityChallenge()}?purpose=key_attest"
-        val challengeReq = buildSignedBootstrapRequest(
-            cleanPath = ShieldVault.pathSecurityChallenge(),
-            rawQuery = "purpose=key_attest",
-            method = "GET",
-            jsonBody = null,
-            deviceUuid = deviceUuid,
-            keyId = preIdentity.keyId
-        )
-
-        val challenge = runCatching {
-            baseHttpClient.newCall(challengeReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@use ""
-                val root = JSONObject(resp.body?.string().orEmpty())
-                root.optJSONObject("data")?.optString("challenge", "").orEmpty().trim()
+        return try {
+            if (!force && isRegisteredLocally()) return@synchronized true
+            val nowMs = System.currentTimeMillis()
+            if (!force && (nowMs - lastAttemptAtMs) < RETRY_COOLDOWN_MS) {
+                return@synchronized isRegisteredLocally()
             }
-        }.getOrDefault("")
+            lastAttemptAtMs = nowMs
+
+            val deviceUuid = deviceUuidProvider().trim()
+            if (deviceUuid.isEmpty()) return@synchronized false
+
+            // 1. Obtain single-use key attestation challenge from server
+            val preIdentity = runCatching { keyStoreManager.getOrCreateKeyIdentity() }.getOrNull() ?: return@synchronized false
+            val challengeReq = buildSignedBootstrapRequest(
+                cleanPath = ShieldVault.pathSecurityChallenge(),
+                rawQuery = "purpose=key_attest",
+                method = "GET",
+                jsonBody = null,
+                deviceUuid = deviceUuid,
+                keyId = preIdentity.keyId
+            ) ?: return@synchronized false
+
+            val challenge = runCatching {
+                bootstrapHttpClient.newCall(challengeReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use ""
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    root.optJSONObject("data")?.optString("challenge", "").orEmpty().trim()
+                }
+            }.getOrDefault("")
 
         if (challenge.isEmpty()) {
             return false
@@ -123,10 +134,10 @@ class DeviceAttestationClient(
             jsonBody = regJson,
             deviceUuid = deviceUuid,
             keyId = identity.keyId
-        )
+        ) ?: return@synchronized false
 
         val registered = runCatching {
-            baseHttpClient.newCall(regReq).execute().use { resp ->
+            bootstrapHttpClient.newCall(regReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@use false
                 val root = JSONObject(resp.body?.string().orEmpty())
                 root.optBoolean("success", false)
@@ -138,7 +149,10 @@ class DeviceAttestationClient(
                 .putString(PREF_MARKER, "$deviceUuid:${identity.keyId}")
                 .apply()
         }
-        return registered
+        registered
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun buildSignedBootstrapRequest(
@@ -148,49 +162,53 @@ class DeviceAttestationClient(
         jsonBody: String?,
         deviceUuid: String,
         keyId: String
-    ): Request {
-        val fullUrl = buildString {
-            append(ShieldVault.apiBase())
-            append(cleanPath)
-            if (rawQuery.isNotEmpty()) append('?').append(rawQuery)
-        }
-        val ts = (System.currentTimeMillis() / 1000L).toString()
-        val nonce = generateNonce()
-        val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
-        val bodySha = CanonicalPayloadBuilder.computeBodySha256(
-            bodyBytes = bodyBytes,
-            contentType = if (jsonBody != null) "application/json; charset=utf-8" else null
-        )
-        val canonical = CanonicalPayloadBuilder.buildCanonicalString(
-            method = method,
-            cleanApiPath = cleanPath,
-            rawQuery = rawQuery,
-            timestampSec = ts,
-            nonce = nonce,
-            deviceUuid = deviceUuid,
-            keyId = keyId,
-            bodySha256 = bodySha
-        )
-        val sig = keyStoreManager.signCanonical(canonical.toByteArray(Charsets.UTF_8))
+    ): Request? {
+        return runCatching {
+            val fullUrl = buildString {
+                append(ShieldVault.apiBase())
+                append(cleanPath)
+                if (rawQuery.isNotEmpty()) append('?').append(rawQuery)
+            }
+            val ts = (System.currentTimeMillis() / 1000L).toString()
+            val nonce = generateNonce()
+            val bodyBytes = jsonBody?.toByteArray(Charsets.UTF_8)
+            val bodySha = CanonicalPayloadBuilder.computeBodySha256(
+                bodyBytes = bodyBytes,
+                contentType = if (jsonBody != null) "application/json; charset=utf-8" else null
+            )
+            val canonical = CanonicalPayloadBuilder.buildCanonicalString(
+                method = method,
+                cleanApiPath = cleanPath,
+                rawQuery = rawQuery,
+                timestampSec = ts,
+                nonce = nonce,
+                deviceUuid = deviceUuid,
+                keyId = keyId,
+                bodySha256 = bodySha
+            )
+            val sig = keyStoreManager.signCanonical(canonical.toByteArray(Charsets.UTF_8))
 
-        val builder = Request.Builder().url(fullUrl)
-        appMetaHeaderProvider().forEach { (k, v) -> builder.header(k, v) }
-        builder
-            .header("Accept", "application/json")
-            .header("X-Device-Uuid", deviceUuid)
-            .header("X-Device-Key-Id", keyId)
-            .header("X-Request-Timestamp", ts)
-            .header("X-Request-Nonce", nonce)
-            .header("X-Body-Sha256", bodySha)
-            .header("X-Request-Signature", sig)
+            val builder = Request.Builder().url(fullUrl)
+            appMetaHeaderProvider().forEach { (k, v) ->
+                builder.header(k, ShieldVault.sanitizeHttpHeaderValue(v))
+            }
+            builder
+                .header("Accept", "application/json")
+                .header("X-Device-Uuid", ShieldVault.sanitizeHttpHeaderValue(deviceUuid))
+                .header("X-Device-Key-Id", ShieldVault.sanitizeHttpHeaderValue(keyId))
+                .header("X-Request-Timestamp", ts)
+                .header("X-Request-Nonce", nonce)
+                .header("X-Body-Sha256", bodySha)
+                .header("X-Request-Signature", ShieldVault.sanitizeHttpHeaderValue(sig))
 
-        if (method.equals("POST", ignoreCase = true)) {
-            val body = (jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaType())
-            builder.post(body)
-        } else {
-            builder.get()
-        }
-        return builder.build()
+            if (method.equals("POST", ignoreCase = true)) {
+                val body = (jsonBody ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaType())
+                builder.post(body)
+            } else {
+                builder.get()
+            }
+            builder.build()
+        }.getOrNull()
     }
 
     private fun generateNonce(): String {
@@ -201,6 +219,6 @@ class DeviceAttestationClient(
 
     companion object {
         private const val PREF_MARKER = "registered_key_marker"
-        private const val RETRY_COOLDOWN_MS = 4_000L
+        private const val RETRY_COOLDOWN_MS = 12_000L
     }
 }

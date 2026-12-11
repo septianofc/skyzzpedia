@@ -4,11 +4,14 @@ import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.SecurityAuditor
+import com.example.core.SkyzzEngine
+import com.example.security.ShieldVault
 import com.example.ui.theme.MarkEmailRead
 import com.example.ui.theme.OpenInNew
 import com.example.ui.theme.QrCodeScanner
 import com.example.ui.theme.ReceiptLong
 import com.example.ui.theme.WifiOff
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -67,22 +70,40 @@ class StartupAndOptimizationRobolectricTest {
     }
 
     @Test
-    fun shieldVault_sealForStorageAndClearSessionScrubTokens() {
+    fun shieldVault_sanitizeHttpHeaderValue_stripsControlAndNonAsciiChars() {
+        val dirty = " Infinix\r\nSmart\t9\u0000™ 🚀 X6531B "
+        val sanitized = ShieldVault.sanitizeHttpHeaderValue(dirty)
+        assertEquals("InfinixSmart 9  X6531B", sanitized)
+        assertTrue(sanitized.all { it in '\u0020'..'\u007E' })
+
+        val truncated = ShieldVault.sanitizeHttpHeaderValue("A".repeat(300), maxLen = 40)
+        assertEquals(40, truncated.length)
+    }
+
+    @Test
+    fun skyzzEngine_defersKeystoreDecryptionOnInitAndRefreshesOnIo() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val engine = com.example.core.SkyzzEngine(context)
-        engine.saveSession("acc-secret-123", "ref-secret-456")
-        engine.setRecaptchaPassToken("pass-secret-789")
+        val seededEngine = SkyzzEngine(context)
+        seededEngine.saveSession("acc-secret-123", "ref-secret-456")
+        seededEngine.setRecaptchaPassToken("pass-secret-789")
+
+        // New instance must start non-blocking (initial flow defaults to false until refreshed off main thread)
+        val coldEngine = SkyzzEngine(context)
+        assertFalse(coldEngine.isLoggedInFlow.value)
+        assertTrue(coldEngine.refreshSessionStateFromStorage())
+        assertTrue(coldEngine.isLoggedInFlow.value)
 
         val rawPrefs = context.getSharedPreferences("skyzz_pedia_runtime", Context.MODE_PRIVATE)
         val storedAcc = rawPrefs.getString("access_token", "").orEmpty()
         assertFalse(storedAcc.contains("acc-secret-123"))
-        assertEquals("acc-secret-123", engine.getAccessToken())
-        assertEquals("ref-secret-456", engine.getRefreshToken())
-        assertEquals("pass-secret-789", engine.getRecaptchaPassToken())
+        assertEquals("acc-secret-123", coldEngine.getAccessToken())
+        assertEquals("ref-secret-456", coldEngine.getRefreshToken())
+        assertEquals("pass-secret-789", coldEngine.getRecaptchaPassToken())
 
-        engine.clearSession()
-        assertEquals("", engine.getAccessToken())
-        assertEquals("", engine.getRefreshToken())
-        assertEquals("", engine.getRecaptchaPassToken())
+        coldEngine.clearSession()
+        assertFalse(coldEngine.refreshSessionStateFromStorage())
+        assertEquals("", coldEngine.getAccessToken())
+        assertEquals("", coldEngine.getRefreshToken())
+        assertEquals("", coldEngine.getRecaptchaPassToken())
     }
 }

@@ -19,6 +19,7 @@ import com.example.security.RequestSignatureInterceptor
 import com.example.security.ShieldVault
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +50,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resume
@@ -228,9 +230,15 @@ data class RenderedPage(
  */
 class SkyzzEngine(private val context: Context) {
 
-    private val prefs = context.getSharedPreferences("skyzz_pedia_runtime", Context.MODE_PRIVATE)
-    private val pageCachePrefs = context.getSharedPreferences("skyzz_pedia_page_cache", Context.MODE_PRIVATE)
-    private val apiCachePrefs = context.getSharedPreferences("skyzz_pedia_api_cache", Context.MODE_PRIVATE)
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        context.getSharedPreferences("skyzz_pedia_runtime", Context.MODE_PRIVATE)
+    }
+    private val pageCachePrefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        context.getSharedPreferences("skyzz_pedia_page_cache", Context.MODE_PRIVATE)
+    }
+    private val apiCachePrefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        context.getSharedPreferences("skyzz_pedia_api_cache", Context.MODE_PRIVATE)
+    }
     private val iconMemoryCache = object : LruCache<String, Bitmap>(24) {}
 
     init {
@@ -248,7 +256,7 @@ class SkyzzEngine(private val context: Context) {
     private val _securityThreat = MutableStateFlow<SecurityAuditReport?>(null)
     val securityThreat: StateFlow<SecurityAuditReport?> = _securityThreat.asStateFlow()
 
-    private val _isLoggedInFlow = MutableStateFlow(getAccessToken().isNotBlank())
+    private val _isLoggedInFlow = MutableStateFlow(false)
     val isLoggedInFlow: StateFlow<Boolean> = _isLoggedInFlow.asStateFlow()
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -282,43 +290,27 @@ class SkyzzEngine(private val context: Context) {
     private fun buildHardenedHttpClientBuilder(): OkHttpClient.Builder {
         val builder = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
 
         // Pin TLS verification strictly to Android System CAs (rejecting user-installed HttpCanary/mitmproxy/Reqable CAs)
-        runCatching {
-            val androidStore = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
-            val systemOnlyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
-            val aliases = androidStore.aliases()
-            var count = 0
-            while (aliases.hasMoreElements()) {
-                val alias = aliases.nextElement()
-                if (alias.startsWith("system:", ignoreCase = true)) {
-                    androidStore.getCertificate(alias)?.let { cert ->
-                        systemOnlyStore.setCertificateEntry(alias, cert)
-                        count++
-                    }
-                }
-            }
-            if (count > 0) {
-                val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-                tmf.init(systemOnlyStore)
-                val tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
-                if (tm != null) {
-                    val sslCtx = SSLContext.getInstance("TLS")
-                    sslCtx.init(null, arrayOf(tm), SecureRandom())
-                    builder.sslSocketFactory(sslCtx.socketFactory, tm)
-                }
-            }
+        getOrBuildSystemSslSocketFactory()?.let { (socketFactory, trustManager) ->
+            builder.sslSocketFactory(socketFactory, trustManager)
         }
         return builder
     }
 
-    fun checkSecurityPreFlight(): ConnectionError.SecurityRejected? {
-        val audit = SecurityAuditor.collect(context)
+    suspend fun refreshSessionStateFromStorage(): Boolean = withContext(Dispatchers.IO) {
+        val loggedIn = runCatching { getAccessToken().isNotBlank() }.getOrDefault(false)
+        _isLoggedInFlow.value = loggedIn
+        loggedIn
+    }
+
+    fun checkSecurityPreFlight(forceRefresh: Boolean = false): ConnectionError.SecurityRejected? {
+        val audit = if (forceRefresh) SecurityAuditor.collect(context) else SecurityAuditor.collectCached(context)
         return if (audit.hasFatalViolation) {
             _securityThreat.value = audit
             ConnectionError.SecurityRejected(
@@ -331,8 +323,8 @@ class SkyzzEngine(private val context: Context) {
         }
     }
 
-    fun refreshSecurityState(): SecurityAuditReport {
-        val audit = SecurityAuditor.collect(context)
+    fun refreshSecurityState(forceRefresh: Boolean = false): SecurityAuditReport {
+        val audit = if (forceRefresh) SecurityAuditor.collect(context) else SecurityAuditor.collectCached(context)
         _securityThreat.value = if (audit.hasFatalViolation) audit else null
         return audit
     }
@@ -564,7 +556,9 @@ class SkyzzEngine(private val context: Context) {
     }
 
     fun startNetworkMonitor(onReconnected: () -> Unit) {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cm = runCatching {
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull() ?: return
         if (!isInternetAvailable()) {
             markOffline("Koneksi internet terputus. Menampilkan data cache (Mode Offline).")
         }
@@ -583,11 +577,13 @@ class SkyzzEngine(private val context: Context) {
             }
         }
         networkCallback = cb
-        runCatching { cm.registerDefaultNetworkCallback(cb) }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }.onFailure { networkCallback = null }
     }
 
     fun stopNetworkMonitor() {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cm = runCatching {
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull() ?: return
         val cb = networkCallback ?: return
         networkCallback = null
         runCatching { cm.unregisterNetworkCallback(cb) }
@@ -595,37 +591,39 @@ class SkyzzEngine(private val context: Context) {
 
     /** Checks active, validated network connectivity */
     fun isInternetAvailable(): Boolean {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        val hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        val validated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        } else true
-        return hasTransport && hasInternet && validated
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching false
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            val hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val validated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            } else true
+            hasTransport && hasInternet && validated
+        }.getOrDefault(false)
     }
 
     private fun buildAppMetaHeaders(): Map<String, String> {
         val audit = SecurityAuditor.collectCached(context)
         return mapOf(
-            "X-App-Name" to BuildConfig.SKYZZ_APP_NAME,
-            "X-App-Id" to BuildConfig.SKYZZ_APP_ID,
-            "X-App-Package" to BuildConfig.APPLICATION_ID,
-            "X-App-Version" to BuildConfig.VERSION_NAME,
+            "X-App-Name" to ShieldVault.sanitizeHttpHeaderValue(BuildConfig.SKYZZ_APP_NAME),
+            "X-App-Id" to ShieldVault.sanitizeHttpHeaderValue(BuildConfig.SKYZZ_APP_ID),
+            "X-App-Package" to ShieldVault.sanitizeHttpHeaderValue(BuildConfig.APPLICATION_ID),
+            "X-App-Version" to ShieldVault.sanitizeHttpHeaderValue(BuildConfig.VERSION_NAME),
             "X-App-Version-Code" to BuildConfig.VERSION_CODE.toString(),
-            "X-App-Cache-Id" to getCacheId(),
-            "X-Device-Uuid" to getDeviceUuid(),
-            "X-Device-Model" to audit.deviceModel,
-            "X-Os-Version" to audit.osVersion,
-            "X-App-Signature" to audit.signatureSha256,
-            "X-Cert-Zip-Sha256" to audit.zipSignatureSha256,
-            "X-App-Source-Path" to audit.apkSourcePath,
+            "X-App-Cache-Id" to ShieldVault.sanitizeHttpHeaderValue(getCacheId()),
+            "X-Device-Uuid" to ShieldVault.sanitizeHttpHeaderValue(getDeviceUuid()),
+            "X-Device-Model" to ShieldVault.sanitizeHttpHeaderValue(audit.deviceModel),
+            "X-Os-Version" to ShieldVault.sanitizeHttpHeaderValue(audit.osVersion),
+            "X-App-Signature" to ShieldVault.sanitizeHttpHeaderValue(audit.signatureSha256),
+            "X-Cert-Zip-Sha256" to ShieldVault.sanitizeHttpHeaderValue(audit.zipSignatureSha256),
+            "X-App-Source-Path" to ShieldVault.sanitizeHttpHeaderValue(audit.apkSourcePath),
             "X-Tracer-Pid" to audit.tracerPid.toString(),
-            "X-Security-Flags" to audit.flagsHeader,
-            "X-Installer-Package" to audit.installerPackage
+            "X-Security-Flags" to ShieldVault.sanitizeHttpHeaderValue(audit.flagsHeader),
+            "X-Installer-Package" to ShieldVault.sanitizeHttpHeaderValue(audit.installerPackage)
         )
     }
 
@@ -636,21 +634,25 @@ class SkyzzEngine(private val context: Context) {
         extraHeaders: Map<String, String> = emptyMap()
     ): Request.Builder {
         builder.header("Accept", "application/json")
-        buildAppMetaHeaders().forEach { (k, v) -> builder.header(k, v) }
+        buildAppMetaHeaders().forEach { (k, v) ->
+            if (k.isNotBlank()) builder.header(k, ShieldVault.sanitizeHttpHeaderValue(v))
+        }
         builder
-            .header("X-Play-Integrity-Token", PlayIntegrityModule.getLastToken())
-            .header("X-Integrity-Challenge", PlayIntegrityModule.getLastChallenge())
-            .header("X-Integrity-Request-Hash", PlayIntegrityModule.getLastRequestHash())
+            .header("X-Play-Integrity-Token", ShieldVault.sanitizeHttpHeaderValue(PlayIntegrityModule.getLastToken(), 2048))
+            .header("X-Integrity-Challenge", ShieldVault.sanitizeHttpHeaderValue(PlayIntegrityModule.getLastChallenge(), 512))
+            .header("X-Integrity-Request-Hash", ShieldVault.sanitizeHttpHeaderValue(PlayIntegrityModule.getLastRequestHash(), 256))
 
-        val token = getAccessToken()
+        val token = ShieldVault.sanitizeHttpHeaderValue(getAccessToken(), 4096)
         if (token.isNotBlank()) {
             builder.header("Authorization", "Bearer $token")
         }
-        val rcPass = getRecaptchaPassToken()
+        val rcPass = ShieldVault.sanitizeHttpHeaderValue(getRecaptchaPassToken(), 4096)
         if (rcPass.isNotBlank()) {
             builder.header("X-Recaptcha-Pass", rcPass)
         }
-        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank()) builder.header(k, ShieldVault.sanitizeHttpHeaderValue(v, 2048))
+        }
         return builder
     }
 
@@ -1158,7 +1160,9 @@ class SkyzzEngine(private val context: Context) {
                 clearSession()
             }
             code to bodyStr
-        } catch (_: Exception) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
             markOffline("Koneksi ke server terputus. Menampilkan data cache (Mode Offline).")
             if (isGet && allowOfflineCache) {
                 loadCachedApi(cleanPath)?.let { cached ->
@@ -1248,7 +1252,9 @@ class SkyzzEngine(private val context: Context) {
             httpClient.newCall(req).execute().use { resp ->
                 resp.code to resp.body?.string().orEmpty()
             }
-        } catch (_: Exception) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
             0 to JSONObject(mapOf("success" to false, "message" to "Gagal mengunggah gambar ke server")).toString()
         }
     }
@@ -1363,6 +1369,8 @@ class SkyzzEngine(private val context: Context) {
                     }
                     return EngineResult.Success(parsed)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: UnknownHostException) {
                 lastError = ConnectionError.ServerUnreachable("Alamat server tidak dapat ditemukan (DNS error).")
             } catch (_: SSLException) {
@@ -1371,6 +1379,8 @@ class SkyzzEngine(private val context: Context) {
                 lastError = ConnectionError.ServerUnreachable("Waktu koneksi ke server habis (timeout).")
             } catch (_: IOException) {
                 lastError = ConnectionError.ServerUnreachable("Koneksi ke server terputus saat memuat data.")
+            } catch (_: Throwable) {
+                lastError = ConnectionError.ServerUnreachable("Terjadi kendala saat menyiapkan koneksi ke server.")
             }
         }
         return EngineResult.Failure(lastError)
@@ -2474,6 +2484,44 @@ class SkyzzEngine(private val context: Context) {
     }
 
     companion object {
+        private val sslLock = Any()
+
+        @Volatile
+        private var cachedSystemSslSocketFactory: Pair<SSLSocketFactory, X509TrustManager>? = null
+
+        private fun getOrBuildSystemSslSocketFactory(): Pair<SSLSocketFactory, X509TrustManager>? {
+            cachedSystemSslSocketFactory?.let { return it }
+            return synchronized(sslLock) {
+                cachedSystemSslSocketFactory?.let { return@synchronized it }
+                val built = runCatching {
+                    val androidStore = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
+                    val systemOnlyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
+                    val aliases = androidStore.aliases()
+                    var count = 0
+                    while (aliases.hasMoreElements()) {
+                        val alias = aliases.nextElement()
+                        if (alias.startsWith("system:", ignoreCase = true)) {
+                            androidStore.getCertificate(alias)?.let { cert ->
+                                systemOnlyStore.setCertificateEntry(alias, cert)
+                                count++
+                            }
+                        }
+                    }
+                    if (count <= 0) return@runCatching null
+                    val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+                    tmf.init(systemOnlyStore)
+                    val tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull() ?: return@runCatching null
+                    val sslCtx = SSLContext.getInstance("TLS")
+                    sslCtx.init(null, arrayOf(tm), SecureRandom())
+                    sslCtx.socketFactory to tm
+                }.getOrNull()
+                if (built != null) {
+                    cachedSystemSslSocketFactory = built
+                }
+                built
+            }
+        }
+
         internal fun deriveDeviceUuidFromAndroidId(
             androidId: String?,
             packageSalt: String = "com.skyzzpediapay.app.id"

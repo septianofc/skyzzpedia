@@ -130,7 +130,9 @@ object TamperAndModDetector {
         "com.saurik.substrate.MS"
     )
 
-    private const val PKG_CACHE_TTL_MS = 20_000L
+    private const val PKG_CACHE_TTL_MS = 30_000L
+    private const val MAPS_CACHE_TTL_MS = 5_000L
+    private const val CA_CACHE_TTL_MS = 30_000L
 
     @Volatile
     private var cachedHookPkgAtMs: Long = 0L
@@ -150,12 +152,51 @@ object TamperAndModDetector {
     @Volatile
     private var cachedStaticSourcePath: String = ""
 
+    @Volatile
+    private var cachedMapsAtMs: Long = 0L
+
+    @Volatile
+    private var cachedMapsResult: MapsScanResult = MapsScanResult()
+
+    @Volatile
+    private var cachedUserCaAtMs: Long = 0L
+
+    @Volatile
+    private var cachedUserCaResult: Boolean = false
+
+    private val rootMapKeywords = listOf("magisk", "zygisk", "shamiko", "riru", "lsposed", "libapatch")
+
     private data class MapsScanResult(
         val hasHookLibrary: Boolean = false,
-        val hasVirtualMapSignature: Boolean = false
+        val hasVirtualMapSignature: Boolean = false,
+        val hasRootMapIndicator: Boolean = false
     )
 
     fun inspect(context: Context): TamperCheckResult {
+        return try {
+            inspectInternal(context)
+        } catch (_: Throwable) {
+            TamperCheckResult(
+                isHookedOrModded = false,
+                isDebuggerAttached = false,
+                isDebuggableBuild = false,
+                isEmulator = false,
+                isVpnActive = false,
+                isProxyActive = false,
+                hasUserCaCert = false,
+                snifferPackage = null,
+                signatureSha256 = getCachedOrReadSignatures(context, "").first,
+                zipSignatureSha256 = "",
+                apkSourcePath = "",
+                tracerPid = 0,
+                isClonedOrVirtual = false,
+                isIdentityMismatch = false,
+                reasons = emptyList()
+            )
+        }
+    }
+
+    private fun inspectInternal(context: Context): TamperCheckResult {
         val reasons = mutableListOf<String>()
         val pm = context.packageManager
 
@@ -409,26 +450,42 @@ object TamperAndModDetector {
         }
     }
 
+    internal fun hasRootIndicatorInProcSelfMapsCached(): Boolean = scanProcSelfMaps().hasRootMapIndicator
+
     private fun scanProcSelfMaps(): MapsScanResult {
-        return runCatching {
+        val now = System.currentTimeMillis()
+        if (cachedMapsAtMs > 0L && (now - cachedMapsAtMs) < MAPS_CACHE_TTL_MS) {
+            return cachedMapsResult
+        }
+        val res = runCatching {
             val f = File("/proc/self/maps")
             if (!f.canRead()) return@runCatching MapsScanResult()
             var hookFound = false
             var virtualFound = false
+            var rootFound = false
             f.bufferedReader().useLines { lines ->
                 for (line in lines) {
-                    val low = line.lowercase()
-                    if (!hookFound && hookLibraryKeywords.any { kw -> low.contains(kw) }) {
+                    if (!hookFound && hookLibraryKeywords.any { kw -> line.contains(kw, ignoreCase = true) }) {
                         hookFound = true
                     }
-                    if (!virtualFound && virtualContainerMapSignatures.any { sig -> low.contains(sig) }) {
+                    if (!virtualFound && virtualContainerMapSignatures.any { sig -> line.contains(sig, ignoreCase = true) }) {
                         virtualFound = true
                     }
-                    if (hookFound && virtualFound) break
+                    if (!rootFound && rootMapKeywords.any { kw -> line.contains(kw, ignoreCase = true) }) {
+                        rootFound = true
+                    }
+                    if (hookFound && virtualFound && rootFound) break
                 }
             }
-            MapsScanResult(hasHookLibrary = hookFound, hasVirtualMapSignature = virtualFound)
+            MapsScanResult(
+                hasHookLibrary = hookFound,
+                hasVirtualMapSignature = virtualFound,
+                hasRootMapIndicator = rootFound
+            )
         }.getOrDefault(MapsScanResult())
+        cachedMapsResult = res
+        cachedMapsAtMs = now
+        return res
     }
 
     fun isVpnTunnelActive(context: Context): Boolean {
@@ -473,7 +530,11 @@ object TamperAndModDetector {
     }
 
     fun hasUserInstalledCaCertificate(): Boolean {
-        return runCatching {
+        val now = System.currentTimeMillis()
+        if (cachedUserCaAtMs > 0L && (now - cachedUserCaAtMs) < CA_CACHE_TTL_MS) {
+            return cachedUserCaResult
+        }
+        val hit = runCatching {
             val ks = KeyStore.getInstance("AndroidCAStore")
             ks.load(null, null)
             val aliases = ks.aliases()
@@ -485,6 +546,9 @@ object TamperAndModDetector {
             }
             false
         }.getOrDefault(false)
+        cachedUserCaResult = hit
+        cachedUserCaAtMs = now
+        return hit
     }
 
     private fun hasXposedOrFridaInStackTrace(): Boolean {

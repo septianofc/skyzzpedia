@@ -55,8 +55,16 @@ class DeviceKeyStoreManager {
         ensureKeyPairInternal(attestationChallenge = null, forceRecreate = false)
         val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         val entry = ks.getEntry(KEY_ALIAS, null) as? KeyStore.PrivateKeyEntry
+        if (entry != null) {
+            val firstTry = runCatching { signWithPrivateKey(entry.privateKey, payloadBytes) }.getOrNull()
+            if (!firstTry.isNullOrBlank()) return@synchronized firstTry
+        }
+        // Recover cleanly if hardware-backed entry was invalidated by OS/TEE state
+        ensureKeyPairInternal(attestationChallenge = null, forceRecreate = true)
+        val reloaded = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val freshEntry = reloaded.getEntry(KEY_ALIAS, null) as? KeyStore.PrivateKeyEntry
             ?: throw IllegalStateException("Kunci perangkat tidak tersedia di Keystore")
-        signWithPrivateKey(entry.privateKey, payloadBytes)
+        signWithPrivateKey(freshEntry.privateKey, payloadBytes)
     }
 
     fun clearKeyPair(): Unit = synchronized(lock) {

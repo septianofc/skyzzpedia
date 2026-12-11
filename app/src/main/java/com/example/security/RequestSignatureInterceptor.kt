@@ -38,10 +38,10 @@ class RequestSignatureInterceptor(
             cleanPath == ShieldVault.pathDeviceKeyRegister()
 
         if (!skipPreRegister) {
-            attestationClient.ensureRegisteredBlocking()
+            runCatching { attestationClient.ensureRegisteredBlocking() }
         }
 
-        val signedRequest = signRequest(original, cleanPath, rawQuery)
+        val signedRequest = runCatching { signRequest(original, cleanPath, rawQuery) }.getOrDefault(original)
         val response = chain.proceed(signedRequest)
 
         if (response.code == 428 && !skipPreRegister) {
@@ -50,8 +50,9 @@ class RequestSignatureInterceptor(
                 errBody.contains("DEVICE_KEY_REVOKED", ignoreCase = true)
             ) {
                 response.close()
-                if (attestationClient.forceRegisterBlocking()) {
-                    val resigned = signRequest(original, cleanPath, rawQuery)
+                val reRegistered = runCatching { attestationClient.forceRegisterBlocking() }.getOrDefault(false)
+                if (reRegistered) {
+                    val resigned = runCatching { signRequest(original, cleanPath, rawQuery) }.getOrDefault(original)
                     return chain.proceed(resigned)
                 }
             }

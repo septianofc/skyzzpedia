@@ -61,22 +61,53 @@ object SecurityAuditor {
         "signature_spoofed"
     )
 
+    private val collectLock = Any()
+
     @Volatile
     private var cachedReport: SecurityAuditReport? = null
 
     @Volatile
     private var cachedAtMs: Long = 0L
 
-    fun collectCached(context: Context, maxAgeMs: Long = 4_000L): SecurityAuditReport {
+    fun collectCached(context: Context, maxAgeMs: Long = 15_000L): SecurityAuditReport {
         val now = System.currentTimeMillis()
         val snap = cachedReport
         if (snap != null && (now - cachedAtMs) <= maxAgeMs) {
             return snap
         }
-        return collect(context)
+        return synchronized(collectLock) {
+            val afterWait = cachedReport
+            if (afterWait != null && (System.currentTimeMillis() - cachedAtMs) <= maxAgeMs) {
+                afterWait
+            } else {
+                collect(context)
+            }
+        }
     }
 
     fun collect(context: Context): SecurityAuditReport {
+        return try {
+            collectInternal(context)
+        } catch (_: Throwable) {
+            val fallback = SecurityAuditReport(
+                flags = emptyList(),
+                violations = emptyList(),
+                signatureSha256 = "",
+                zipSignatureSha256 = "",
+                apkSourcePath = "",
+                tracerPid = 0,
+                installerPackage = "",
+                playIntegrityToken = "",
+                playIntegrityChallenge = "",
+                playIntegrityRequestHash = "",
+                deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(90),
+                osVersion = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+            )
+            cachedReport ?: fallback
+        }
+    }
+
+    private fun collectInternal(context: Context): SecurityAuditReport {
         val flags = mutableListOf<String>()
         val violations = mutableListOf<SecurityViolation>()
 
@@ -268,8 +299,10 @@ object SecurityAuditor {
             deviceModel = model,
             osVersion = osVer
         )
-        cachedReport = report
-        cachedAtMs = System.currentTimeMillis()
+        synchronized(collectLock) {
+            cachedReport = report
+            cachedAtMs = System.currentTimeMillis()
+        }
         return report
     }
 

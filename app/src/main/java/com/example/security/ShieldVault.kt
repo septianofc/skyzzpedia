@@ -21,6 +21,7 @@ object ShieldVault {
     private const val AKS_PROVIDER = "AndroidKeyStore"
     private const val AKS_VAULT_ALIAS = "skyzz_vault_aes_v1"
     private const val AKS_PREFIX = "aks1:"
+    private val aksLock = Any()
 
     private val kA = intArrayOf(0x5A, 0xA3, 0x19, 0xC7, 0x4E, 0x92, 0x6B, 0xF1)
     private val kB = intArrayOf(0x3D, 0x84, 0xE2, 0x51, 0x79, 0x0B, 0xC4, 0x66)
@@ -194,12 +195,12 @@ object ShieldVault {
         return unseal(cipherText, deviceSalt)
     }
 
-    private fun getExistingKeyStoreAesKey(): SecretKey? {
+    private fun getExistingKeyStoreAesKey(): SecretKey? = synchronized(aksLock) {
         val ks = KeyStore.getInstance(AKS_PROVIDER).apply { load(null) }
         return (ks.getKey(AKS_VAULT_ALIAS, null) as? SecretKey)
     }
 
-    private fun getOrCreateKeyStoreAesKey(): SecretKey? {
+    private fun getOrCreateKeyStoreAesKey(): SecretKey? = synchronized(aksLock) {
         getExistingKeyStoreAesKey()?.let { return it }
         val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, AKS_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
@@ -212,6 +213,20 @@ object ShieldVault {
             .build()
         kg.init(spec)
         return kg.generateKey()
+    }
+
+    fun sanitizeHttpHeaderValue(value: String, maxLen: Int = 240): String {
+        if (value.isEmpty()) return ""
+        val sb = StringBuilder(minOf(value.length, maxLen))
+        for (ch in value) {
+            if (sb.length >= maxLen) break
+            if (ch in '\u0020'..'\u007E') {
+                sb.append(ch)
+            } else if (ch == '\t') {
+                sb.append(' ')
+            }
+        }
+        return sb.toString().trim()
     }
 
     /**

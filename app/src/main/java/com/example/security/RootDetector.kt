@@ -78,6 +78,14 @@ object RootDetector {
     private var cachedRootPkgName: String? = null
 
     fun inspect(context: Context): RootCheckResult {
+        return try {
+            inspectInternal(context)
+        } catch (_: Throwable) {
+            RootCheckResult(isRooted = false, reasons = emptyList())
+        }
+    }
+
+    private fun inspectInternal(context: Context): RootCheckResult {
         val reasons = mutableListOf<String>()
 
         val tags = Build.TAGS
@@ -176,8 +184,7 @@ object RootDetector {
                 if (!f.canRead()) return@runCatching false
                 f.bufferedReader().useLines { lines ->
                     lines.any { line ->
-                        val low = line.lowercase()
-                        keywords.any { kw -> low.contains(kw) }
+                        keywords.any { kw -> line.contains(kw, ignoreCase = true) }
                     }
                 }
             }.getOrDefault(false)
@@ -187,16 +194,6 @@ object RootDetector {
     }
 
     private fun hasZygiskOrRootInMaps(): Boolean {
-        val keywords = listOf("magisk", "zygisk", "shamiko", "riru", "lsposed", "libapatch")
-        return runCatching {
-            val maps = File("/proc/self/maps")
-            if (!maps.canRead()) return@runCatching false
-            maps.bufferedReader().useLines { lines ->
-                lines.any { line ->
-                    val low = line.lowercase()
-                    keywords.any { kw -> low.contains(kw) }
-                }
-            }
-        }.getOrDefault(false)
+        return TamperAndModDetector.hasRootIndicatorInProcSelfMapsCached()
     }
 }

@@ -19,6 +19,19 @@ data class DeveloperModeCheckResult(
 object DeveloperModeDetector {
 
     fun inspect(context: Context): DeveloperModeCheckResult {
+        return try {
+            inspectInternal(context)
+        } catch (_: Throwable) {
+            DeveloperModeCheckResult(
+                developerOptionsEnabled = false,
+                adbEnabled = false,
+                wirelessAdbEnabled = false,
+                reasons = emptyList()
+            )
+        }
+    }
+
+    private fun inspectInternal(context: Context): DeveloperModeCheckResult {
         val resolver = context.contentResolver
         val reasons = mutableListOf<String>()
 

@@ -362,7 +362,9 @@ fun FullCustomWebView(
             val wv = view as? WebView ?: return@AndroidView
             if (wv.tag != wrappedHtml.hashCode()) {
                 wv.tag = wrappedHtml.hashCode()
-                wv.loadDataWithBaseURL(baseUrl, wrappedHtml, "text/html", "UTF-8", null)
+                runCatching {
+                    wv.loadDataWithBaseURL(baseUrl, wrappedHtml, "text/html", "UTF-8", null)
+                }
             }
         }
     )
