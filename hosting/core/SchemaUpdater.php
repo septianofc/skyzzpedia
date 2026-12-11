@@ -116,12 +116,34 @@ class SchemaUpdater
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
                 FOREIGN KEY (membership_id) REFERENCES memberships(id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            "CREATE TABLE IF NOT EXISTS device_keys (
+                id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                device_uuid VARCHAR(100) NOT NULL,
+                key_id CHAR(32) NOT NULL,
+                algorithm VARCHAR(40) NOT NULL DEFAULT 'ECDSA_P256_SHA256',
+                public_key_pem TEXT NOT NULL,
+                public_key_spki_sha256 CHAR(64) NOT NULL,
+                attestation_level ENUM('none','software','tee','strongbox') NOT NULL DEFAULT 'none',
+                hardware_backed TINYINT(1) NOT NULL DEFAULT 0,
+                attestation_summary_json TEXT DEFAULT NULL,
+                status ENUM('active','revoked') NOT NULL DEFAULT 'active',
+                last_used_at DATETIME DEFAULT NULL,
+                last_ip VARCHAR(45) DEFAULT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_dev_key (device_uuid, key_id),
+                INDEX idx_dev_key_status (device_uuid, status)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
         ];
         foreach ($tables as $ddl) {
             try {
                 $pdo->exec($ddl);
             } catch (Throwable) {
             }
+        }
+        try {
+            $pdo->exec("INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALUES ('require_device_key_signing', '1', 'security')");
+        } catch (Throwable) {
         }
     }
 }

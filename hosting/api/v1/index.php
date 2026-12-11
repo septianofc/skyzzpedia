@@ -31,7 +31,12 @@ require_once __DIR__ . '/../../core/MotazrPayService.php';
 require_once __DIR__ . '/../../core/IpAccessControl.php';
 require_once __DIR__ . '/../../core/CaptchaChallengeStore.php';
 require_once __DIR__ . '/../../core/BotShield.php';
+require_once __DIR__ . '/../../core/security/DeviceKeyRepository.php';
+require_once __DIR__ . '/../../core/security/KeyAttestationParser.php';
+require_once __DIR__ . '/../../core/security/ChallengeVerifier.php';
+require_once __DIR__ . '/../../core/security/RequestSignatureVerifier.php';
 require_once __DIR__ . '/controllers/AppController.php';
+require_once __DIR__ . '/controllers/DeviceSecurityController.php';
 require_once __DIR__ . '/controllers/AuthController.php';
 require_once __DIR__ . '/controllers/OtpController.php';
 require_once __DIR__ . '/controllers/SubscriptionController.php';
@@ -113,6 +118,9 @@ try {
     // Google reCAPTCHA v3 protection across all non-auth GET & POST forms when enabled
     BotShield::enforceRecaptchaAllForms($pdo, $method, $route);
 
+    // Per-request AndroidKeyStore ECDSA-P256 cryptographic signature & nonce/body integrity enforcement
+    RequestSignatureVerifier::enforce($pdo, $method, $route);
+
     // 1. Dynamic App Health, Config, Captcha, Custom Pages, Payment Methods, Notifications & Device/FCM Registration
     if ($method === 'GET'  && $route === '/app/health') AppController::health($pdo);
     if ($method === 'GET'  && $route === '/app/config') AppController::config($pdo);
@@ -120,6 +128,8 @@ try {
     if ($method === 'POST' && $route === '/captcha/turnstile-verify') CaptchaController::verifyTurnstile($pdo);
     if ($method === 'POST' && $route === '/captcha/recaptcha-verify') CaptchaController::verifyRecaptcha($pdo);
     if ($method === 'GET'  && $route === '/security/challenge') AppController::securityChallenge($pdo);
+    if ($method === 'POST' && $route === '/device/key/register') DeviceSecurityController::register($pdo);
+    if ($method === 'GET'  && $route === '/device/key/status') DeviceSecurityController::status($pdo);
     if ($method === 'GET'  && preg_match('#^/pages/([a-zA-Z0-9_-]+)$#', $route, $m)) AppController::getPage($pdo, $m[1]);
     if ($method === 'GET'  && $route === '/payment-methods') AppController::paymentMethods($pdo);
     if ($method === 'GET'  && $route === '/notifications/pending') AppController::pendingNotifications($pdo);

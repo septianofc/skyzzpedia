@@ -340,8 +340,13 @@ class Security
             $signals['identity_mismatch'] = true;
         }
 
-        // 2. Dual APK Certificate Validation & Anti-Spoof Cross-Check (PackageManager vs ZIP direct read)
-        $certStatus = 'unchecked';
+        // 2. APK Signing Certificate Telemetry & Anti-Spoof Cross-Check (PackageManager vs ZIP direct read)
+        // Note: Static public APK certificate hashes are non-secret telemetry only; primary app authenticity
+        // is enforced via AndroidKeyStore ECDSA request signing + Challenge-Response + Play Integrity.
+        $deviceKeySummary = class_exists('RequestSignatureVerifier')
+            ? RequestSignatureVerifier::summary()
+            : ['verified' => false, 'key_id' => '', 'attestation_level' => 'none'];
+        $certStatus = 'telemetry_unchecked';
         if ($apkSig !== '' && $zipSig !== '' && !hash_equals($apkSig, $zipSig)) {
             $signals['signature_spoofed'] = true;
             $certStatus = 'spoofed';
@@ -352,8 +357,8 @@ class Security
 
         if (!empty($expectedList)) {
             if ($apkSig === '' && $zipSig === '') {
-                $signals['signature_missing'] = true;
-                $certStatus = 'missing';
+                // Do not block purely on missing static cert header when Keystore ECDSA request signing succeeded
+                $certStatus = !empty($deviceKeySummary['verified']) ? 'telemetry_missing_key_ok' : 'missing';
             } else {
                 $pmMatch = $apkSig !== '' && in_array($apkSig, $expectedList, true);
                 $zipMatch = $zipSig === '' || in_array($zipSig, $expectedList, true);
@@ -361,10 +366,10 @@ class Security
                     $signals['signature_mismatch'] = true;
                     $certStatus = 'mismatch';
                 } elseif ($certStatus !== 'spoofed') {
-                    $certStatus = 'matched';
+                    $certStatus = 'matched_telemetry';
                 }
             }
-        } elseif ($certStatus === 'unchecked' && $apkSig !== '' && $zipSig !== '' && hash_equals($apkSig, $zipSig)) {
+        } elseif ($certStatus === 'telemetry_unchecked' && $apkSig !== '' && $zipSig !== '' && hash_equals($apkSig, $zipSig)) {
             $certStatus = 'self_consistent';
         }
 
@@ -450,6 +455,10 @@ class Security
                 'flags' => $flags,
                 'installer' => $headers['installer_package'] ?? '',
                 'has_play_integrity' => !empty($headers['integrity_token']),
+                'device_key_verified' => !empty($deviceKeySummary['verified']),
+                'device_key_id' => $deviceKeySummary['key_id'] ?? '',
+                'device_attestation_level' => $deviceKeySummary['attestation_level'] ?? 'none',
+                'cert_telemetry_only' => true,
                 'score_breakdown' => $assessment['score_breakdown'] ?? [],
                 'app_version' => $headers['app_version'] ?? '',
             ]);
@@ -495,6 +504,8 @@ class Security
             'triggers' => $triggerKeys,
             'score_breakdown' => $assessment['score_breakdown'] ?? [],
             'cert_status' => $certStatus,
+            'cert_telemetry_only' => true,
+            'device_key_auth' => $deviceKeySummary,
             'integrity_verdict' => $integrityVerdict,
             'warning' => $msg !== '' ? $msg : null,
             'message' => $msg,

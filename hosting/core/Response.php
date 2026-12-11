@@ -7,6 +7,8 @@ declare(strict_types=1);
  */
 class Response
 {
+    private static ?string $cachedRawBody = null;
+
     public static function sendCorsHeaders(array $allowedOrigins = []): void
     {
         $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
@@ -16,7 +18,7 @@ class Response
             header('Access-Control-Allow-Credentials: true');
         }
         header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        header('Access-Control-Allow-Headers: Content-Type, Authorization, X-App-Id, X-App-Package, X-App-Name, X-App-Version, X-App-Version-Code, X-App-Cache-Id, X-Device-Uuid, X-Device-Model, X-Os-Version, X-App-Signature, X-Cert-Zip-Sha256, X-App-Source-Path, X-Tracer-Pid, X-Security-Flags, X-Installer-Package, X-Play-Integrity-Token, X-Integrity-Challenge, X-Integrity-Request-Hash, X-Idempotency-Key, X-CSRF-Token, X-Request-Timestamp, X-Request-Nonce, X-Recaptcha-Token, X-Recaptcha-Pass, X-Turnstile-Token, X-Gate-Ticket, X-Open-Api-Token, X-Closed-Api-Token');
+        header('Access-Control-Allow-Headers: Content-Type, Authorization, X-App-Id, X-App-Package, X-App-Name, X-App-Version, X-App-Version-Code, X-App-Cache-Id, X-Device-Uuid, X-Device-Key-Id, X-Device-Model, X-Os-Version, X-App-Signature, X-Cert-Zip-Sha256, X-App-Source-Path, X-Tracer-Pid, X-Security-Flags, X-Installer-Package, X-Play-Integrity-Token, X-Integrity-Challenge, X-Integrity-Request-Hash, X-Idempotency-Key, X-CSRF-Token, X-Request-Timestamp, X-Request-Nonce, X-Body-Sha256, X-Request-Signature, X-Key-Challenge, X-Key-Challenge-Signature, X-Recaptcha-Token, X-Recaptcha-Pass, X-Turnstile-Token, X-Gate-Ticket, X-Open-Api-Token, X-Closed-Api-Token');
         header('Content-Type: application/json; charset=utf-8');
         header('X-Content-Type-Options: nosniff');
     }
@@ -60,10 +62,19 @@ class Response
         exit;
     }
 
+    public static function rawBody(): string
+    {
+        if (self::$cachedRawBody === null) {
+            $raw = file_get_contents('php://input');
+            self::$cachedRawBody = ($raw === false) ? '' : $raw;
+        }
+        return self::$cachedRawBody;
+    }
+
     public static function jsonBody(): array
     {
-        $raw = file_get_contents('php://input');
-        if ($raw === false || trim($raw) === '') {
+        $raw = self::rawBody();
+        if (trim($raw) === '') {
             return [];
         }
         $decoded = json_decode($raw, true);

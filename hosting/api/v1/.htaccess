@@ -24,6 +24,16 @@ Options -Indexes -MultiViews
     RewriteRule .* - [E=HTTP_X_CLOSED_API_TOKEN:%{HTTP:X-Closed-Api-Token}]
     RewriteCond %{HTTP:X-Device-Uuid} .
     RewriteRule .* - [E=HTTP_X_DEVICE_UUID:%{HTTP:X-Device-Uuid}]
+    RewriteCond %{HTTP:X-Device-Key-Id} .
+    RewriteRule .* - [E=HTTP_X_DEVICE_KEY_ID:%{HTTP:X-Device-Key-Id}]
+    RewriteCond %{HTTP:X-Body-Sha256} .
+    RewriteRule .* - [E=HTTP_X_BODY_SHA256:%{HTTP:X-Body-Sha256}]
+    RewriteCond %{HTTP:X-Request-Signature} .
+    RewriteRule .* - [E=HTTP_X_REQUEST_SIGNATURE:%{HTTP:X-Request-Signature}]
+    RewriteCond %{HTTP:X-Key-Challenge} .
+    RewriteRule .* - [E=HTTP_X_KEY_CHALLENGE:%{HTTP:X-Key-Challenge}]
+    RewriteCond %{HTTP:X-Key-Challenge-Signature} .
+    RewriteRule .* - [E=HTTP_X_KEY_CHALLENGE_SIGNATURE:%{HTTP:X-Key-Challenge-Signature}]
     RewriteCond %{HTTP:X-Play-Integrity-Token} .
     RewriteRule .* - [E=HTTP_X_PLAY_INTEGRITY_TOKEN:%{HTTP:X-Play-Integrity-Token}]
     RewriteCond %{HTTP:X-Motazr-Signature} .

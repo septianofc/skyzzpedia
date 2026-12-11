@@ -11,7 +11,10 @@ import android.os.Build
 import android.provider.Settings
 import com.example.BuildConfig
 import com.example.SkyzzApplication
+import com.example.security.DeviceAttestationClient
+import com.example.security.DeviceKeyStoreManager
 import com.example.security.PlayIntegrityModule
+import com.example.security.RequestSignatureInterceptor
 import com.example.security.ShieldVault
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
@@ -245,9 +248,26 @@ class SkyzzEngine(private val context: Context) {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val cancelLock = Mutex()
 
-    private val httpClient: OkHttpClient = buildHardenedHttpClient()
+    private val deviceKeyStoreManager = DeviceKeyStoreManager()
+    private val baseHttpClient: OkHttpClient = buildHardenedHttpClientBuilder().build()
+    private val deviceAttestationClient = DeviceAttestationClient(
+        context = context,
+        baseHttpClient = baseHttpClient,
+        keyStoreManager = deviceKeyStoreManager,
+        deviceUuidProvider = ::getDeviceUuid,
+        appMetaHeaderProvider = ::buildAppMetaHeaders
+    )
+    private val httpClient: OkHttpClient = baseHttpClient.newBuilder()
+        .addInterceptor(
+            RequestSignatureInterceptor(
+                keyStoreManager = deviceKeyStoreManager,
+                attestationClient = deviceAttestationClient,
+                deviceUuidProvider = ::getDeviceUuid
+            )
+        )
+        .build()
 
-    private fun buildHardenedHttpClient(): OkHttpClient {
+    private fun buildHardenedHttpClientBuilder(): OkHttpClient.Builder {
         val builder = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -282,7 +302,7 @@ class SkyzzEngine(private val context: Context) {
                 }
             }
         }
-        return builder.build()
+        return builder
     }
 
     fun checkSecurityPreFlight(): ConnectionError.SecurityRejected? {
@@ -546,37 +566,39 @@ class SkyzzEngine(private val context: Context) {
         return hasTransport && hasInternet && validated
     }
 
+    private fun buildAppMetaHeaders(): Map<String, String> {
+        val audit = SecurityAuditor.collect(context)
+        return mapOf(
+            "X-App-Name" to BuildConfig.SKYZZ_APP_NAME,
+            "X-App-Id" to BuildConfig.SKYZZ_APP_ID,
+            "X-App-Package" to BuildConfig.APPLICATION_ID,
+            "X-App-Version" to BuildConfig.VERSION_NAME,
+            "X-App-Version-Code" to BuildConfig.VERSION_CODE.toString(),
+            "X-App-Cache-Id" to getCacheId(),
+            "X-Device-Uuid" to getDeviceUuid(),
+            "X-Device-Model" to audit.deviceModel,
+            "X-Os-Version" to audit.osVersion,
+            "X-App-Signature" to audit.signatureSha256,
+            "X-Cert-Zip-Sha256" to audit.zipSignatureSha256,
+            "X-App-Source-Path" to audit.apkSourcePath,
+            "X-Tracer-Pid" to audit.tracerPid.toString(),
+            "X-Security-Flags" to audit.flagsHeader,
+            "X-Installer-Package" to audit.installerPackage
+        )
+    }
+
     private fun applySecurityHeaders(
         builder: Request.Builder,
         cleanPath: String,
         method: String,
         extraHeaders: Map<String, String> = emptyMap()
     ): Request.Builder {
-        val audit = SecurityAuditor.collect(context)
-        val ts = (System.currentTimeMillis() / 1000L).toString()
-        val nonce = UUID.randomUUID().toString().replace("-", "").take(16)
+        builder.header("Accept", "application/json")
+        buildAppMetaHeaders().forEach { (k, v) -> builder.header(k, v) }
         builder
-            .header("Accept", "application/json")
-            .header("X-App-Name", BuildConfig.SKYZZ_APP_NAME)
-            .header("X-App-Id", BuildConfig.SKYZZ_APP_ID)
-            .header("X-App-Package", BuildConfig.APPLICATION_ID)
-            .header("X-App-Version", BuildConfig.VERSION_NAME)
-            .header("X-App-Version-Code", BuildConfig.VERSION_CODE.toString())
-            .header("X-App-Cache-Id", getCacheId())
-            .header("X-Device-Uuid", getDeviceUuid())
-            .header("X-Device-Model", audit.deviceModel)
-            .header("X-Os-Version", audit.osVersion)
-            .header("X-App-Signature", audit.signatureSha256)
-            .header("X-Cert-Zip-Sha256", audit.zipSignatureSha256)
-            .header("X-App-Source-Path", audit.apkSourcePath)
-            .header("X-Tracer-Pid", audit.tracerPid.toString())
-            .header("X-Security-Flags", audit.flagsHeader)
-            .header("X-Installer-Package", audit.installerPackage)
             .header("X-Play-Integrity-Token", PlayIntegrityModule.getLastToken())
             .header("X-Integrity-Challenge", PlayIntegrityModule.getLastChallenge())
             .header("X-Integrity-Request-Hash", PlayIntegrityModule.getLastRequestHash())
-            .header("X-Request-Timestamp", ts)
-            .header("X-Request-Nonce", nonce)
 
         val token = getAccessToken()
         if (token.isNotBlank()) {
@@ -774,6 +796,7 @@ class SkyzzEngine(private val context: Context) {
      */
     suspend fun runBackgroundTelemetryAndNotifications() = withContext(Dispatchers.IO) {
         if (!isInternetAvailable()) return@withContext
+        runCatching { deviceAttestationClient.ensureRegisteredBlocking() }
         val savedProjectNum = prefs.getLong("play_integrity_project_number", 0L)
         if (savedProjectNum > 0L) {
             val challenge = fetchSecurityChallenge("telemetry")

@@ -462,4 +462,54 @@ class SecurityPolicyUnitTest {
         assertTrue(configured.googleLoginEnabled)
         assertEquals("1234567890-abcdef.apps.googleusercontent.com", configured.googleWebClientId)
     }
+
+    @Test
+    fun shieldVault_deviceKeyPathsDecodeAccurately() {
+        assertEquals("/device/key/register", ShieldVault.pathDeviceKeyRegister())
+        assertEquals("/device/key/status", ShieldVault.pathDeviceKeyStatus())
+    }
+
+    @Test
+    fun canonicalPayloadBuilder_normalizesPathsHashesBodiesAndBuildsCanonicalStrings() {
+        val builder = com.example.security.CanonicalPayloadBuilder
+
+        assertEquals("/app/config", builder.normalizeApiPath("/api/v1/app/config"))
+        assertEquals("/transactions", builder.normalizeApiPath("/api/v1/index.php/transactions/"))
+        assertEquals("/", builder.normalizeApiPath("/api/v1/"))
+
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            builder.computeBodySha256(null, null)
+        )
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            builder.computeBodySha256(ByteArray(0), "application/json")
+        )
+        assertEquals(
+            "MULTIPART_FORM",
+            builder.computeBodySha256(byteArrayOf(1, 2, 3), "multipart/form-data; boundary=abc")
+        )
+
+        val jsonSha = builder.computeBodySha256("""{"amount":50000}""".toByteArray(), "application/json; charset=utf-8")
+        assertEquals(64, jsonSha.length)
+        assertEquals(jsonSha, builder.sha256Hex("""{"amount":50000}""".toByteArray()))
+
+        val canonicalGet = builder.buildCanonicalString(
+            method = "get",
+            cleanApiPath = "/transactions",
+            rawQuery = "?status=pending&q=pulsa",
+            timestampSec = "1765432100",
+            nonce = "nonce12345678",
+            deviceUuid = "AND-001",
+            keyId = "deadbeef01234567deadbeef01234567",
+            bodySha256 = builder.EMPTY_BODY_SHA256
+        )
+        assertEquals(
+            "GET\n/transactions\nstatus=pending&q=pulsa\n1765432100\nnonce12345678\nAND-001\ndeadbeef01234567deadbeef01234567\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            canonicalGet
+        )
+
+        val proof = builder.buildChallengeProofPayload("chal99", "AND-001", "kid01")
+        assertEquals("chal99|AND-001|kid01", proof)
+    }
 }
