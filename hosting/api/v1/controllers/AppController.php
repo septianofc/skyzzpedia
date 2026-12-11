@@ -176,6 +176,7 @@ class AppController
                 'guest_checkout_enabled' => false,
                 'registration_enabled' => ($settings['registration_enabled'] ?? '1') === '1',
                 'google_login_enabled' => ($settings['google_login_enabled'] ?? '1') === '1',
+                'google_web_client_id' => trim((string)($settings['google_web_client_id'] ?? '')),
                 'pin_app_enabled' => ($settings['pin_app_enabled'] ?? '1') === '1',
                 'pin_trx_enabled' => ($settings['pin_trx_enabled'] ?? '1') === '1',
                 'biometric_enabled' => ($settings['biometric_enabled'] ?? '1') === '1',

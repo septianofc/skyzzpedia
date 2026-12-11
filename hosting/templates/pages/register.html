@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="stylesheet" href="/assets/css/ios-tokens.css">
+<style>
+  body{margin:0;padding:18px;font-family:var(--ios-font);background:var(--ios-bg);color:var(--ios-ink)}
+  .wrap{max-width:440px;margin:0 auto}
+  .card{background:var(--ios-surface);border:0.5px solid var(--ios-border);border-radius:20px;padding:22px}
+  .inp{width:100%;height:48px;padding:0 14px;border:0.5px solid var(--ios-border);border-radius:12px;background:var(--ios-bg);color:var(--ios-ink);font:inherit;font-size:15px;margin:0 0 10px;outline:none}
+  .btn{width:100%;height:48px;border:none;border-radius:14px;background:var(--ios-primary);color:#fff;font-weight:700;font-size:15px;cursor:pointer}
+  .btn-google{display:none;width:100%;height:48px;margin-top:10px;border:0.5px solid var(--ios-border);border-radius:14px;background:var(--ios-bg);color:var(--ios-ink);font-weight:700;font-size:14px;cursor:pointer;align-items:center;justify-content:center;gap:8px}
+  .cf-box{display:none;border:0.5px solid var(--ios-border);border-radius:14px;padding:10px;margin:4px 0 14px;background:var(--ios-bg)}
+  iframe#cfFrame{width:100%;height:82px;border:0;display:block}
+</style>
+</head>
+<body>
+  <div class="wrap"><div class="card">
+    <h2 style="margin:0 0 4px;font-size:22px">Daftar Member Baru</h2>
+    <p style="margin:0 0 18px;font-size:13px;color:var(--ios-muted)">Buat akun {{nama_aplikasi}} dengan aman.</p>
+    <input id="fn" class="inp" placeholder="Nama Lengkap">
+    <input id="em" class="inp" placeholder="Email Aktif">
+    <input id="ph" class="inp" placeholder="Nomor WhatsApp">
+    <input id="pw" type="password" class="inp" placeholder="Kata Sandi (min. 6 karakter)">
+    <input id="rf" class="inp" placeholder="Kode Referral (Opsional)">
+    <div id="cfWrap" class="cf-box"><iframe id="cfFrame" title="Verifikasi Keamanan"></iframe></div>
+    <button class="btn" onclick="doReg()">Daftar Sekarang</button>
+    <button id="btnGoogleReg" type="button" class="btn-google" onclick="doGoogleReg()"><span>G</span><span>Daftar Cepat dengan Google</span></button>
+    <div id="err" style="color:var(--ios-danger);font-size:13px;margin-top:10px;min-height:18px"></div>
+  </div></div>
+<script src="/assets/js/skyzz-bridge.js"></script>
+<script src="/assets/js/skyzz-recaptcha.js"></script>
+<script src="/assets/js/skyzz-auth.js"></script>
+<script>
+  var feat = window.SKYZZ_FEATURES || {};
+  var gate = SkyzzAuthGate.bind({
+    purpose: 'register',
+    onVerified: function () { document.getElementById('err').textContent = ''; },
+    onDisabled: function () { document.getElementById('cfWrap').style.display = 'none'; }
+  });
+  if (feat.turnstile_enabled) {
+    var base = feat.turnstile_gate_url || '{{url_website}}/turnstile-gate/?mode=widget&purpose=register';
+    document.getElementById('cfWrap').style.display = 'block';
+    document.getElementById('cfFrame').src = base + (base.indexOf('?') > -1 ? '&' : '?') + 'mode=widget&purpose=register';
+  }
+  if (feat.google_login_enabled && feat.google_web_client_id && window.Skyzz && typeof window.Skyzz.signInWithGoogle === 'function') {
+    document.getElementById('btnGoogleReg').style.display = 'flex';
+  }
+  async function doGoogleReg() {
+    var r = await SkyzzBridge.signInWithGoogle();
+    if (r.success) { SkyzzBridge.toast('Akun Google terhubung!'); SkyzzBridge.switchTab('beranda'); }
+    else { document.getElementById('err').textContent = r.message || 'Gagal daftar dengan Google'; }
+  }
+  async function doReg() {
+    var err = document.getElementById('err'); err.textContent = '';
+    var st = gate.getState();
+    if (feat.turnstile_enabled && !st.gateTicket && !st.cfToken) { err.textContent = 'Selesaikan verifikasi keamanan.'; return; }
+    var rc = feat.recaptcha_v3_enabled ? await SkyzzRecaptchaHelper.execute('register') : '';
+    var r = await SkyzzBridge.post('/auth/register', {
+      full_name: document.getElementById('fn').value.trim(),
+      email: document.getElementById('em').value.trim(),
+      phone: document.getElementById('ph').value.trim(),
+      password: document.getElementById('pw').value,
+      referral_code: document.getElementById('rf').value.trim(),
+      cf_turnstile_response: st.cfToken,
+      gate_ticket: st.gateTicket,
+      recaptcha_v3_token: rc
+    });
+    if (r.success) { SkyzzBridge.toast('Pendaftaran berhasil!'); SkyzzBridge.switchTab('beranda'); }
+    else { err.textContent = r.message || 'Pendaftaran gagal'; gate.reset(document.getElementById('cfFrame')); }
+  }
+</script>
+</body>
+</html>

@@ -123,7 +123,12 @@ if ($path === '.well-known/assetlinks.json') {
     exit;
 }
 
-// 1b. /turnstile-gate, /auth-gate, /turnstile-widget, or Admin custom turnstile_gate_slug
+// 1b. /turnstile-gate/cek, /turnstile-gate, /auth-gate, /turnstile-widget, or Admin custom turnstile_gate_slug
+if (str_starts_with($path, 'turnstile-gate/')) {
+    require __DIR__ . '/turnstile-gate/index.php';
+    exit;
+}
+
 $customGateSlug = strtolower(preg_replace('/[^a-z0-9_-]/', '', (string)($settings['turnstile_gate_slug'] ?? 'turnstile-gate')) ?: 'turnstile-gate');
 if ($path === 'turnstile-gate' || $path === 'auth-gate' || $path === $customGateSlug) {
     require __DIR__ . '/turnstile-gate.php';
@@ -305,5 +310,10 @@ if ((int)$page['requires_login'] === 1) {
     exit;
 }
 
-echo PageRenderer::render($pdo, $app, $page, null);
+$rendered = PageRenderer::render($pdo, $app, $page, null);
+if (($rendered['page_mode'] ?? '') === 'webview_url' && !empty($rendered['external_url'])) {
+    header('Location: ' . $rendered['external_url']);
+    exit;
+}
+echo (string)($rendered['rendered_html'] ?? '');
 

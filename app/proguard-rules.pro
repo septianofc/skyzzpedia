@@ -32,11 +32,15 @@
 -keep class com.example.MainActivity
 -keep class com.example.core.SkyzzFirebaseMessagingService
 
-# Keep Firebase Cloud Messaging & Google Play Integrity runtime hooks
+# Keep Firebase Cloud Messaging, Play Integrity & Credential Manager runtime hooks
 -keep class com.google.firebase.messaging.** { *; }
 -dontwarn com.google.firebase.**
 -keep class com.google.android.play.core.integrity.** { *; }
 -dontwarn com.google.android.play.core.**
+-keep class androidx.credentials.** { *; }
+-dontwarn androidx.credentials.**
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-dontwarn com.google.android.libraries.identity.googleid.**
 
 # OkHttp / Okio / Conscrypt optional warnings
 -dontwarn okhttp3.**

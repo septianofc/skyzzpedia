@@ -6,13 +6,14 @@
   const { el, pill, statusPill, toast, api, registerRenderer, fieldInput, fieldSelect, fieldCheck, formToObj, makeTable, refreshData } = A;
 
   const NOTIF_EVENTS = [
-    ['notif_event_topup_created', 'Top Up Dibuat (Pending)'],
-    ['notif_event_topup_paid', 'Top Up Berhasil Masuk Saldo'],
-    ['notif_event_trx_created', 'Transaksi PPOB Dibuat'],
+    ['notif_event_topup_created', 'Top Up Dibuat'],
+    ['notif_event_topup_pending', 'Top Up Menunggu Verifikasi'],
+    ['notif_event_topup_success', 'Top Up Berhasil Masuk Saldo'],
+    ['notif_event_topup_failed', 'Top Up Gagal / Dibatalkan'],
+    ['notif_event_trx_pending', 'Transaksi PPOB Diproses / Pending'],
     ['notif_event_trx_success', 'Transaksi PPOB Sukses'],
     ['notif_event_trx_failed', 'Transaksi PPOB Gagal / Refund'],
-    ['notif_event_qris_paid', 'Bayar QRIS Saldo Sukses'],
-    ['notif_event_qris_failed', 'Bayar QRIS Saldo Gagal'],
+    ['notif_event_qris_transfer', 'Bayar QRIS dari Saldo (Sukses / Gagal)'],
     ['notif_event_membership', 'Aktivasi / Upgrade Membership'],
     ['notif_event_daget', 'Skyzz Daget Publik Baru'],
     ['notif_event_admin', 'Pengumuman & Keputusan Banding Admin'],

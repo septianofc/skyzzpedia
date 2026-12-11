@@ -1255,6 +1255,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     .btn{width:100%;height:48px;border:none;border-radius:14px;background:#007AFF;color:#fff;font-weight:700;font-size:15px;cursor:pointer}
     .btn:disabled{opacity:.55;cursor:not-allowed}
     .btn-alt{width:100%;height:44px;margin-top:8px;border:0.5px solid var(--bd);border-radius:12px;background:transparent;color:#007AFF;font-weight:600;font-size:13px;cursor:pointer}
+    .btn-google{display:none;width:100%;height:48px;margin-top:10px;border:0.5px solid var(--bd);border-radius:14px;background:var(--bg);color:var(--ink);font-weight:700;font-size:14px;cursor:pointer;align-items:center;justify-content:center;gap:8px}
     .cf-box{display:none;border:0.5px solid var(--bd);border-radius:14px;padding:10px;margin:2px 0 14px;background:var(--bg)}
     .cf-lbl{font-size:11.5px;font-weight:600;color:var(--mut);margin-bottom:4px;display:flex;justify-content:space-between;align-items:center}
     iframe#cfFrame{width:100%;height:82px;border:0;display:block;background:transparent}
@@ -1271,6 +1272,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
       <button type="button" class="btn-alt" onclick="openStandaloneGate()">Buka Halaman Verifikasi</button>
     </div>
     <button id="btnLog" class="btn" onclick="doLogin()">Masuk</button>
+    <button id="btnGoogle" type="button" class="btn-google" onclick="doGoogleLogin()"><span>G</span><span>Masuk dengan Google</span></button>
     <div id="err" style="color:#FF3B30;font-size:13px;margin-top:10px;min-height:18px"></div>
     <p style="text-align:center;margin:14px 0 0;font-size:13px;color:var(--mut)">Belum punya akun? <a href="#" onclick="Skyzz.openPage(\'register\',\'{}\');return false" style="color:#007AFF;font-weight:700;text-decoration:none">Daftar sekarang</a></p>
   </div></div>
@@ -1279,6 +1281,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     var gateBase=feat.turnstile_gate_url||"{{url_website}}/turnstile-gate/?mode=widget&purpose=login";
     var cfEnabled=Boolean(feat.turnstile_enabled),cfToken="",gateTicket="";
     if(cfEnabled){cfWrap.style.display="block";cfFrame.src=gateBase+(gateBase.indexOf("?")>-1?"&":"?")+"mode=widget&purpose=login";}
+    if(feat.google_login_enabled&&feat.google_web_client_id&&window.Skyzz&&typeof window.Skyzz.signInWithGoogle==="function"){btnGoogle.style.display="flex";}
     window.addEventListener("message",function(ev){
       var d=ev&&ev.data;if(!d)return;
       if(d.source==="skyzz_turnstile_gate"&&d.event==="auth_success"&&d.data&&d.data.access_token){
@@ -1293,6 +1296,20 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     });
     function openStandaloneGate(){Skyzz.openExternalUrl("{{url_website}}/turnstile-gate/?mode=login");}
     function resetCf(){cfToken="";gateTicket="";if(cfEnabled&&cfFrame.contentWindow){try{cfFrame.contentWindow.postMessage({source:"skyzz_turnstile_cmd",cmd:"reset"},"*");}catch(_){}}}
+    function doGoogleLogin(){
+      err.textContent="";
+      if(!window.Skyzz||typeof window.Skyzz.signInWithGoogle!=="function"){err.textContent="Fitur masuk dengan Google belum tersedia.";return;}
+      btnGoogle.disabled=true;
+      Skyzz.signInWithGoogle("onGoogleLog");
+    }
+    window.onGoogleLog=function(raw){
+      btnGoogle.disabled=false;
+      try{
+        var r=JSON.parse(raw);
+        if(r.success){Skyzz.showToast("Login Google berhasil!");Skyzz.switchTab("beranda");}
+        else{err.textContent=r.message||"Gagal masuk dengan Google";}
+      }catch(_){err.textContent="Gagal memproses respons Google";}
+    };
     async function doLogin(){
       err.textContent="";
       if(cfEnabled&&!gateTicket&&!cfToken){err.textContent="Selesaikan verifikasi keamanan terlebih dahulu.";return;}
@@ -1316,7 +1333,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
       else{err.textContent=r.message||"Login gagal";resetCf();}
     };
   </script>',
-  4, 'page-login-v5', 0, '["auth.login"]'
+  5, 'page-login-v6', 0, '["auth.login"]'
 ),
 (
   'register', 'Daftar Member', 'unified_code',
@@ -1334,6 +1351,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     .btn{width:100%;height:48px;border:none;border-radius:14px;background:#007AFF;color:#fff;font-weight:700;font-size:15px;cursor:pointer}
     .btn:disabled{opacity:.55;cursor:not-allowed}
     .btn-alt{width:100%;height:44px;margin-top:8px;border:0.5px solid var(--bd);border-radius:12px;background:transparent;color:#007AFF;font-weight:600;font-size:13px;cursor:pointer}
+    .btn-google{display:none;width:100%;height:48px;margin-top:10px;border:0.5px solid var(--bd);border-radius:14px;background:var(--bg);color:var(--ink);font-weight:700;font-size:14px;cursor:pointer;align-items:center;justify-content:center;gap:8px}
     .cf-box{display:none;border:0.5px solid var(--bd);border-radius:14px;padding:10px;margin:4px 0 14px;background:var(--bg)}
     .cf-lbl{font-size:11.5px;font-weight:600;color:var(--mut);margin-bottom:4px;display:flex;justify-content:space-between;align-items:center}
     iframe#cfFrame{width:100%;height:82px;border:0;display:block;background:transparent}
@@ -1353,6 +1371,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
       <button type="button" class="btn-alt" onclick="openStandaloneGate()">Buka Halaman Verifikasi</button>
     </div>
     <button id="btnReg" class="btn" onclick="doReg()">Daftar Sekarang</button>
+    <button id="btnGoogleReg" type="button" class="btn-google" onclick="doGoogleReg()"><span>G</span><span>Daftar Cepat dengan Google</span></button>
     <div id="err" style="color:#FF3B30;font-size:13px;margin-top:10px;min-height:18px"></div>
     <p style="text-align:center;margin:14px 0 0;font-size:13px;color:var(--mut)">Sudah punya akun? <a href="#" onclick="Skyzz.openPage(\'login\',\'{}\');return false" style="color:#007AFF;font-weight:700;text-decoration:none">Masuk di sini</a></p>
   </div></div>
@@ -1361,6 +1380,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     var gateBase=feat.turnstile_gate_url||"{{url_website}}/turnstile-gate/?mode=widget&purpose=register";
     var cfEnabled=Boolean(feat.turnstile_enabled),cfToken="",gateTicket="";
     if(cfEnabled){cfWrap.style.display="block";cfFrame.src=gateBase+(gateBase.indexOf("?")>-1?"&":"?")+"mode=widget&purpose=register";}
+    if(feat.google_login_enabled&&feat.google_web_client_id&&window.Skyzz&&typeof window.Skyzz.signInWithGoogle==="function"){btnGoogleReg.style.display="flex";}
     window.addEventListener("message",function(ev){
       var d=ev&&ev.data;if(!d)return;
       if(d.source==="skyzz_turnstile_gate"&&d.event==="auth_success"&&d.data&&d.data.access_token){
@@ -1375,6 +1395,20 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
     });
     function openStandaloneGate(){Skyzz.openExternalUrl("{{url_website}}/turnstile-gate/?mode=register");}
     function resetCf(){cfToken="";gateTicket="";if(cfEnabled&&cfFrame.contentWindow){try{cfFrame.contentWindow.postMessage({source:"skyzz_turnstile_cmd",cmd:"reset"},"*");}catch(_){}}}
+    function doGoogleReg(){
+      err.textContent="";
+      if(!window.Skyzz||typeof window.Skyzz.signInWithGoogle!=="function"){err.textContent="Fitur daftar dengan Google belum tersedia.";return;}
+      btnGoogleReg.disabled=true;
+      Skyzz.signInWithGoogle("onGoogleReg");
+    }
+    window.onGoogleReg=function(raw){
+      btnGoogleReg.disabled=false;
+      try{
+        var r=JSON.parse(raw);
+        if(r.success){Skyzz.showToast("Akun Google terhubung!");Skyzz.switchTab("beranda");}
+        else{err.textContent=r.message||"Gagal masuk dengan Google";}
+      }catch(_){err.textContent="Gagal memproses respons Google";}
+    };
     async function doReg(){
       err.textContent="";
       if(cfEnabled&&!gateTicket&&!cfToken){err.textContent="Selesaikan verifikasi keamanan terlebih dahulu.";return;}
@@ -1401,7 +1435,7 @@ INSERT IGNORE INTO custom_pages (page_id, name, page_type, unified_code, version
       else{err.textContent=r.message||"Registrasi gagal";resetCf();}
     };
   </script>',
-  4, 'page-register-v5', 0, '["auth.register"]'
+  5, 'page-register-v6', 0, '["auth.register"]'
 ),
 (
   'notifikasi', 'Notifikasi & Pengumuman', 'unified_code',

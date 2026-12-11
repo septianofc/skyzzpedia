@@ -127,6 +127,7 @@ data class FeatureFlags(
     val guestCheckoutEnabled: Boolean = false,
     val registrationEnabled: Boolean = true,
     val googleLoginEnabled: Boolean = true,
+    val googleWebClientId: String = "",
     val pinAppEnabled: Boolean = true,
     val pinTrxEnabled: Boolean = true,
     val biometricEnabled: Boolean = true,
@@ -1099,6 +1100,16 @@ class SkyzzEngine(private val context: Context) {
         }
     }
 
+    /** Authenticates or registers using a verified Google ID Token from Credential Manager */
+    suspend fun loginWithGoogle(idToken: String): Pair<Int, String> {
+        val body = JSONObject().apply {
+            put("id_token", idToken)
+            put("device_uuid", getDeviceUuid())
+            put("device_name", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+        }.toString()
+        return callApiRaw(ShieldVault.pathAuthGoogle(), "POST", body, allowOfflineCache = false)
+    }
+
     private fun tagCachedJson(raw: String): String {
         return runCatching {
             val obj = JSONObject(raw)
@@ -1382,6 +1393,7 @@ class SkyzzEngine(private val context: Context) {
                 guestCheckoutEnabled = featObj.optBoolean("guest_checkout_enabled", false),
                 registrationEnabled = featObj.optBoolean("registration_enabled", true),
                 googleLoginEnabled = featObj.optBoolean("google_login_enabled", true),
+                googleWebClientId = featObj.optString("google_web_client_id", ""),
                 pinAppEnabled = featObj.optBoolean("pin_app_enabled", true),
                 pinTrxEnabled = featObj.optBoolean("pin_trx_enabled", true),
                 biometricEnabled = featObj.optBoolean("biometric_enabled", true),
@@ -2473,6 +2485,7 @@ class SkyzzEngine(private val context: Context) {
             return JSONObject().apply {
                 put("registration_enabled", f.registrationEnabled)
                 put("google_login_enabled", f.googleLoginEnabled)
+                put("google_web_client_id", f.googleWebClientId)
                 put("pin_app_enabled", f.pinAppEnabled)
                 put("pin_trx_enabled", f.pinTrxEnabled)
                 put("biometric_enabled", f.biometricEnabled)

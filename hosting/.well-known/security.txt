@@ -1,0 +1,4 @@
+Contact: mailto:security@septianfr.web.id
+Canonical: https://app.septianfr.web.id/.well-known/security.txt
+Preferred-Languages: id, en
+Policy: https://app.septianfr.web.id/privacy-policy

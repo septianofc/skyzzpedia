@@ -1,0 +1,14 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appIDs": [],
+        "components": [
+          { "/": "/daget/*" },
+          { "/": "/open/*" }
+        ]
+      }
+    ]
+  }
+}

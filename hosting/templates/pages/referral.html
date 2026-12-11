@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="stylesheet" href="/assets/css/ios-tokens.css">
+<style>
+  body{margin:0;padding:16px;font-family:var(--ios-font);background:var(--ios-bg);color:var(--ios-ink)}
+  .card{background:var(--ios-surface);border:0.5px solid var(--ios-border);border-radius:18px;padding:18px;text-align:center}
+  .code{font-size:22px;font-weight:800;letter-spacing:.08em;padding:12px;border-radius:12px;background:var(--ios-bg);margin:12px 0}
+  .btn{width:100%;height:48px;border:none;border-radius:14px;background:var(--ios-primary);color:#fff;font-weight:700;font-size:15px;cursor:pointer}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h3 style="margin:0 0 6px">Undang Teman</h3>
+    <p style="margin:0;font-size:13px;color:var(--ios-muted)">Bagikan kode referral Anda dan dapatkan komisi setiap teman bertransaksi.</p>
+    <div id="refCode" class="code">{{kode_referral}}</div>
+    <button class="btn" onclick="if(window.Skyzz){Skyzz.copy(document.getElementById('refCode').textContent);}">Salin Kode Referral</button>
+  </div>
+</body>
+</html>

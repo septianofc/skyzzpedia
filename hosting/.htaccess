@@ -72,6 +72,7 @@ ErrorDocument 500 /views/errors/500.php
     RewriteRule ^api/v1/?(.*)$ api/v1/index.php?route=$1 [QSA,L]
 
     # Route Turnstile Gate, Auth Gate, App Links, Daget, Custom Pages, Legal & Configurable Slugs
+    RewriteRule ^turnstile-gate/([a-zA-Z0-9_-]+)/?$ turnstile-gate/index.php [QSA,L]
     RewriteRule ^(turnstile-gate|auth-gate)$ turnstile-gate.php [QSA,L]
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d

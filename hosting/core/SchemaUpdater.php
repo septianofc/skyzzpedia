@@ -28,9 +28,11 @@ class SchemaUpdater
             }
         };
 
-        $addCol('custom_pages', 'page_mode', "ENUM('unified_code','webview_url','kotlin_spec') NOT NULL DEFAULT 'unified_code' AFTER page_type");
+        $addCol('custom_pages', 'page_category', "ENUM('core_template','custom_feature') NOT NULL DEFAULT 'custom_feature' AFTER page_type");
+        $addCol('custom_pages', 'page_mode', "ENUM('unified_code','webview_url','kotlin_spec') NOT NULL DEFAULT 'unified_code' AFTER page_category");
         $addCol('custom_pages', 'external_url', 'VARCHAR(500) DEFAULT NULL AFTER page_mode');
         $addCol('custom_pages', 'kotlin_spec', 'MEDIUMTEXT DEFAULT NULL AFTER external_url');
+        $addCol('custom_pages', 'footer_html', 'MEDIUMTEXT DEFAULT NULL AFTER api_permissions_json');
 
         $addCol('memberships', 'billing_cycle', "ENUM('lifetime','daily','weekly','monthly','yearly') NOT NULL DEFAULT 'lifetime' AFTER upgrade_price");
         $addCol('memberships', 'duration_days', 'INT UNSIGNED NOT NULL DEFAULT 0 AFTER billing_cycle');

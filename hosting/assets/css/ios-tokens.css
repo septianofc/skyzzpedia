@@ -1,0 +1,28 @@
+/* Skyzz Pedia — iOS Design Tokens */
+:root {
+  --ios-primary: #007AFF;
+  --ios-success: #34C759;
+  --ios-warning: #FF9500;
+  --ios-danger: #FF3B30;
+  --ios-bg: #F2F2F7;
+  --ios-surface: #FFFFFF;
+  --ios-surface-alt: #F9F9FB;
+  --ios-ink: #1C1C1E;
+  --ios-muted: #6E6E73;
+  --ios-border: rgba(60, 60, 67, 0.14);
+  --ios-radius-sm: 12px;
+  --ios-radius-md: 16px;
+  --ios-radius-lg: 20px;
+  --ios-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ios-bg: #000000;
+    --ios-surface: #1C1C1E;
+    --ios-surface-alt: #2C2C2E;
+    --ios-ink: #F5F5F7;
+    --ios-muted: #98989D;
+    --ios-border: rgba(255, 255, 255, 0.16);
+  }
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="stylesheet" href="/assets/css/ios-tokens.css">
+<link rel="stylesheet" href="/assets/css/ios-components.css">
+<style>
+  body{margin:0;padding:16px;font-family:var(--ios-font);background:var(--ios-bg);color:var(--ios-ink)}
+</style>
+</head>
+<body>
+  <div id="vouchers" class="ios-grouped-list"><div class="ios-cell">Memuat voucher aktif...</div></div>
+<script src="/assets/js/skyzz-bridge.js"></script>
+<script>
+  (async function () {
+    var r = await SkyzzBridge.get('/promos');
+    var box = document.getElementById('vouchers');
+    if (!r.success || !Array.isArray(r.data) || !r.data.length) {
+      box.innerHTML = '<div class="ios-cell">Belum ada voucher tersedia saat ini.</div>';
+      return;
+    }
+    box.innerHTML = r.data.map(function (v) {
+      return '<div class="ios-cell" onclick="if(window.Skyzz){Skyzz.copy(\'' + (v.code || '') + '\')}">' +
+        '<div><strong>' + (v.code || '') + '</strong><div style="font-size:12px;color:var(--ios-muted)">' + (v.title || '') + '</div></div>' +
+        '<span class="ios-chip">Salin</span></div>';
+    }).join('');
+  })();
+</script>
+</body>
+</html>

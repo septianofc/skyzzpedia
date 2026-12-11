@@ -66,6 +66,7 @@ import com.example.core.AppBootstrapConfig
 import com.example.core.AppLinkRoute
 import com.example.core.ConnectionError
 import com.example.core.EngineResult
+import com.example.core.GoogleAuthHelper
 import com.example.core.ParsedCustomLink
 import com.example.core.ReceiptPayload
 import com.example.core.RenderedPage
@@ -976,6 +977,7 @@ private fun SkyzzPediaApp(
                             scope.launch {
                                 engine.callApiRaw(ShieldVault.pathAuthLogout(), "POST", "{}")
                                 engine.clearSession()
+                                GoogleAuthHelper.signOut(context)
                                 nativeStack.clear()
                                 Toast.makeText(context, "Berhasil keluar akun", Toast.LENGTH_SHORT).show()
                                 runOnlineBootstrap(reloadCurrentPage = false)
@@ -1010,6 +1012,63 @@ private fun SkyzzPediaApp(
                         }
                         override fun onSetRecaptchaPass(passToken: String) = activity.runOnUiThread {
                             engine.setRecaptchaPassToken(passToken)
+                        }
+                        override fun onGoogleSignIn(callbackName: String) {
+                            val webClientId = cfg.features.googleWebClientId.trim()
+                            if (!cfg.features.googleLoginEnabled || webClientId.isBlank()) {
+                                deliverJsCallback(
+                                    callbackName,
+                                    JSONObject(
+                                        mapOf(
+                                            "success" to false,
+                                            "message" to "Masuk dengan Google belum diaktifkan."
+                                        )
+                                    ).toString()
+                                )
+                                return
+                            }
+                            scope.launch {
+                                val signRes = GoogleAuthHelper.signIn(activity, webClientId)
+                                val idToken = signRes.getOrElse { err ->
+                                    deliverJsCallback(
+                                        callbackName,
+                                        JSONObject(
+                                            mapOf(
+                                                "success" to false,
+                                                "message" to (err.message ?: "Gagal masuk dengan Google")
+                                            )
+                                        ).toString()
+                                    )
+                                    return@launch
+                                }
+                                val (_, respBody) = engine.loginWithGoogle(idToken)
+                                deliverJsCallback(callbackName, respBody)
+                                runCatching {
+                                    val parsed = JSONObject(respBody)
+                                    val errCode = parsed.optString("error_code")
+                                    if (errCode == "DEVICE_BLOCKED") {
+                                        activity.runOnUiThread { deviceBlockedByApi = true }
+                                    } else if (parsed.optBoolean("success", false)) {
+                                        runOnlineBootstrap(reloadCurrentPage = false)
+                                    } else if (errCode == "ACCOUNT_SUSPENDED") {
+                                        val accObj = parsed.optJSONObject("details")?.optJSONObject("account_status")
+                                            ?: parsed.optJSONObject("data")
+                                            ?: JSONObject()
+                                        activity.runOnUiThread {
+                                            suspendedInfo = SuspendedAccountInfo(
+                                                email = accObj.optString("email", ""),
+                                                reason = accObj.optString(
+                                                    "reason",
+                                                    accObj.optString("suspension_reason", parsed.optString("message", "Akun ditangguhkan."))
+                                                ),
+                                                suspensionType = accObj.optString("suspension_type", "temporary"),
+                                                suspendedAt = accObj.optString("suspended_at", ""),
+                                                supportWhatsapp = cfg.adminWhatsapp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

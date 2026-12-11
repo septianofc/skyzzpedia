@@ -108,6 +108,8 @@ fun FullCustomWebView(
                 latestActions.onSetSession(accessToken, refreshToken)
             override fun onSetRecaptchaPass(passToken: String) =
                 latestActions.onSetRecaptchaPass(passToken)
+            override fun onGoogleSignIn(callbackName: String) =
+                latestActions.onGoogleSignIn(callbackName)
         }
     }
     val wrappedHtml = remember(html, pageParamsJson, pageEnvelopeJson, featuresJson) {
@@ -266,6 +268,7 @@ interface SkyzzJsBridgeActions {
     fun onSyncDeviceFcm()
     fun onSetSession(accessToken: String, refreshToken: String)
     fun onSetRecaptchaPass(passToken: String)
+    fun onGoogleSignIn(callbackName: String)
 }
 
 class SkyzzJsBridge(private val actions: SkyzzJsBridgeActions) {
@@ -306,4 +309,6 @@ class SkyzzJsBridge(private val actions: SkyzzJsBridgeActions) {
         actions.onSetSession(accessToken, refreshToken)
     @JavascriptInterface fun setRecaptchaPass(passToken: String) =
         actions.onSetRecaptchaPass(passToken)
+    @JavascriptInterface fun signInWithGoogle(callbackName: String) =
+        actions.onGoogleSignIn(callbackName)
 }

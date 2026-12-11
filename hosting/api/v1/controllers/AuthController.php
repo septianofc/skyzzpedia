@@ -356,20 +356,38 @@ class AuthController
         $user = $stmt->fetch();
 
         if ($user) {
-            if ($user['status'] !== 'active') {
-                Response::error('Akun Anda tidak aktif', 'ACCOUNT_INACTIVE', 403);
+            if ($user['status'] === 'pending_moderation') {
+                Response::error('Akun Anda masih menunggu moderasi admin', 'ACCOUNT_PENDING', 403);
             }
-            if (empty($user['google_sub'])) {
-                $pdo->prepare('UPDATE users SET google_sub = :sub, photo_url = COALESCE(photo_url, :pic) WHERE id = :id')
-                    ->execute([':sub' => $sub, ':pic' => $picture ?: null, ':id' => $user['id']]);
+            if ($user['status'] === 'deleted') {
+                Response::error('Akun ini telah dihapus permanen dan tidak dapat digunakan kembali', 'ACCOUNT_DELETED', 403);
             }
+            if ($user['status'] === 'suspended') {
+                Response::error('Akun Anda sedang dinonaktifkan oleh administrator', 'ACCOUNT_SUSPENDED', 403, [
+                    'account_status' => [
+                        'status' => 'suspended',
+                        'email' => $user['email'],
+                        'reason' => $user['suspension_reason'] ?: 'Pelanggaran ketentuan layanan Skyzz Pedia',
+                        'suspension_type' => $user['suspension_type'] ?: 'temporary',
+                        'suspended_at' => $user['suspended_at'] ?: $user['updated_at'],
+                        'can_appeal' => true,
+                        'support_whatsapp' => $app['admin_whatsapp'] ?? '',
+                        'support_email' => $app['admin_email'] ?? '',
+                    ],
+                ]);
+            }
+            $pdo->prepare('UPDATE users SET google_sub = COALESCE(NULLIF(google_sub, ""), :sub), photo_url = COALESCE(NULLIF(photo_url, ""), :pic), email_verified = 1 WHERE id = :id')
+                ->execute([':sub' => $sub, ':pic' => $picture ?: null, ':id' => $user['id']]);
             $userId = (int)$user['id'];
         } else {
+            if (($app['settings']['registration_enabled'] ?? '1') !== '1') {
+                Response::error('Registrasi akun baru sedang ditutup sementara oleh admin', 'REGISTRATION_DISABLED', 403);
+            }
             $pdo->beginTransaction();
             try {
                 $pdo->prepare(
-                    'INSERT INTO users (full_name, email, password_hash, photo_url, referral_code, google_sub, membership_id, status)
-                     VALUES (:n, :e, :pw, :pic, :rc, :sub, 1, "active")'
+                    'INSERT INTO users (full_name, email, password_hash, photo_url, referral_code, google_sub, membership_id, email_verified, status)
+                     VALUES (:n, :e, :pw, :pic, :rc, :sub, 1, 1, "active")'
                 )->execute([
                     ':n' => $name,
                     ':e' => $email,

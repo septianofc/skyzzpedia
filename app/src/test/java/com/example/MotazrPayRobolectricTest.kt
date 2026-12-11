@@ -113,4 +113,44 @@ class MotazrPayRobolectricTest {
         assertEquals("412345678901", qrisTr.rrn)
         assertEquals("success", qrisTr.status)
     }
+
+    @Test
+    fun buildFeaturesJson_serializesGoogleWebClientId() {
+        val cfg = com.example.core.AppBootstrapConfig(
+            appId = "APP-SKYZZ-001",
+            appName = "Skyzz Pedia",
+            storeName = "Skyzz Pedia",
+            cacheId = "v1",
+            cacheEnabled = true,
+            websiteUrl = "https://app.septianfr.web.id",
+            privacyPolicyUrl = "https://app.septianfr.web.id/privacy-policy",
+            termsUrl = "https://app.septianfr.web.id/kebijakan-layanan",
+            accountDeletionUrl = "https://app.septianfr.web.id/akun/account-deletion",
+            adminWhatsapp = "",
+            maintenanceMode = false,
+            maintenanceMessage = "",
+            theme = com.example.core.ThemeConfig(),
+            versionControl = com.example.core.VersionControlConfig(
+                latestVersion = "v1.0.0.0",
+                latestVersionCode = 1,
+                minVersionCode = 1,
+                needsUpdate = false,
+                forceUpdate = false,
+                downloadUrl = "",
+                playStoreUrl = "",
+                message = "",
+                changelog = emptyList()
+            ),
+            features = com.example.core.FeatureFlags(
+                googleLoginEnabled = true,
+                googleWebClientId = "1234567890-abcdef.apps.googleusercontent.com"
+            ),
+            navigation = emptyList(),
+            unreadNotifications = 0,
+            user = null
+        )
+        val json = JSONObject(SkyzzEngine.buildFeaturesJson(cfg))
+        assertTrue(json.getBoolean("google_login_enabled"))
+        assertEquals("1234567890-abcdef.apps.googleusercontent.com", json.getString("google_web_client_id"))
+    }
 }

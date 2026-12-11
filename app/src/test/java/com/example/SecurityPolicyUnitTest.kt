@@ -448,4 +448,18 @@ class SecurityPolicyUnitTest {
         assertEquals("kotlin_spec", specPage.pageMode)
         assertEquals("promo", specPage.pageCategory)
     }
+
+    @Test
+    fun googleSignIn_featureFlagsIncludeWebClientId() {
+        val defaultFlags = com.example.core.FeatureFlags()
+        assertTrue(defaultFlags.googleLoginEnabled)
+        assertEquals("", defaultFlags.googleWebClientId)
+
+        val configured = com.example.core.FeatureFlags(
+            googleLoginEnabled = true,
+            googleWebClientId = "1234567890-abcdef.apps.googleusercontent.com"
+        )
+        assertTrue(configured.googleLoginEnabled)
+        assertEquals("1234567890-abcdef.apps.googleusercontent.com", configured.googleWebClientId)
+    }
 }
