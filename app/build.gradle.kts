@@ -16,8 +16,8 @@ android {
     applicationId = "com.skyzzpediapay.app.id"
     minSdk = 24
     targetSdk = 36
-    versionCode = RA-V1.5.0
-    versionName = "v1.5.0"
+    versionCode = "1.5.0"
+    versionName = "RA-V1.5.0"
 
     buildConfigField("String", "SKYZZ_APP_NAME", "\"Skyzz Pedia\"")
     buildConfigField("String", "SKYZZ_APP_ID", "\"APP-SKYZZ-001\"")
