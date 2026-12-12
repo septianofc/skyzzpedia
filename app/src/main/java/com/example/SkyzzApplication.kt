@@ -148,7 +148,8 @@ class SkyzzApplication : Application(), ImageLoaderFactory {
             synchronized(this) {
                 if (initializedAppId == cleanId) return
                 try {
-                    OneSignal.initWithContext(context.applicationContext, cleanId)
+                    val appCtx = context.applicationContext ?: context
+                    OneSignal.initWithContext(appCtx, cleanId)
                     initializedAppId = cleanId
                 } catch (t: Throwable) {
                     Log.w("SkyzzApplication", "OneSignal init skipped: ${t.message}")

@@ -204,7 +204,7 @@ class PaymentController
                 $pdo->prepare('INSERT INTO topup_logs (topup_id, status_from, status_to, note, actor) VALUES (:tid, NULL, "pending", :n, :a)')
                     ->execute([
                         ':tid' => $topupId,
-                        ':n' => 'Invoice MotaZR dibuat (' . $uuid . ') • Total bayar Rp ' . number_format($totalPay, 0, ',', '.'),
+                        ':n' => 'Tagihan Transfer Otomatis dibuat (' . $uuid . ') • Total bayar Rp ' . number_format($totalPay, 0, ',', '.'),
                         ':a' => 'user:' . $user['id'],
                     ]);
                 $pdo->commit();
@@ -480,13 +480,13 @@ class PaymentController
         Response::ok(['invoice' => $updated], 'Pembayaran dibatalkan. Anda kini dapat membuat top up baru.');
     }
 
-    /** POST /api/v1/callbacks/motazr */
+    /** POST /api/v1/callbacks/motazr (Unified Webhook Router: Direct Payment, Bill, & QRIS Transfer) */
     public static function handleWebhook(PDO $pdo): never
     {
         MotazrService::ensureSchema($pdo);
         $rawBody = file_get_contents('php://input') ?: '';
         $hdrEvent = trim(AuthMiddleware::getHeader('X-Motazr-Event'));
-        $delivery = AuthMiddleware::getHeader('X-Motazr-Delivery');
+        $delivery = trim(AuthMiddleware::getHeader('X-Motazr-Delivery'));
         $signature = AuthMiddleware::getHeader('X-Motazr-Signature');
         $timestamp = AuthMiddleware::getHeader('X-Motazr-Timestamp');
 
@@ -494,16 +494,76 @@ class PaymentController
         if (!is_array($decoded)) {
             $decoded = [];
         }
-        $normalized = MotazrService::normalizePaymentData($decoded);
         $bodyEvent = trim((string)($decoded['event'] ?? ''));
         $event = $bodyEvent !== '' ? $bodyEvent : $hdrEvent;
+        $evLower = strtolower($event);
+        $src = (isset($decoded['data']) && is_array($decoded['data'])) ? $decoded['data'] : $decoded;
+        $probeUuid = trim((string)($src['uuid'] ?? $src['id'] ?? $src['payment_id'] ?? $src['transfer_id'] ?? ''));
+        $probeCref = trim((string)($src['client_ref'] ?? $src['reference'] ?? ''));
 
+        // Auto-route QRIS disbursement & Bill webhooks arriving at unified /api/v1/callbacks/motazr
+        if (class_exists('MotazrPayController')) {
+            $isTransfer = str_starts_with($evLower, 'transfer.')
+                || isset($src['rrn'])
+                || isset($src['qr_string'])
+                || isset($src['transfer_status'])
+                || isset($src['reference_number'])
+                || str_starts_with(strtoupper($probeCref), 'QRS');
+            if (!$isTransfer && ($probeUuid !== '' || $probeCref !== '')) {
+                try {
+                    $qChk = $pdo->prepare(
+                        'SELECT id FROM qris_disbursements WHERE (:c <> "" AND client_ref = :c2) OR (:u <> "" AND uuid = :u2) LIMIT 1'
+                    );
+                    $qChk->execute([':c' => $probeCref, ':c2' => $probeCref, ':u' => $probeUuid, ':u2' => $probeUuid]);
+                    if ($qChk->fetchColumn()) {
+                        $isTransfer = true;
+                    }
+                } catch (Throwable) {
+                }
+            }
+            if ($isTransfer) {
+                MotazrPayController::handleTransferWebhook($pdo);
+            }
+
+            $isBill = str_starts_with($evLower, 'bill.')
+                || isset($src['payment_method'])
+                || isset($src['payment_channel'])
+                || isset($src['method'])
+                || isset($src['channel'])
+                || isset($src['gateway_fee'])
+                || isset($src['fee'])
+                || str_starts_with(strtoupper($probeCref), 'MPY');
+            if (!$isBill && ($probeUuid !== '' || $probeCref !== '')) {
+                try {
+                    $bChk = $pdo->prepare(
+                        'SELECT gateway FROM payment_invoices WHERE (:u <> "" AND uuid = :u2) OR (:c <> "" AND client_ref = :c2) ORDER BY id DESC LIMIT 1'
+                    );
+                    $bChk->execute([':u' => $probeUuid, ':u2' => $probeUuid, ':c' => $probeCref, ':c2' => $probeCref]);
+                    if ($bChk->fetchColumn() === 'motazr_pay') {
+                        $isBill = true;
+                    }
+                } catch (Throwable) {
+                }
+            }
+            if ($isBill) {
+                MotazrPayController::handleBillWebhook($pdo);
+            }
+        }
+
+        $normalized = MotazrService::normalizePaymentData($decoded);
         $cfg = MotazrService::getConfig($pdo);
+        $mpCfg = class_exists('MotazrPayService') ? MotazrPayService::getConfig($pdo) : [];
         if (class_exists('IpAccessControl')) {
             IpAccessControl::assertMotazrWebhookIpAllowed($pdo, $cfg, $event, $delivery);
         }
-        $secret = $cfg['webhook_secret'] !== '' ? $cfg['webhook_secret'] : $cfg['api_key'];
-        $sigCheck = MotazrService::verifyWebhookSignature($rawBody, $signature, $secret, $timestamp);
+        $candidateSecrets = array_filter([
+            (string)($cfg['webhook_secret'] ?? ''),
+            (string)($mpCfg['webhook_secret'] ?? ''),
+            (string)($cfg['api_key'] ?? ''),
+        ], static fn(string $s): bool => trim($s) !== '');
+        $sigCheck = class_exists('MotazrPayService')
+            ? MotazrPayService::verifyWebhookSignature($rawBody, $signature, $candidateSecrets, $timestamp)
+            : MotazrService::verifyWebhookSignature($rawBody, $signature, (string)($cfg['webhook_secret'] ?: $cfg['api_key']), $timestamp);
 
         $safeHeaders = MotazrService::sanitizeForLog([
             'X-Motazr-Event' => $event,
@@ -521,7 +581,7 @@ class PaymentController
                  VALUES ("motazr", :ev, :del, :uuid, :cref, :sv, :ps, :hdr, :pay, :err)'
             )->execute([
                 ':ev' => mb_substr($event ?: 'unknown', 0, 64),
-                ':del' => mb_substr($delivery, 0, 120),
+                ':del' => $delivery !== '' ? mb_substr($delivery, 0, 120) : null,
                 ':uuid' => mb_substr($normalized['uuid'], 0, 100),
                 ':cref' => mb_substr($normalized['client_ref'], 0, 100),
                 ':sv' => $sigCheck['valid'] ? 1 : 0,
@@ -539,7 +599,7 @@ class PaymentController
                 'event' => $event,
                 'reason' => $sigCheck['reason'],
             ]);
-            Response::error('Signature webhook MotaZR tidak valid.', 'INVALID_WEBHOOK_SIGNATURE', 401);
+            Response::error('Signature webhook pembayaran tidak valid.', 'INVALID_WEBHOOK_SIGNATURE', 401);
         }
 
         if ($delivery !== '') {
@@ -562,7 +622,7 @@ class PaymentController
 
         if (strtolower($event) === 'test') {
             self::updateWebhookLogStatus($pdo, $logId, 'processed_test', null);
-            Response::ok(['event' => 'test', 'delivery_id' => $delivery], 'Webhook test MotaZR diterima & terverifikasi');
+            Response::ok(['event' => 'test', 'delivery_id' => $delivery], 'Webhook test berhasil diterima & terverifikasi');
         }
 
         if ($normalized['uuid'] === '' && $normalized['client_ref'] === '') {
@@ -576,7 +636,6 @@ class PaymentController
         }
 
         // Map signed JSON event only when body omitted explicit status
-        $evLower = strtolower($bodyEvent);
         if (($normalized['status'] ?? 'pending') === 'pending') {
             if ($evLower === 'payment.paid') {
                 $normalized['status'] = 'paid';
@@ -596,9 +655,9 @@ class PaymentController
 
         self::updateWebhookLogStatus($pdo, $logId, $outcome['status'], $outcome['error']);
         if (!$outcome['ok']) {
-            Response::error($outcome['error'] ?: 'Gagal memproses callback MotaZR', 'WEBHOOK_PROCESS_FAILED', $outcome['http_code']);
+            Response::error($outcome['error'] ?: 'Gagal memproses callback pembayaran', 'WEBHOOK_PROCESS_FAILED', $outcome['http_code']);
         }
-        Response::ok(['status' => $outcome['status'], 'uuid' => $normalized['uuid']], 'Webhook MotaZR berhasil diproses');
+        Response::ok(['status' => $outcome['status'], 'uuid' => $normalized['uuid']], 'Webhook pembayaran berhasil diproses');
     }
 
     public static function reconcileMotazrInvoice(

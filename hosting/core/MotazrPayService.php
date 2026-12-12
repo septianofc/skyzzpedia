@@ -120,7 +120,7 @@ class MotazrPayService
                 "INSERT IGNORE INTO `payment_methods`
                 (`code`, `name`, `method_type`, `topup_mode`, `account_number`, `account_name`, `qris_image_url`, `admin_fee`, `min_amount`, `max_amount`, `requires_login`, `requires_proof`, `allow_topup`, `allow_checkout`, `instructions`, `sort_order`, `enabled`)
                 VALUES
-                ('motazr_pay', 'MotaZR Pay (QRIS, VA & E-Wallet)', 'gateway', 'auto', NULL, 'MotaZR Pay Gateway', NULL, 0, 10000, 5000000, 1, 0, 1, 0, 'Pembayaran otomatis via MotaZR Pay (QRIS, Virtual Account, atau E-Wallet) langsung di WebView aplikasi.', 2, 0)"
+                ('motazr_pay', 'Pembayaran Otomatis (QRIS, VA & E-Wallet)', 'gateway', 'auto', NULL, 'Gateway Pembayaran Otomatis', NULL, 0, 10000, 5000000, 1, 0, 1, 0, 'Pembayaran otomatis (QRIS, Virtual Account, atau E-Wallet) langsung di halaman aplikasi.', 2, 0)"
             );
 
             self::$schemaEnsured = true;
@@ -133,6 +133,8 @@ class MotazrPayService
         $keys = [
             'motazr_enabled',
             'motazr_api_key',
+            'motazr_webhook_secret',
+            'motazr_allowed_ips',
             'direct_payment_enabled',
             'motazr_pay_enabled',
             'default_payment_gateway',
@@ -207,18 +209,28 @@ class MotazrPayService
             explode(',', (string)($raw['motazr_pay_allowed_channels'] ?? ''))
         )));
 
+        $unifiedCallback = $siteUrl . '/api/v1/callbacks/motazr';
+        $webhookSecret = (string)($raw['motazr_pay_webhook_secret'] ?? '');
+        if ($webhookSecret === '') {
+            $webhookSecret = (string)($raw['motazr_webhook_secret'] ?? '');
+        }
+        $allowedIps = (string)($raw['motazr_pay_allowed_ips'] ?? '');
+        if ($allowedIps === '') {
+            $allowedIps = (string)($raw['motazr_allowed_ips'] ?? '');
+        }
+
         return [
             'direct_payment_enabled' => $directEnabled,
             'motazr_pay_enabled' => $payEnabled,
             'default_gateway' => $defaultGw,
             'api_key' => $payKey,
             'disbursement_api_key' => $disbKey,
-            'webhook_secret' => (string)($raw['motazr_pay_webhook_secret'] ?? ''),
+            'webhook_secret' => $webhookSecret,
             'api_base' => rtrim($apiBase, '/'),
-            'callback_url' => $siteUrl . '/api/v1/callbacks/motazr-pay',
-            'transfer_callback_url' => $siteUrl . '/api/v1/callbacks/motazr-pay-transfer',
+            'callback_url' => $unifiedCallback,
+            'transfer_callback_url' => $unifiedCallback,
             'return_url' => $siteUrl . '/open/motazr-pay-return',
-            'allowed_ips' => (string)($raw['motazr_pay_allowed_ips'] ?? ''),
+            'allowed_ips' => $allowedIps,
             'allowed_methods' => $allowedMethods,
             'allowed_channels' => $allowedChannels,
             'min_amount' => $minAmt,
@@ -262,7 +274,7 @@ class MotazrPayService
     {
         $apiKey = trim((string)($cfg['api_key'] ?? ''));
         if ($apiKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key MotaZR Pay (Tagihan) belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan pembayaran tagihan belum dikonfigurasi.'];
         }
         $base = self::assertSafeMotazrPayUrl((string)($cfg['api_base'] ?? 'https://app.motazr.com/api/motazr-pay'));
         $headers = [];
@@ -278,7 +290,7 @@ class MotazrPayService
             return [
                 'ok' => false,
                 'http_code' => $res['http_code'],
-                'message' => 'Respons MotaZR Pay tidak menyertakan uuid atau link tagihan.',
+                'message' => 'Gateway pembayaran tidak menyertakan ID atau tautan tagihan.',
                 'raw' => $res['raw'],
             ];
         }
@@ -291,18 +303,17 @@ class MotazrPayService
     }
 
     /**
-     * MotaZR Pay — Cek Status Tagihan
-     * GET https://app.motazr.com/api/motazr-pay/payments/{uuid}
+     * Cek Status Tagihan Pembayaran
      */
     public static function getBillStatus(array $cfg, string $uuid): array
     {
         $apiKey = trim((string)($cfg['api_key'] ?? ''));
         if ($apiKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key MotaZR Pay belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan pembayaran tagihan belum dikonfigurasi.'];
         }
         $cleanUuid = preg_replace('/[^A-Za-z0-9_-]/', '', trim($uuid));
         if ($cleanUuid === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'UUID tagihan MotaZR Pay tidak valid.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'UUID tagihan pembayaran tidak valid.'];
         }
         $base = self::assertSafeMotazrPayUrl((string)($cfg['api_base'] ?? 'https://app.motazr.com/api/motazr-pay'));
         $res = self::request('GET', $base . '/payments/' . rawurlencode($cleanUuid), $apiKey, null, 15);
@@ -321,7 +332,7 @@ class MotazrPayService
     {
         $apiKey = trim((string)($cfg['api_key'] ?? ''));
         if ($apiKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key MotaZR Pay belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan pembayaran tagihan belum dikonfigurasi.'];
         }
         $cleanUuid = preg_replace('/[^A-Za-z0-9_-]/', '', trim($uuid));
         if ($cleanUuid === '') {
@@ -351,14 +362,13 @@ class MotazrPayService
     }
 
     /**
-     * MotaZR Pay — Disbursement: Cek Merchant QRIS
-     * POST https://app.motazr.com/api/motazr-pay/transfers/qris/inquiry
+     * Disbursement: Cek Merchant QRIS
      */
     public static function qrisInquiry(array $cfg, string $qrString, ?int $amount = null): array
     {
         $disbKey = trim((string)($cfg['disbursement_api_key'] ?? ''));
         if ($disbKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key Disbursement MotaZR Pay belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan Bayar QRIS belum dikonfigurasi.'];
         }
         $base = self::assertSafeMotazrPayUrl((string)($cfg['api_base'] ?? 'https://app.motazr.com/api/motazr-pay'));
         $payload = ['qr_string' => $qrString];
@@ -378,14 +388,13 @@ class MotazrPayService
     }
 
     /**
-     * MotaZR Pay — Disbursement: Bayar QRIS dari Saldo
-     * POST https://app.motazr.com/api/motazr-pay/transfers/qris
+     * Disbursement: Bayar QRIS dari Saldo
      */
     public static function qrisPay(array $cfg, string $clientRef, string $qrString, int $amount): array
     {
         $disbKey = trim((string)($cfg['disbursement_api_key'] ?? ''));
         if ($disbKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key Disbursement MotaZR Pay belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan Bayar QRIS belum dikonfigurasi.'];
         }
         $base = self::assertSafeMotazrPayUrl((string)($cfg['api_base'] ?? 'https://app.motazr.com/api/motazr-pay'));
         $payload = [
@@ -407,14 +416,13 @@ class MotazrPayService
     }
 
     /**
-     * MotaZR Pay — Disbursement: Cek Status Transfer
-     * GET https://app.motazr.com/api/motazr-pay/transfers/{uuid}
+     * Disbursement: Cek Status Transfer
      */
     public static function getTransferStatus(array $cfg, string $uuid): array
     {
         $disbKey = trim((string)($cfg['disbursement_api_key'] ?? ''));
         if ($disbKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key Disbursement MotaZR Pay belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan Bayar QRIS belum dikonfigurasi.'];
         }
         $cleanUuid = preg_replace('/[^A-Za-z0-9_-]/', '', trim($uuid));
         if ($cleanUuid === '') {
@@ -684,7 +692,7 @@ class MotazrPayService
                 'http_code' => $code,
                 'curl_error' => $err ?: 'timeout',
                 'is_ambiguous' => true,
-                'message' => 'Gagal menghubungi gateway MotaZR Pay: ' . ($err ?: 'timeout'),
+                'message' => 'Gagal menghubungi gateway pembayaran: ' . ($err ?: 'timeout'),
                 'data' => [],
                 'raw' => '',
             ];
@@ -696,7 +704,7 @@ class MotazrPayService
         }
 
         $ok = ($code >= 200 && $code < 300);
-        $msg = (string)($decoded['message'] ?? $decoded['error'] ?? ($ok ? 'OK' : 'Gateway MotaZR Pay mengembalikan HTTP ' . $code));
+        $msg = (string)($decoded['message'] ?? $decoded['error'] ?? ($ok ? 'OK' : 'Gateway pembayaran mengembalikan HTTP ' . $code));
         return [
             'ok' => $ok,
             'http_code' => $code,

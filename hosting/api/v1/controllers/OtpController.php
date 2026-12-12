@@ -15,7 +15,7 @@ class OtpController
 
         $email = strtolower(trim((string)($b['email'] ?? '')));
         $purpose = strtolower(trim((string)($b['purpose'] ?? 'login')));
-        if (!in_array($purpose, ['login', 'register', 'reset', 'verify'], true)) {
+        if (!in_array($purpose, ['login', 'register', 'reset', 'verify', 'appeal'], true)) {
             $purpose = 'login';
         }
 
@@ -42,7 +42,7 @@ class OtpController
             Response::error('Email tersebut sudah terdaftar. Silakan masuk ke akun Anda.', 'EMAIL_ALREADY_EXISTS', 409);
         }
         $ttlMinutes = max(3, min(30, (int)(AuthMiddleware::getSettingRaw($pdo, 'otp_expiry_minutes') ?: 10)));
-        if (in_array($purpose, ['login', 'reset'], true) && !$existingUser) {
+        if (in_array($purpose, ['login', 'reset', 'appeal'], true) && !$existingUser) {
             Response::ok([
                 'sent' => true,
                 'email' => $email,
@@ -114,7 +114,7 @@ class OtpController
     public static function validateCode(PDO $pdo, string $email, string $purpose, string $code, bool $consume = true): array
     {
         $cleanEmail = strtolower(trim($email));
-        $cleanPurpose = in_array($purpose, ['login', 'register', 'reset', 'verify'], true) ? $purpose : 'login';
+        $cleanPurpose = in_array($purpose, ['login', 'register', 'reset', 'verify', 'appeal'], true) ? $purpose : 'login';
         $cleanCode = preg_replace('/[^0-9]/', '', $code);
         if ($cleanEmail === '' || strlen($cleanCode) !== 6) {
             return ['ok' => false, 'code' => 'OTP_REQUIRED', 'status' => 422, 'message' => 'Kode OTP 6-digit wajib diisi.'];

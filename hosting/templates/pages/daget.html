@@ -4,39 +4,302 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
-  :root{--p:{{warna_utama}};--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--mut:#8E8E93;--bd:#E5E5EA}
+  :root{--p:{{warna_utama}};--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--mut:#8E8E93;--bd:#E5E5EA;--ok:#34C759;--err:#FF3B30}
   @media(prefers-color-scheme:dark){:root{--bg:#0B1220;--card:#131E31;--ink:#F2F6FC;--mut:#94A3B8;--bd:#22334D}}
-  *{box-sizing:border-box}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
   .env{background:linear-gradient(135deg,#007AFF,#0A4F9E);color:#fff;border-radius:20px;padding:18px;margin-bottom:12px}
+  .hero-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
   .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:14px;margin-bottom:10px}
-  .btn{border:none;border-radius:12px;padding:10px 14px;background:var(--p);color:#fff;font-weight:700;font-size:12px;cursor:pointer}
+  .inp,select{width:100%;height:44px;padding:0 12px;border:1px solid var(--bd);border-radius:12px;background:var(--bg);color:var(--ink);font:inherit;font-size:14px;margin-bottom:8px;outline:none}
+  .row-2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .btn{border:none;border-radius:12px;padding:10px 14px;background:var(--p);color:#fff;font-weight:700;font-size:13px;cursor:pointer}
+  .btn:disabled{opacity:.6;cursor:not-allowed}
+  .btn-out{border:1px solid var(--bd);border-radius:12px;padding:9px 12px;background:transparent;color:var(--ink);font-weight:700;font-size:12px;cursor:pointer}
+  .tabs{display:flex;gap:8px;margin-bottom:10px}
+  .tab{flex:1;height:38px;border:1px solid var(--bd);border-radius:12px;background:var(--card);color:var(--ink);font-weight:700;font-size:12px;cursor:pointer}
+  .tab.active{background:var(--p);color:#fff;border-color:var(--p)}
   .mut{font-size:12px;color:var(--mut)}
+  .msg{font-size:12px;margin-top:6px;line-height:1.4}
+  .share-box{background:rgba(52,199,89,.12);border:1px solid rgba(52,199,89,.3);border-radius:12px;padding:10px;margin-top:8px;font-size:12px}
 </style>
 </head>
 <body>
   <div class="env">
-    <div style="font-size:12px;opacity:.9">Bagi-bagi saldo bersama komunitas</div>
-    <h2 style="margin:4px 0 10px;font-size:20px">Skyzz Daget Publik</h2>
-    <button type="button" class="btn" style="background:#fff;color:#007AFF" onclick="Skyzz.openNative('daget','')">Buat &amp; Klaim Daget</button>
+    <div style="font-size:12px;opacity:.9">Bagi-bagi saldo cepat &amp; aman</div>
+    <h2 style="margin:4px 0 4px;font-size:20px">Skyzz Daget</h2>
+    <div style="font-size:12px;opacity:.9">Saldo Anda: <strong id="balLbl">Rp {{saldo_user}}</strong></div>
+    <div class="hero-actions">
+      <button id="btnToggleCreate" type="button" class="btn" style="background:#fff;color:#007AFF" onclick="toggleCreate()">+ Buat Daget</button>
+      <button type="button" class="btn" style="background:rgba(255,255,255,.2)" onclick="openNativeDaget()">Layar Penuh</button>
+    </div>
   </div>
+
+  <div class="card">
+    <div style="font-size:13px;font-weight:700;margin-bottom:8px">Klaim dengan Kode / Link</div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input id="claimCode" class="inp" style="margin:0;flex:1;text-transform:uppercase" placeholder="Masukkan kode (cth: ABCD1234)">
+      <button id="btnCheckCode" type="button" class="btn" onclick="openClaimPrompt(document.getElementById('claimCode').value)">Cek &amp; Klaim</button>
+    </div>
+    <div id="claimInline" style="display:none;margin-top:10px;padding-top:10px;border-top:0.5px solid var(--bd)"></div>
+  </div>
+
+  <div id="createCard" class="card" style="display:none">
+    <div style="font-size:14px;font-weight:800;margin-bottom:10px">Buat Tautan Skyzz Daget</div>
+    <input id="dgTitle" class="inp" placeholder="Judul (cth: Daget Jumat Berkah)">
+    <input id="dgDesc" class="inp" placeholder="Catatan / Ucapan (Opsional)">
+    <div class="row-2">
+      <input id="dgAmount" class="inp" type="number" min="1000" placeholder="Total Saldo (Rp)">
+      <input id="dgQuota" class="inp" type="number" min="1" max="500" placeholder="Kuota Penerima">
+    </div>
+    <div class="row-2">
+      <select id="dgSplit">
+        <option value="random">Bagi Acak</option>
+        <option value="equal">Bagi Rata</option>
+      </select>
+      <select id="dgVis">
+        <option value="public">Publik (Tampil di Feed)</option>
+        <option value="private">Privat (Khusus Tautan)</option>
+      </select>
+    </div>
+    <div class="row-2">
+      <input id="dgPin" class="inp" type="password" inputmode="numeric" maxlength="6" placeholder="PIN Klaim (Opsional)">
+      <input id="dgTrxPin" class="inp" type="password" inputmode="numeric" maxlength="6" placeholder="PIN Transaksi (jika aktif)">
+    </div>
+    <button id="btnCreateDg" type="button" class="btn" style="width:100%" onclick="createDaget()">Bagikan Saldo Sekarang</button>
+    <div id="createResult"></div>
+  </div>
+
+  <div class="tabs">
+    <button id="tabPublic" type="button" class="tab active" onclick="switchFeed('public')">Feed Publik</button>
+    <button id="tabMine" type="button" class="tab" onclick="switchFeed('mine')">Riwayat Saya</button>
+  </div>
+
   <div id="feedBox"><div class="card mut">Memuat amplop Daget aktif...</div></div>
   {{footer_custom}}
+
+<script src="/assets/js/skyzz-bridge.js"></script>
 <script>
-  window.onDagetFeedReady = function(raw) {
+  var busy = false;
+  var activeFeed = 'public';
+
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+
+  function cleanCode(raw) {
+    var val = String(raw || '').trim();
+    var m = val.match(/daget\/([A-Za-z0-9]+)/i);
+    if (m && m[1]) return m[1].toUpperCase();
+    return val.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  }
+
+  function toggleCreate() {
+    var box = document.getElementById('createCard');
+    box.style.display = box.style.display === 'none' ? 'block' : 'none';
+  }
+
+  function openNativeDaget() {
+    if (busy) return;
+    busy = true;
+    if (window.Skyzz && typeof Skyzz.openNative === 'function') Skyzz.openNative('daget', '');
+    setTimeout(function () { busy = false; }, 650);
+  }
+
+  function copyLink(url) {
+    if (window.Skyzz && typeof Skyzz.copy === 'function') {
+      Skyzz.copy(url);
+    } else if (navigator.clipboard) {
+      navigator.clipboard.writeText(url);
+    }
+    SkyzzBridge.toast('Tautan Daget disalin');
+  }
+
+  function shareLink(title, url) {
+    if (window.Skyzz && typeof Skyzz.share === 'function') {
+      Skyzz.share(title || 'Skyzz Daget', 'Klaim Skyzz Daget: ' + url);
+    } else {
+      copyLink(url);
+    }
+  }
+
+  async function createDaget() {
+    if (busy) return;
+    var out = document.getElementById('createResult');
+    out.innerHTML = '';
+    var title = document.getElementById('dgTitle').value.trim();
+    var desc = document.getElementById('dgDesc').value.trim();
+    var amount = Number(document.getElementById('dgAmount').value || 0);
+    var quota = Number(document.getElementById('dgQuota').value || 0);
+    var split = document.getElementById('dgSplit').value;
+    var vis = document.getElementById('dgVis').value;
+    var pin = document.getElementById('dgPin').value.replace(/[^0-9]/g, '');
+    var trxPin = document.getElementById('dgTrxPin').value.replace(/[^0-9]/g, '');
+
+    if (!title) { out.innerHTML = '<div class="msg" style="color:var(--err)">Judul Daget wajib diisi.</div>'; return; }
+    if (amount < 1000) { out.innerHTML = '<div class="msg" style="color:var(--err)">Nominal total minimal Rp 1.000.</div>'; return; }
+    if (quota < 1) { out.innerHTML = '<div class="msg" style="color:var(--err)">Kuota penerima minimal 1 orang.</div>'; return; }
+
+    busy = true;
+    var btn = document.getElementById('btnCreateDg');
+    btn.disabled = true;
+    btn.textContent = 'Membuat...';
     try {
-      var r = JSON.parse(raw);
-      var box = document.getElementById('feedBox');
-      var list = (r.data && r.data.dagets) || [];
-      if (!r.success || !list.length) { box.innerHTML = '<div class="card mut">Belum ada Skyzz Daget publik aktif saat ini.</div>'; return; }
-      box.innerHTML = list.map(function(dg) {
-        return '<div class="card" style="display:flex;justify-content:space-between;align-items:center">' +
-               '<div><strong>' + dg.title + '</strong><div class="mut">Sisa kuota ' + Math.max(0, (dg.max_recipients||0) - (dg.claimed_count||0)) + ' &bull; ' + dg.code + '</div></div>' +
-               '<button type="button" class="btn" onclick="Skyzz.openDaget(\'' + dg.code + '\')">Buka</button></div>';
-      }).join('');
+      var r = await SkyzzBridge.post('/daget/create', {
+        title: title,
+        description: desc,
+        total_amount: amount,
+        max_recipients: quota,
+        split_mode: split,
+        visibility: vis,
+        pin: pin,
+        trx_pin: trxPin
+      });
+      if (r.success && r.data) {
+        var shareUrl = r.data.share_url || ('{{url_website}}/daget/' + r.data.code);
+        out.innerHTML = '<div class="share-box"><strong>Berhasil dibuat! Kode: ' + escHtml(r.data.code) + '</strong><br>' +
+          '<span style="word-break:break-all">' + escHtml(shareUrl) + '</span>' +
+          '<div style="display:flex;gap:8px;margin-top:8px">' +
+          '<button type="button" class="btn-out" onclick="copyLink(\'' + escHtml(shareUrl) + '\')">Salin Link</button>' +
+          '<button type="button" class="btn" onclick="shareLink(\'' + escHtml(title) + '\',\'' + escHtml(shareUrl) + '\')">Bagikan</button></div></div>';
+        SkyzzBridge.toast('Skyzz Daget berhasil dibuat!');
+        refreshBalanceLabel();
+        loadFeed();
+      } else {
+        out.innerHTML = '<div class="msg" style="color:var(--err)">' + escHtml(r.message || 'Gagal membuat Daget.') + '</div>';
+      }
+    } catch (_) {
+      out.innerHTML = '<div class="msg" style="color:var(--err)">Gagal menghubungi server.</div>';
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Bagikan Saldo Sekarang';
+      busy = false;
+    }
+  }
+
+  async function openClaimPrompt(rawCode) {
+    if (busy) return;
+    var code = cleanCode(rawCode);
+    var box = document.getElementById('claimInline');
+    if (!code) {
+      box.style.display = 'block';
+      box.innerHTML = '<div class="msg" style="color:var(--err)">Masukkan kode Daget terlebih dahulu.</div>';
+      return;
+    }
+    busy = true;
+    box.style.display = 'block';
+    box.innerHTML = '<div class="mut">Memeriksa amplop ' + escHtml(code) + '...</div>';
+    try {
+      var r = await SkyzzBridge.get('/daget/' + encodeURIComponent(code));
+      if (!r.success || !r.data || !r.data.daget) {
+        box.innerHTML = '<div class="msg" style="color:var(--err)">' + escHtml(r.message || 'Amplop Daget tidak ditemukan.') + '</div>';
+        return;
+      }
+      var dg = r.data.daget;
+      var statusText = dg.my_claim
+        ? '<div class="share-box">Anda sudah mengklaim Rp ' + Number(dg.my_claim.amount || 0).toLocaleString('id-ID') + '</div>'
+        : (dg.can_claim
+          ? (dg.requires_pin ? '<input id="claimPin" class="inp" type="password" inputmode="numeric" maxlength="6" placeholder="Masukkan PIN Klaim Daget">' : '') +
+            '<button id="btnDoClaim" type="button" class="btn" style="width:100%;margin-top:4px" onclick="executeClaim(\'' + escHtml(dg.code) + '\')">Klaim Saldo Sekarang</button>'
+          : '<div class="msg" style="color:var(--err)">Amplop sudah habis, kedaluwarsa, atau tidak aktif.</div>');
+      box.innerHTML = '<div style="font-size:14px;font-weight:800">' + escHtml(dg.title) + '</div>' +
+        '<div class="mut" style="margin-bottom:8px">Dari ' + escHtml(dg.creator_name) + ' &bull; Sisa kuota ' + Number(dg.remaining_slots || 0) + ' &bull; ' + escHtml(dg.split_mode) + '</div>' +
+        statusText;
+    } catch (_) {
+      box.innerHTML = '<div class="msg" style="color:var(--err)">Gagal memeriksa detail Daget.</div>';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function executeClaim(code) {
+    if (busy) return;
+    busy = true;
+    var btn = document.getElementById('btnDoClaim');
+    if (btn) { btn.disabled = true; btn.textContent = 'Mengklaim...'; }
+    var pinEl = document.getElementById('claimPin');
+    var pin = pinEl ? pinEl.value.replace(/[^0-9]/g, '') : '';
+    try {
+      var r = await SkyzzBridge.post('/daget/' + encodeURIComponent(code) + '/claim', { pin: pin });
+      var box = document.getElementById('claimInline');
+      if (r.success && r.data) {
+        box.innerHTML = '<div class="share-box"><strong>Klaim Berhasil!</strong> Anda menerima <strong>Rp ' +
+          Number(r.data.claimed_amount || 0).toLocaleString('id-ID') + '</strong></div>';
+        SkyzzBridge.toast(r.message || 'Berhasil klaim Skyzz Daget!');
+        refreshBalanceLabel();
+        loadFeed();
+      } else {
+        SkyzzBridge.toast(r.message || 'Gagal klaim Daget');
+        if (btn) { btn.disabled = false; btn.textContent = 'Klaim Saldo Sekarang'; }
+      }
+    } catch (_) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Klaim Saldo Sekarang'; }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function refreshBalanceLabel() {
+    try {
+      var r = await SkyzzBridge.get('/auth/me');
+      if (r.success && r.data && r.data.user) {
+        document.getElementById('balLbl').textContent = 'Rp ' + Number(r.data.user.balance || 0).toLocaleString('id-ID');
+      }
     } catch (_) {}
-  };
-  if (window.Skyzz) Skyzz.api('GET', '/daget/public', '', 'onDagetFeedReady');
+  }
+
+  function switchFeed(tab) {
+    activeFeed = tab;
+    document.getElementById('tabPublic').classList.toggle('active', tab === 'public');
+    document.getElementById('tabMine').classList.toggle('active', tab === 'mine');
+    loadFeed();
+  }
+
+  async function loadFeed() {
+    var box = document.getElementById('feedBox');
+    box.innerHTML = '<div class="card mut">Memuat data Daget...</div>';
+    if (activeFeed === 'mine') {
+      var rm = await SkyzzBridge.get('/daget/history/mine');
+      if (!rm.success || !rm.data) { box.innerHTML = '<div class="card mut">Masuk ke akun untuk melihat riwayat Daget Anda.</div>'; return; }
+      var created = rm.data.created || [];
+      var claimed = rm.data.claimed || [];
+      if (!created.length && !claimed.length) { box.innerHTML = '<div class="card mut">Belum ada riwayat buat atau klaim Daget.</div>'; return; }
+      var html = '';
+      created.forEach(function (c) {
+        var link = '{{url_website}}/daget/' + c.code;
+        html += '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+          '<div><strong>' + escHtml(c.title) + '</strong><div class="mut">Dibuat &bull; ' + escHtml(c.code) + ' &bull; Terklaim ' + Number(c.claimed_count || 0) + '/' + Number(c.max_recipients || 0) + '</div></div>' +
+          '<button type="button" class="btn-out" onclick="copyLink(\'' + escHtml(link) + '\')">Salin Link</button></div></div>';
+      });
+      claimed.forEach(function (c) {
+        html += '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center">' +
+          '<div><strong>' + escHtml(c.title) + '</strong><div class="mut">Diklaim &bull; ' + escHtml(c.code) + '</div></div>' +
+          '<strong style="color:var(--ok)">+Rp ' + Number(c.amount || 0).toLocaleString('id-ID') + '</strong></div></div>';
+      });
+      box.innerHTML = html;
+      return;
+    }
+
+    var r = await SkyzzBridge.get('/daget/public');
+    var list = (r.data && r.data.dagets) || [];
+    if (!r.success || !list.length) {
+      box.innerHTML = '<div class="card mut">Belum ada Skyzz Daget publik aktif saat ini.</div>';
+      return;
+    }
+    box.innerHTML = list.map(function (dg) {
+      var shareUrl = dg.share_url || ('{{url_website}}/daget/' + dg.code);
+      return '<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+        '<div><strong>' + escHtml(dg.title) + '</strong>' +
+        '<div class="mut">Sisa kuota ' + Number(dg.remaining_slots || 0) + ' &bull; ' + escHtml(dg.code) + (dg.requires_pin ? ' &bull; PIN' : '') + '</div></div>' +
+        '<div style="display:flex;gap:6px">' +
+        '<button type="button" class="btn-out" onclick="copyLink(\'' + escHtml(shareUrl) + '\')">Link</button>' +
+        '<button type="button" class="btn" onclick="openClaimPrompt(\'' + escHtml(dg.code) + '\')">Klaim</button></div></div>';
+    }).join('');
+  }
+
+  loadFeed();
 </script>
 </body>
 </html>

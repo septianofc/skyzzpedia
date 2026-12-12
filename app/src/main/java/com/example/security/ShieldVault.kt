@@ -162,17 +162,11 @@ object ShieldVault {
     fun sealForStorage(@Suppress("UNUSED_PARAMETER") context: Context, plainText: String, deviceSalt: String): String {
         if (plainText.isEmpty()) return ""
         val keyStoreSealed = runCatching {
-            val key = getOrCreateKeyStoreAesKey() ?: return@runCatching null
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-            val iv = cipher.iv
-            val enc = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-            val combined = ByteArray(1 + iv.size + enc.size)
-            combined[0] = iv.size.toByte()
-            System.arraycopy(iv, 0, combined, 1, iv.size)
-            System.arraycopy(enc, 0, combined, 1 + iv.size, enc.size)
-            AKS_PREFIX + hexEncode(combined)
-        }.getOrNull()
+            sealWithKeyStore(plainText)
+        }.getOrElse {
+            deleteCorruptedKeyStoreEntry()
+            runCatching { sealWithKeyStore(plainText) }.getOrNull()
+        }
         return if (!keyStoreSealed.isNullOrBlank()) keyStoreSealed else seal(plainText, deviceSalt)
     }
 
@@ -190,9 +184,36 @@ object ShieldVault {
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
                 String(cipher.doFinal(body), Charsets.UTF_8)
+            }.onFailure { err ->
+                val name = err.javaClass.simpleName
+                if (name.contains("KeyPermanentlyInvalidated") || name.contains("InvalidKey")) {
+                    deleteCorruptedKeyStoreEntry()
+                }
             }.getOrNull()
         }
         return unseal(cipherText, deviceSalt)
+    }
+
+    private fun sealWithKeyStore(plainText: String): String? {
+        val key = getOrCreateKeyStoreAesKey() ?: return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val enc = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(1 + iv.size + enc.size)
+        combined[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, combined, 1, iv.size)
+        System.arraycopy(enc, 0, combined, 1 + iv.size, enc.size)
+        return AKS_PREFIX + hexEncode(combined)
+    }
+
+    private fun deleteCorruptedKeyStoreEntry() = synchronized(aksLock) {
+        runCatching {
+            val ks = KeyStore.getInstance(AKS_PROVIDER).apply { load(null) }
+            if (ks.containsAlias(AKS_VAULT_ALIAS)) {
+                ks.deleteEntry(AKS_VAULT_ALIAS)
+            }
+        }
     }
 
     private fun getExistingKeyStoreAesKey(): SecretKey? = synchronized(aksLock) {
@@ -201,7 +222,8 @@ object ShieldVault {
     }
 
     private fun getOrCreateKeyStoreAesKey(): SecretKey? = synchronized(aksLock) {
-        getExistingKeyStoreAesKey()?.let { return it }
+        runCatching { getExistingKeyStoreAesKey() }.getOrNull()?.let { return it }
+        deleteCorruptedKeyStoreEntry()
         val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, AKS_PROVIDER)
         val spec = KeyGenParameterSpec.Builder(
             AKS_VAULT_ALIAS,

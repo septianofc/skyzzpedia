@@ -6,12 +6,17 @@
 <style>
   :root{--p:{{warna_utama}};--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--mut:#8E8E93;--bd:#E5E5EA}
   @media(prefers-color-scheme:dark){:root{--bg:#0B1220;--card:#131E31;--ink:#F2F6FC;--mut:#94A3B8;--bd:#22334D}}
-  *{box-sizing:border-box}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
   .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:14px;margin-bottom:12px}
-  .menu{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:0.5px solid var(--bd);font-size:14px;font-weight:600;cursor:pointer}
+  .menu{display:flex;justify-content:space-between;align-items:center;padding:13px 0;border-bottom:0.5px solid var(--bd);font-size:14px;font-weight:600;cursor:pointer}
   .menu:last-child{border-bottom:none}
   .mut{font-size:12px;color:var(--mut)}
+  .bal-card{display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .btn-ref{height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--bd);background:var(--bg);color:var(--ink);display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;cursor:pointer}
+  .btn-ref svg{width:14px;height:14px;transition:transform .5s ease}
+  .btn-ref.spin svg{transform:rotate(360deg)}
+  .btn-ref:disabled{opacity:.65}
 </style>
 </head>
 <body>
@@ -19,17 +24,71 @@
     <img src="{{foto_profil}}" alt="Profil" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:1px solid var(--bd)">
     <div>
       <div style="font-size:16px;font-weight:800">{{nama_user}}</div>
-      <div class="mut">{{email_user}} &bull; {{nama_membership}}</div>
+      <div class="mut">{{email_user}} &bull; <span id="tierLbl">{{nama_membership}}</span></div>
       <div class="mut">Referral: <strong>{{kode_referral}}</strong></div>
     </div>
   </div>
+
+  <div class="card bal-card">
+    <div>
+      <div class="mut">Saldo Dompet</div>
+      <div id="saldoVal" style="font-size:20px;font-weight:800;margin-top:2px">Rp {{saldo_user}}</div>
+      <div id="poinLbl" class="mut" style="margin-top:2px">{{poin_member}} {{nama_poin}}</div>
+    </div>
+    <button id="btnRefBal" type="button" class="btn-ref" onclick="refreshProfileBalance()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+      <span>Perbarui</span>
+    </button>
+  </div>
+
   <div class="card">
-    <div class="menu" onclick="Skyzz.openNative('pin_setup','')"><span>Keamanan PIN &amp; Biometrik</span><span>&rsaquo;</span></div>
-    <div class="menu" onclick="Skyzz.openPage('membership','{}')"><span>Paket Membership</span><span>&rsaquo;</span></div>
-    <div class="menu" onclick="Skyzz.openPage('mutasi','{}')"><span>Mutasi Saldo Lengkap</span><span>&rsaquo;</span></div>
-    <div class="menu" onclick="Skyzz.openAccountDeletion()"><span>Hapus Akun</span><span>&rsaquo;</span></div>
-    <div class="menu" style="color:#FF3B30" onclick="Skyzz.logout()"><span>Keluar Akun</span><span>&rsaquo;</span></div>
+    <div class="menu" onclick="safeAction(function(){Skyzz.openNative('pin_setup','')})"><span>Keamanan PIN &amp; Biometrik</span><span>&rsaquo;</span></div>
+    <div class="menu" onclick="safeAction(function(){Skyzz.openPage('membership','{}')})"><span>Paket Membership</span><span>&rsaquo;</span></div>
+    <div class="menu" onclick="safeAction(function(){Skyzz.openPage('mutasi','{}')})"><span>Mutasi Saldo Lengkap</span><span>&rsaquo;</span></div>
+    <div class="menu" onclick="safeAction(function(){Skyzz.openAccountDeletion()})"><span>Hapus Akun</span><span>&rsaquo;</span></div>
+    <div class="menu" style="color:#FF3B30" onclick="safeAction(function(){Skyzz.logout()})"><span>Keluar Akun</span><span>&rsaquo;</span></div>
   </div>
   {{footer_custom}}
+
+<script src="/assets/js/skyzz-bridge.js"></script>
+<script>
+  var actLock = false;
+  var refreshing = false;
+
+  function safeAction(fn) {
+    if (actLock) return;
+    actLock = true;
+    try { fn(); } catch (_) {}
+    setTimeout(function () { actLock = false; }, 650);
+  }
+
+  async function refreshProfileBalance() {
+    if (refreshing) return;
+    refreshing = true;
+    var btn = document.getElementById('btnRefBal');
+    btn.disabled = true;
+    btn.classList.add('spin');
+    try {
+      var r = await SkyzzBridge.get('/auth/me');
+      if (r.success && r.data && r.data.user) {
+        var u = r.data.user;
+        document.getElementById('saldoVal').textContent = 'Rp ' + Number(u.balance || 0).toLocaleString('id-ID');
+        document.getElementById('tierLbl').textContent = u.membership_name || 'Member';
+        document.getElementById('poinLbl').textContent = Number(u.points || 0).toLocaleString('id-ID') + ' {{nama_poin}}';
+        SkyzzBridge.toast('Saldo & profil diperbarui');
+      } else {
+        SkyzzBridge.toast(r.message || 'Gagal memperbarui data');
+      }
+    } catch (_) {
+      SkyzzBridge.toast('Gagal memperbarui data');
+    } finally {
+      setTimeout(function () {
+        btn.classList.remove('spin');
+        btn.disabled = false;
+        refreshing = false;
+      }, 450);
+    }
+  }
+</script>
 </body>
 </html>

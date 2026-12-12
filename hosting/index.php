@@ -93,15 +93,18 @@ $pkg = (string)($app['package_name'] ?: 'com.skyzzpediapay.app.id');
 $playUrl = 'https://play.google.com/store/apps/details?id=' . rawurlencode($pkg);
 $latestVer = null;
 try {
-    $latestVer = $pdo->query('SELECT play_store_url, download_url FROM app_versions WHERE is_active = 1 ORDER BY version_code DESC LIMIT 1')->fetch() ?: null;
+    $latestVer = $pdo->query('SELECT version_name, play_store_url, download_url FROM app_versions WHERE is_active = 1 ORDER BY version_code DESC LIMIT 1')->fetch() ?: null;
 } catch (Throwable) {
 }
 $configuredPlayUrl = trim((string)($latestVer['play_store_url'] ?? ''));
 $apkDownloadUrl = trim((string)($settings['apk_download_url'] ?? ($latestVer['download_url'] ?? '')));
-$fallbackDownloadUrl = $configuredPlayUrl !== '' ? $configuredPlayUrl : ($apkDownloadUrl !== '' ? $apkDownloadUrl : $playUrl);
+$hasExternalDownload = ($configuredPlayUrl !== '' || $apkDownloadUrl !== '');
+$fallbackDownloadUrl = $configuredPlayUrl !== ''
+    ? $configuredPlayUrl
+    : ($apkDownloadUrl !== '' ? $apkDownloadUrl : ($baseUrl . '/download'));
 $fallbackBtnLabel = $configuredPlayUrl !== ''
     ? 'Unduh ' . ($app['app_name'] ?? 'Skyzz Pedia') . ' di Google Play'
-    : ($apkDownloadUrl !== '' ? 'Unduh APK Resmi ' . ($app['app_name'] ?? 'Skyzz Pedia') : 'Unduh ' . ($app['app_name'] ?? 'Skyzz Pedia') . ' di Google Play');
+    : ($apkDownloadUrl !== '' ? 'Unduh APK Resmi ' . ($app['app_name'] ?? 'Skyzz Pedia') : 'Info Unduh Aplikasi Resmi');
 
 // 1. /.well-known/assetlinks.json — Dynamic Verified Android App Links Manifest
 if ($path === '.well-known/assetlinks.json') {
@@ -141,7 +144,31 @@ if ($path === 'turnstile-widget') {
     exit;
 }
 
-// 2. /daget/{code} — SKYZZ DAGET Web Landing + App Scheme + Intent Fallback (iPhone Style)
+// 1c. /download — Clean APK Download Info Page when no external Play Store URL is configured
+if ($path === 'download') {
+    $appName = $e($app['app_name']);
+    $verLabel = $e((string)($latestVer['version_name'] ?? ($app['app_version'] ?? 'v1.0.0.0')));
+    $pageTitle = 'Unduh ' . ($app['app_name'] ?? 'Skyzz Pedia');
+    $showTopBar = true;
+    require __DIR__ . '/views/layouts/iphone-head.php';
+    echo '<main class="ios-shell"><section class="ios-card" style="text-align:center">';
+    echo "<img src=\"{$e($app['logo_url'] ?? '/assets/img/logo.png')}\" alt=\"{$appName}\" style=\"width:64px;height:64px;border-radius:16px;object-fit:contain;margin-bottom:10px;border:0.5px solid var(--ios-border)\">";
+    echo "<div><span class=\"ios-pill\">Versi {$verLabel}</span></div>";
+    echo "<h1 class=\"ios-title\">Aplikasi {$appName}</h1>";
+    if ($hasExternalDownload) {
+        $directUrl = $configuredPlayUrl !== '' ? $configuredPlayUrl : $apkDownloadUrl;
+        echo '<p class="ios-sub">Unduh versi resmi aplikasi ' . $appName . ' untuk melanjutkan akses layanan.</p>';
+        echo "<a class=\"ios-btn\" href=\"{$e($directUrl)}\">{$e($fallbackBtnLabel)}</a>";
+    } else {
+        echo '<p class="ios-sub">Silakan minta tautan instalasi APK resmi terbaru kepada admin atau gunakan aplikasi yang sudah terpasang di perangkat Anda.</p>';
+        echo "<a class=\"ios-btn\" href=\"skyzzpedia://beranda\">Buka Aplikasi {$appName}</a>";
+    }
+    echo '</section></main>';
+    require __DIR__ . '/views/layouts/iphone-footer.php';
+    exit;
+}
+
+// 2. /daget/{code} — SKYZZ DAGET Web Landing + App Scheme + Safe Fallback (iPhone Style)
 if (str_starts_with($path, 'daget/')) {
     $code = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', substr($path, 6)));
     $stmt = $pdo->prepare('SELECT * FROM dagets WHERE code = :c LIMIT 1');
@@ -154,7 +181,9 @@ if (str_starts_with($path, 'daget/')) {
     $expired = $daget && !empty($daget['expires_at']) && strtotime((string)$daget['expires_at']) < time();
     $schemeUrl = 'skyzzpedia://daget/' . rawurlencode($code);
     $intentUrl = 'intent://' . parse_url($baseUrl, PHP_URL_HOST) . '/daget/' . rawurlencode($code)
-        . '#Intent;scheme=https;package=' . rawurlencode($pkg) . ';S.browser_fallback_url=' . rawurlencode($fallbackDownloadUrl) . ';end';
+        . '#Intent;scheme=https;package=' . rawurlencode($pkg)
+        . ($hasExternalDownload ? ';S.browser_fallback_url=' . rawurlencode($fallbackDownloadUrl) : '')
+        . ';end';
 
     $pageTitle = ($daget ? (string)$daget['title'] : 'Skyzz Daget') . ' — ' . ($app['app_name'] ?? 'Skyzz Pedia');
     $showTopBar = true;
@@ -168,7 +197,7 @@ if (str_starts_with($path, 'daget/')) {
             ? 'Kuota habis atau sudah kedaluwarsa'
             : ('Sisa kuota: ' . $slots . ' dari ' . (int)$daget['max_recipients'] . ' penerima');
         echo "<div class=\"ios-alert " . ((!$daget['is_active'] || $expired || $slots <= 0) ? 'ios-alert-warn' : 'ios-alert-ok') . "\" style=\"margin-bottom:16px;text-align:center\">{$e($statusText)}</div>";
-        echo "<a class=\"ios-btn\" href=\"{$e($schemeUrl)}\" onclick=\"setTimeout(function(){window.location.href='" . $e($intentUrl) . "';},350)\">Buka &amp; Klaim di Aplikasi {$appName}</a>";
+        echo "<a class=\"ios-btn\" href=\"{$e($schemeUrl)}\" onclick=\"var t=setTimeout(function(){if(document.visibilityState==='visible')window.location.href=" . $e(json_encode($intentUrl)) . ";},900);window.addEventListener('pagehide',function(){clearTimeout(t);},{once:true});document.addEventListener('visibilitychange',function(){if(document.visibilityState!=='visible')clearTimeout(t);});\">Buka &amp; Klaim di Aplikasi {$appName}</a>";
     }
     echo "<a class=\"ios-btn ios-btn-secondary\" href=\"{$e($fallbackDownloadUrl)}\">{$e($fallbackBtnLabel)}</a>";
     echo '</section></main>';
@@ -207,7 +236,9 @@ if (str_starts_with($path, 'open/') || $path === 'open') {
     }
     $appName = $e($app['app_name']);
     $intentUrl = 'intent://' . parse_url($baseUrl, PHP_URL_HOST) . '/open/' . ltrim($sub, '/')
-        . '#Intent;scheme=https;package=' . rawurlencode($pkg) . ';S.browser_fallback_url=' . rawurlencode($playUrl) . ';end';
+        . '#Intent;scheme=https;package=' . rawurlencode($pkg)
+        . ($hasExternalDownload ? ';S.browser_fallback_url=' . rawurlencode($fallbackDownloadUrl) : '')
+        . ';end';
 
     $pageTitle = $label . ' — ' . ($app['app_name'] ?? 'Skyzz Pedia');
     $showTopBar = true;
@@ -218,7 +249,7 @@ if (str_starts_with($path, 'open/') || $path === 'open') {
     echo "<h1 class=\"ios-title\">{$e($label)}</h1>";
     echo '<p class="ios-sub">Tautan resmi Android App Links Skyzz Pedia. Ketuk tombol di bawah untuk langsung membuka halaman tujuan di aplikasi.</p>';
     echo "<a class=\"ios-btn\" href=\"{$e($intentUrl)}\">Buka di Aplikasi {$appName}</a>";
-    echo "<a class=\"ios-btn ios-btn-secondary\" href=\"{$e($playUrl)}\">Pasang dari Google Play Store</a>";
+    echo "<a class=\"ios-btn ios-btn-secondary\" href=\"{$e($fallbackDownloadUrl)}\">{$e($fallbackBtnLabel)}</a>";
     echo '</section></main>';
     require __DIR__ . '/views/layouts/iphone-footer.php';
     exit;

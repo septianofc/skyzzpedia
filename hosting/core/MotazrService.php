@@ -126,9 +126,9 @@ class MotazrService
                     `qris_image_url`, `admin_fee`, `min_amount`, `max_amount`, `requires_login`,
                     `requires_proof`, `allow_topup`, `allow_checkout`, `instructions`, `sort_order`, `enabled`
                 ) VALUES (
-                    'motazr', 'MotaZR Direct Payment', 'gateway', 'auto', NULL, 'MotaZR Gateway',
+                    'motazr', 'Transfer Kode Unik Otomatis', 'gateway', 'auto', NULL, 'Gateway Transfer Otomatis',
                     NULL, 0, 10000, 5000000, 1,
-                    0, 1, 0, 'Pembayaran otomatis melalui MotaZR Direct Payment. Transfer tepat sesuai Total Bayar hingga digit kode unik.', 1, 0
+                    0, 1, 0, 'Pembayaran transfer otomatis dengan kode unik. Transfer tepat sesuai Total Bayar hingga digit kode unik.', 1, 0
                 )"
             );
 
@@ -143,11 +143,13 @@ class MotazrService
             'motazr_enabled',
             'motazr_api_key',
             'motazr_webhook_secret',
+            'motazr_pay_webhook_secret',
             'motazr_api_url',
             'motazr_min_amount',
             'motazr_max_amount',
             'motazr_expiry_minutes',
             'motazr_allowed_ips',
+            'motazr_pay_allowed_ips',
         ];
         $placeholders = [];
         $params = [];
@@ -173,17 +175,25 @@ class MotazrService
 
         $cfgBase = Database::config();
         $siteUrl = rtrim((string)($cfgBase['base_url'] ?? 'https://app.septianfr.web.id'), '/');
+        $webhookSecret = (string)($raw['motazr_webhook_secret'] ?? '');
+        if ($webhookSecret === '') {
+            $webhookSecret = (string)($raw['motazr_pay_webhook_secret'] ?? '');
+        }
+        $allowedIps = (string)($raw['motazr_allowed_ips'] ?? '');
+        if ($allowedIps === '') {
+            $allowedIps = (string)($raw['motazr_pay_allowed_ips'] ?? '');
+        }
 
         return [
             'enabled' => ($raw['motazr_enabled'] ?? '0') === '1',
             'api_key' => (string)($raw['motazr_api_key'] ?? ''),
-            'webhook_secret' => (string)($raw['motazr_webhook_secret'] ?? ''),
+            'webhook_secret' => $webhookSecret,
             'api_url' => rtrim($apiUrl, '/'),
             'callback_url' => $siteUrl . '/api/v1/callbacks/motazr',
             'min_amount' => $minAmt,
             'max_amount' => $maxAmt,
             'expiry_minutes' => $expiryMin,
-            'allowed_ips' => (string)($raw['motazr_allowed_ips'] ?? ''),
+            'allowed_ips' => $allowedIps,
         ];
     }
 
@@ -206,7 +216,7 @@ class MotazrService
     {
         $apiKey = trim((string)($cfg['api_key'] ?? ''));
         if ($apiKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key MotaZR belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan pembayaran transfer otomatis belum dikonfigurasi.'];
         }
         $endpoint = self::assertSafeMotazrUrl((string)($cfg['api_url'] ?? 'https://app.motazr.com/api/payment'));
         $extraHeaders = [];
@@ -222,7 +232,7 @@ class MotazrService
             return [
                 'ok' => false,
                 'http_code' => $res['http_code'],
-                'message' => 'Respons MotaZR tidak mengembalikan uuid atau URL pembayaran.',
+                'message' => 'Gateway pembayaran tidak mengembalikan ID atau URL tagihan.',
                 'raw' => $res['raw'],
             ];
         }
@@ -238,7 +248,7 @@ class MotazrService
     {
         $apiKey = trim((string)($cfg['api_key'] ?? ''));
         if ($apiKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key MotaZR belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan pembayaran transfer otomatis belum dikonfigurasi.'];
         }
         $cleanUuid = preg_replace('/[^A-Za-z0-9_-]/', '', trim($uuid));
         if ($cleanUuid === '') {
@@ -261,7 +271,7 @@ class MotazrService
     {
         $apiKey = trim((string)($cfg['api_key'] ?? ''));
         if ($apiKey === '') {
-            return ['ok' => false, 'http_code' => 400, 'message' => 'API Key MotaZR belum diisi di Panel Admin.'];
+            return ['ok' => false, 'http_code' => 400, 'message' => 'Layanan pembayaran transfer otomatis belum dikonfigurasi.'];
         }
         $cleanUuid = preg_replace('/[^A-Za-z0-9_-]/', '', trim($uuid));
         if ($cleanUuid === '') {
@@ -485,7 +495,7 @@ class MotazrService
                 'ok' => false,
                 'http_code' => $code,
                 'curl_error' => $err,
-                'message' => 'Gagal menghubungi gateway MotaZR: ' . ($err ?: 'timeout'),
+                'message' => 'Gagal menghubungi gateway pembayaran: ' . ($err ?: 'timeout'),
                 'data' => [],
                 'raw' => '',
             ];
@@ -497,7 +507,7 @@ class MotazrService
         }
 
         $ok = ($code >= 200 && $code < 300);
-        $msg = (string)($decoded['message'] ?? $decoded['error'] ?? ($ok ? 'OK' : 'Gateway MotaZR mengembalikan HTTP ' . $code));
+        $msg = (string)($decoded['message'] ?? $decoded['error'] ?? ($ok ? 'OK' : 'Gateway pembayaran mengembalikan HTTP ' . $code));
         return [
             'ok' => $ok,
             'http_code' => $code,

@@ -722,13 +722,13 @@ class MotazrPayController
         ]);
     }
 
-    /** POST /api/v1/callbacks/motazr-pay — Webhook for MotaZR Pay Tagihan */
+    /** POST /api/v1/callbacks/motazr-pay — Webhook for Tagihan */
     public static function handleBillWebhook(PDO $pdo): never
     {
         MotazrPayService::ensureSchema($pdo);
         $rawBody = file_get_contents('php://input') ?: '';
         $hdrEvent = trim(AuthMiddleware::getHeader('X-Motazr-Event'));
-        $delivery = AuthMiddleware::getHeader('X-Motazr-Delivery');
+        $delivery = trim(AuthMiddleware::getHeader('X-Motazr-Delivery'));
         $signature = AuthMiddleware::getHeader('X-Motazr-Signature');
         $timestamp = AuthMiddleware::getHeader('X-Motazr-Timestamp');
 
@@ -741,16 +741,22 @@ class MotazrPayController
         $event = $bodyEvent !== '' ? $bodyEvent : $hdrEvent;
 
         $cfg = MotazrPayService::getConfig($pdo);
+        $directCfg = MotazrService::getConfig($pdo);
         if (class_exists('IpAccessControl')) {
             IpAccessControl::assertMotazrWebhookIpAllowed($pdo, $cfg, $event, $delivery, 'motazr_pay');
         }
 
-        $sigCheck = MotazrPayService::verifyWebhookSignature($rawBody, $signature, [$cfg['webhook_secret'], $cfg['api_key']], $timestamp);
+        $sigCheck = MotazrPayService::verifyWebhookSignature(
+            $rawBody,
+            $signature,
+            [$cfg['webhook_secret'], $directCfg['webhook_secret'], $cfg['api_key']],
+            $timestamp
+        );
         $logId = self::insertWebhookLog($pdo, 'motazr_pay', $event, $delivery, $norm['uuid'], $norm['client_ref'], $sigCheck, $decoded);
 
         if (!$sigCheck['valid']) {
             Security::logSecurityEvent($pdo, null, 'webhook', 'motazr_pay_invalid_sig', 'block', ['event' => $event, 'reason' => $sigCheck['reason']]);
-            Response::error('Signature webhook MotaZR Pay tidak valid.', 'INVALID_WEBHOOK_SIGNATURE', 401);
+            Response::error('Signature webhook pembayaran tidak valid.', 'INVALID_WEBHOOK_SIGNATURE', 401);
         }
 
         if ($delivery !== '' && self::isDuplicateDelivery($pdo, 'motazr_pay', $delivery, $logId)) {
@@ -760,7 +766,7 @@ class MotazrPayController
 
         if (strtolower($event) === 'test') {
             self::updateWebhookLog($pdo, $logId, 'processed_test', null);
-            Response::ok(['event' => 'test'], 'Webhook test MotaZR Pay berhasil diverifikasi.');
+            Response::ok(['event' => 'test'], 'Webhook test berhasil diverifikasi.');
         }
 
         if ($hdrEvent !== '' && $bodyEvent !== '' && strtolower($hdrEvent) !== strtolower($bodyEvent)) {
@@ -784,18 +790,18 @@ class MotazrPayController
         self::updateWebhookLog($pdo, $logId, $outcome['status'], $outcome['error']);
 
         if (!$outcome['ok']) {
-            Response::error($outcome['error'] ?: 'Gagal memproses webhook MotaZR Pay.', 'WEBHOOK_PROCESS_FAILED', $outcome['http_code']);
+            Response::error($outcome['error'] ?: 'Gagal memproses webhook pembayaran.', 'WEBHOOK_PROCESS_FAILED', $outcome['http_code']);
         }
-        Response::ok(['status' => $outcome['status'], 'uuid' => $norm['uuid']], 'Webhook MotaZR Pay diproses.');
+        Response::ok(['status' => $outcome['status'], 'uuid' => $norm['uuid']], 'Webhook pembayaran diproses.');
     }
 
-    /** POST /api/v1/callbacks/motazr-pay-transfer — Webhook for MotaZR Pay Disbursement (transfer.success / transfer.failed) */
+    /** POST /api/v1/callbacks/motazr-pay-transfer — Webhook for Disbursement (transfer.success / transfer.failed) */
     public static function handleTransferWebhook(PDO $pdo): never
     {
         MotazrPayService::ensureSchema($pdo);
         $rawBody = file_get_contents('php://input') ?: '';
         $hdrEvent = trim(AuthMiddleware::getHeader('X-Motazr-Event'));
-        $delivery = AuthMiddleware::getHeader('X-Motazr-Delivery');
+        $delivery = trim(AuthMiddleware::getHeader('X-Motazr-Delivery'));
         $signature = AuthMiddleware::getHeader('X-Motazr-Signature');
         $timestamp = AuthMiddleware::getHeader('X-Motazr-Timestamp');
 
@@ -808,16 +814,22 @@ class MotazrPayController
         $event = $bodyEvent !== '' ? $bodyEvent : $hdrEvent;
 
         $cfg = MotazrPayService::getConfig($pdo);
+        $directCfg = MotazrService::getConfig($pdo);
         if (class_exists('IpAccessControl')) {
             IpAccessControl::assertMotazrWebhookIpAllowed($pdo, $cfg, $event, $delivery, 'motazr_pay_transfer');
         }
 
-        $sigCheck = MotazrPayService::verifyWebhookSignature($rawBody, $signature, [$cfg['webhook_secret'], $cfg['disbursement_api_key']], $timestamp);
+        $sigCheck = MotazrPayService::verifyWebhookSignature(
+            $rawBody,
+            $signature,
+            [$cfg['webhook_secret'], $directCfg['webhook_secret'], $cfg['disbursement_api_key']],
+            $timestamp
+        );
         $logId = self::insertWebhookLog($pdo, 'motazr_pay_transfer', $event, $delivery, $norm['uuid'], $norm['client_ref'], $sigCheck, $decoded);
 
         if (!$sigCheck['valid']) {
             Security::logSecurityEvent($pdo, null, 'webhook', 'motazr_transfer_invalid_sig', 'block', ['event' => $event, 'reason' => $sigCheck['reason']]);
-            Response::error('Signature webhook disbursement MotaZR Pay tidak valid.', 'INVALID_WEBHOOK_SIGNATURE', 401);
+            Response::error('Signature webhook transfer QRIS tidak valid.', 'INVALID_WEBHOOK_SIGNATURE', 401);
         }
 
         if ($delivery !== '' && self::isDuplicateDelivery($pdo, 'motazr_pay_transfer', $delivery, $logId)) {
@@ -1125,13 +1137,14 @@ class MotazrPayController
                 'ip' => Security::clientIp(),
             ]);
             $safeBodyJson = json_encode(MotazrService::sanitizeForLog($decoded), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $delTrim = trim($delivery);
             $pdo->prepare(
                 'INSERT INTO payment_webhook_logs (gateway, event_name, delivery_id, uuid, client_ref, signature_valid, process_status, headers_json, payload_json, error_message)
                  VALUES (:gw, :ev, :del, :uuid, :cref, :sv, :ps, :hdr, :pay, :err)'
             )->execute([
                 ':gw' => $gateway,
                 ':ev' => mb_substr($event ?: 'unknown', 0, 64),
-                ':del' => mb_substr($delivery, 0, 120),
+                ':del' => $delTrim !== '' ? mb_substr($delTrim, 0, 120) : null,
                 ':uuid' => mb_substr($uuid, 0, 100),
                 ':cref' => mb_substr($clientRef, 0, 100),
                 ':sv' => !empty($sigCheck['valid']) ? 1 : 0,

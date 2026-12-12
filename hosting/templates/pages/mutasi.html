@@ -6,9 +6,14 @@
 <style>
   :root{--p:{{warna_utama}};--bg:#F2F2F7;--card:#FFFFFF;--ink:#1C1C1E;--mut:#8E8E93;--bd:#E5E5EA;--ok:#34C759;--err:#FF3B30}
   @media(prefers-color-scheme:dark){:root{--bg:#0B1220;--card:#131E31;--ink:#F2F6FC;--mut:#94A3B8;--bd:#22334D}}
-  *{box-sizing:border-box}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
   .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:14px;margin-bottom:12px}
+  .bal-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .btn-ref{height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--bd);background:var(--bg);color:var(--ink);display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;cursor:pointer}
+  .btn-ref svg{width:14px;height:14px;transition:transform .5s ease}
+  .btn-ref.spin svg{transform:rotate(360deg)}
+  .btn-ref:disabled{opacity:.65}
   .chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:10px}
   .chip{border:1px solid var(--bd);background:var(--card);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer}
   .chip.active{background:var(--p);color:#fff;border-color:var(--p)}
@@ -18,9 +23,15 @@
 </style>
 </head>
 <body>
-  <div class="card">
-    <div style="font-size:12px;color:var(--mut)">Saldo Dompet Aktif</div>
-    <div style="font-size:24px;font-weight:800;margin-top:2px">Rp {{saldo_user}}</div>
+  <div class="card bal-head">
+    <div>
+      <div style="font-size:12px;color:var(--mut)">Saldo Dompet Aktif</div>
+      <div id="saldoVal" style="font-size:24px;font-weight:800;margin-top:2px">Rp {{saldo_user}}</div>
+    </div>
+    <button id="btnRefBal" type="button" class="btn-ref" onclick="refreshAll()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+      <span>Segarkan</span>
+    </button>
   </div>
   <div class="chips">
     <button type="button" class="chip active" onclick="loadMutasi('all',this)">Semua</button>
@@ -31,8 +42,21 @@
   </div>
   <div class="card" id="mutasiList"><div class="mut">Memuat mutasi saldo...</div></div>
   {{footer_custom}}
+
+<script src="/assets/js/skyzz-bridge.js"></script>
 <script>
+  var activeType = 'all';
+  var mutasiBusy = false;
+  var refreshing = false;
+
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+
   window.onMutasiReady = function(raw) {
+    mutasiBusy = false;
     try {
       var r = JSON.parse(raw);
       var box = document.getElementById('mutasiList');
@@ -41,19 +65,53 @@
       box.innerHTML = list.map(function(m) {
         var amt = Number(m.amount || 0);
         var isPlus = amt >= 0;
-        return '<div class="item"><div><div style="font-size:13px;font-weight:700">' + (m.description || m.type) + '</div>' +
+        return '<div class="item"><div><div style="font-size:13px;font-weight:700">' + escHtml(m.description || m.type) + '</div>' +
                '<div class="mut">Saldo: Rp ' + Number(m.balance_before || 0).toLocaleString('id-ID') + ' &rarr; Rp ' + Number(m.balance_after || 0).toLocaleString('id-ID') + '</div>' +
-               '<div class="mut">' + (m.created_at || '') + '</div></div>' +
+               '<div class="mut">' + escHtml(m.created_at || '') + '</div></div>' +
                '<div style="font-size:13px;font-weight:800;color:' + (isPlus ? 'var(--ok)' : 'var(--err)') + '">' +
                (isPlus ? '+' : '') + 'Rp ' + Math.abs(amt).toLocaleString('id-ID') + '</div></div>';
       }).join('');
-    } catch (_) {}
+    } catch (_) {
+      mutasiBusy = false;
+    }
   };
+
   function loadMutasi(type, btn) {
+    if (mutasiBusy && type === activeType && btn) return;
+    activeType = type || 'all';
     document.querySelectorAll('.chip').forEach(function(c){ c.classList.remove('active'); });
     if (btn) btn.classList.add('active');
-    if (window.Skyzz) Skyzz.api('GET', '/wallet/history?type=' + encodeURIComponent(type), '', 'onMutasiReady');
+    if (window.Skyzz) {
+      mutasiBusy = true;
+      Skyzz.api('GET', '/wallet/history?type=' + encodeURIComponent(activeType), '', 'onMutasiReady');
+      setTimeout(function () { mutasiBusy = false; }, 1200);
+    }
   }
+
+  async function refreshAll() {
+    if (refreshing) return;
+    refreshing = true;
+    var btn = document.getElementById('btnRefBal');
+    btn.disabled = true;
+    btn.classList.add('spin');
+    try {
+      var r = await SkyzzBridge.get('/auth/me');
+      if (r.success && r.data && r.data.user) {
+        document.getElementById('saldoVal').textContent = 'Rp ' + Number(r.data.user.balance || 0).toLocaleString('id-ID');
+        SkyzzBridge.toast('Saldo & mutasi diperbarui');
+      }
+      loadMutasi(activeType);
+    } catch (_) {
+      SkyzzBridge.toast('Gagal memperbarui mutasi');
+    } finally {
+      setTimeout(function () {
+        btn.classList.remove('spin');
+        btn.disabled = false;
+        refreshing = false;
+      }, 450);
+    }
+  }
+
   loadMutasi('all');
 </script>
 </body>

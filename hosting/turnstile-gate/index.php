@@ -230,11 +230,11 @@ $enforceRateLimit = static function (string $scope, int $maxPerMin) use ($pdo, $
 $verifyTurnstile = static function (string $token) use ($settings, $cfg, $ip): array {
     $clean = trim($token);
     if ($clean === '') {
-        return ['ok' => false, 'reason' => 'Token Cloudflare Turnstile kosong.'];
+        return ['ok' => false, 'reason' => 'Token Verifikasi Keamanan kosong.'];
     }
     $secret = trim((string)($settings['turnstile_secret_key'] ?? ''));
     if ($secret === '') {
-        return ['ok' => false, 'reason' => 'Secret Key Cloudflare Turnstile belum diisi di Admin Panel.'];
+        return ['ok' => false, 'reason' => 'Kunci Verifikasi Keamanan belum diisi di Admin Panel.'];
     }
     if (!function_exists('curl_init')) {
         return ['ok' => false, 'reason' => 'Ekstensi cURL server tidak aktif.'];
@@ -259,13 +259,13 @@ $verifyTurnstile = static function (string $token) use ($settings, $cfg, $ip): a
     curl_close($ch);
 
     if ($raw === false) {
-        return ['ok' => false, 'reason' => 'Koneksi ke Cloudflare Siteverify gagal (' . ($curlErr ?: 'cURL error') . ').'];
+        return ['ok' => false, 'reason' => 'Koneksi ke layanan verifikasi keamanan gagal (' . ($curlErr ?: 'cURL error') . ').'];
     }
 
     $dec = is_string($raw) ? json_decode($raw, true) : null;
     if ($httpCode !== 200 || !is_array($dec) || empty($dec['success'])) {
         $errs = is_array($dec['error-codes'] ?? null) ? implode(',', $dec['error-codes']) : 'verify_failed';
-        return ['ok' => false, 'reason' => 'Verifikasi Cloudflare Turnstile gagal (' . $errs . ').'];
+        return ['ok' => false, 'reason' => 'Verifikasi Keamanan gagal (' . $errs . ').'];
     }
 
     $hostname = strtolower(trim((string)($dec['hostname'] ?? '')));
@@ -276,7 +276,7 @@ $verifyTurnstile = static function (string $token) use ($settings, $cfg, $ip): a
             strtolower((string)preg_replace('/:\d+$/', '', (string)($_SERVER['SERVER_NAME'] ?? ''))),
         ]);
         if (!empty($allowedHosts) && !in_array($hostname, $allowedHosts, true)) {
-            return ['ok' => false, 'reason' => 'Hostname Turnstile (' . $hostname . ') tidak cocok dengan domain server.'];
+            return ['ok' => false, 'reason' => 'Hostname verifikasi (' . $hostname . ') tidak cocok dengan domain server.'];
         }
     }
 
@@ -347,10 +347,10 @@ if ($method === 'POST') {
                 'reason' => $cfCheck['reason'] ?? '',
                 'ua' => $ua,
             ]);
-            $jsonErr($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile gagal.', 'TURNSTILE_FAILED', 422);
+            $jsonErr($cfCheck['reason'] ?: 'Verifikasi Keamanan gagal.', 'TURNSTILE_FAILED', 422);
         }
     } else {
-        $jsonErr('Site Key atau Secret Key Cloudflare Turnstile belum diisi di Admin Panel.', 'TURNSTILE_NOT_CONFIGURED', 422);
+        $jsonErr('Kunci Verifikasi Keamanan belum diisi di Admin Panel.', 'TURNSTILE_NOT_CONFIGURED', 422);
     }
 
     $ticket = $issueGateTicket($purpose, 300);
@@ -359,7 +359,7 @@ if ($method === 'POST') {
         'purpose' => $purpose,
         'gate_ticket' => $ticket,
         'expires_in' => 300,
-    ], 'Verifikasi Cloudflare Turnstile berhasil');
+    ], 'Verifikasi Keamanan berhasil');
 }
 
 /* ==========================================================================

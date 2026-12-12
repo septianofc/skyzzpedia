@@ -122,7 +122,7 @@ if ($method === 'POST') {
                 'reason' => $cfCheck['reason'] ?? '',
                 'user_agent' => $ua,
             ]);
-            Response::error($cfCheck['reason'] ?: 'Verifikasi Cloudflare Turnstile gagal.', 'TURNSTILE_FAILED', 422);
+            Response::error($cfCheck['reason'] ?: 'Verifikasi Keamanan gagal.', 'TURNSTILE_FAILED', 422);
         }
     }
 
@@ -148,7 +148,7 @@ if ($method === 'POST') {
         'purpose' => $purpose,
         'gate_ticket' => $ticket,
         'expires_in' => 300,
-    ], 'Verifikasi Cloudflare Turnstile berhasil');
+    ], 'Verifikasi Keamanan berhasil');
 }
 
 /* ==========================================================================
@@ -231,7 +231,7 @@ if ($isWidget) {
     async function requestGateTicket(cfToken) {
       var st = document.getElementById('cfStatus');
       var rb = document.getElementById('cfRetry');
-      if (st) st.textContent = 'Memvalidasi tiket Gerbang Turnstile...';
+      if (st) st.textContent = 'Memvalidasi sesi Verifikasi Keamanan...';
       var rcToken = '';
       if (gateConfig.recaptchaSiteKey && window.grecaptcha && window.grecaptcha.execute) {
         try { rcToken = await window.grecaptcha.execute(gateConfig.recaptchaSiteKey, { action: gateConfig.purpose === 'register' ? 'register' : 'login' }); } catch (_) {}
@@ -297,7 +297,7 @@ if ($isWidget) {
         });
         if (st) st.textContent = '';
       } catch (err) {
-        if (st) st.textContent = 'Widget Turnstile tidak dapat dimuat.';
+        if (st) st.textContent = 'Widget Keamanan tidak dapat dimuat.';
         if (rb) rb.style.display = 'inline-block';
         emit('error', '', '', '');
       }

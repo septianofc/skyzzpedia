@@ -906,27 +906,27 @@
         ),
         fieldInput(
           st.has_motazr_webhook_secret === '1'
-            ? 'Webhook Secret MotaZR (Tersimpan — kosongkan jika pakai API Key)'
-            : 'Webhook Secret MotaZR (Opsional)',
+            ? 'Webhook Secret Terpadu (Tersimpan & disinkronkan ke seluruh Gateway)'
+            : 'Webhook Secret Terpadu (Opsional — berlaku untuk Direct, Pay & QRIS)',
           'motazr_webhook_secret',
           '',
           'password',
-          { placeholder: st.has_motazr_webhook_secret === '1' ? 'Sudah tersimpan di server (masked)' : 'Kosongkan jika sama dengan API Key' }
+          { placeholder: st.has_motazr_webhook_secret === '1' ? 'Sudah tersimpan & tersinkron (masked)' : 'Kosongkan jika sama dengan API Key' }
         ),
       ]),
       el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
         fieldCheck('Hapus API Key MotaZR tersimpan', 'clear_motazr_api_key', false),
-        fieldCheck('Hapus Webhook Secret MotaZR tersimpan', 'clear_motazr_webhook_secret', false),
+        fieldCheck('Hapus Webhook Secret Terpadu tersimpan', 'clear_motazr_webhook_secret', false),
       ]),
       el('div', { class: 'form-row' }, [
         fieldInput('URL Endpoint API MotaZR Direct Payment', 'motazr_api_url', st.motazr_api_url || 'https://app.motazr.com/api/payment'),
         el('div', { class: 'field' }, [
-          el('label', { text: 'Callback / Webhook URL (Salin ke Dashboard MotaZR)' }),
+          el('label', { text: 'Callback / Webhook URL Terpadu (1 URL untuk Direct, Pay & QRIS)' }),
           el('div', { class: 'btn-group' }, [
             el('input', { type: 'text', name: 'motazr_callback_url', value: callbackUrl, readonly: 'readonly' }),
             el('button', {
               type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin',
-              onClick: () => { navigator.clipboard?.writeText(callbackUrl); toast('Callback URL disalin'); },
+              onClick: () => { navigator.clipboard?.writeText(callbackUrl); toast('Callback URL terpadu disalin'); },
             }),
           ]),
         ]),
@@ -937,7 +937,7 @@
         fieldInput('Masa Berlaku Pembayaran (Menit)', 'motazr_expiry_minutes', st.motazr_expiry_minutes || '60', 'number', { min: '5', max: '1440', required: true }),
       ]),
       fieldInput(
-        'Daftar IP / CIDR Callback MotaZR yang Diizinkan (Opsional — 1 IP atau CIDR per baris; kosong = izinkan semua IP ber-signature valid)',
+        'Daftar IP / CIDR Callback Terpadu yang Diizinkan (Opsional — berlaku untuk semua webhook MotaZR)',
         'motazr_allowed_ips',
         st.motazr_allowed_ips || '',
         'textarea',
@@ -965,15 +965,15 @@
 
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: 'Konfigurasi MotaZR Direct Payment (Khusus Direct Payment)' }),
+        el('h3', { text: 'Konfigurasi MotaZR Direct Payment (Webhook Terpadu)' }),
         el('div', { class: 'btn-group' }, [
           pill(st.motazr_enabled === '1' ? 'MotaZR Aktif' : 'Nonaktif', st.motazr_enabled === '1' ? 'ok' : 'warn'),
           pill(st.has_motazr_api_key === '1' ? 'API Key Tersimpan' : 'API Key Belum Diisi', st.has_motazr_api_key === '1' ? 'ok' : 'err'),
         ]),
       ]),
       el('div', { style: 'background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:12.5px' }, [
-        el('strong', { text: 'Catatan Verifikasi Dokumentasi Privat MotaZR (app.motazr.com/dokumentasi): ' }),
-        el('span', { class: 'muted', text: 'Pastikan format input HMAC X-Motazr-Signature (rawBody vs timestamp.rawBody), nama header timestamp (X-Motazr-Timestamp), apakah webhook memakai Secret terpisah atau API Key, serta format wrapper JSON GET /api/payment/{uuid} sudah sesuai panel developer MotaZR Anda.' }),
+        el('strong', { text: 'Webhook Terpadu Aktif: ' }),
+        el('span', { class: 'muted', text: 'Callback URL (/api/v1/callbacks/motazr), Webhook Secret, dan IP Allowlist disinkronkan otomatis di seluruh layanan MotaZR (Direct Payment, Tagihan Pay, dan QRIS Disbursement), dengan 3 API Key tetap terpisah.' }),
       ]),
       form,
     ]));
@@ -1048,12 +1048,12 @@
     ]));
   });
 
-  // 20C. MotaZR Pay (Tagihan WebView) & Disbursement (Cek Merchant & Bayar QRIS dari Saldo)
+  // 20C. MotaZR Pay (Halaman Tagihan) & Disbursement (Cek Merchant & Bayar QRIS dari Saldo)
   registerRenderer('motazr_pay', (ws, d) => {
     const st = d.app_config?.settings || {};
     const baseUrl = (d.system_info?.base_url || 'https://app.septianfr.web.id').replace(/\/$/, '');
-    const payCbUrl = st.motazr_pay_callback_url || `${baseUrl}/api/v1/callbacks/motazr-pay`;
-    const disbCbUrl = st.motazr_pay_transfer_callback_url || `${baseUrl}/api/v1/callbacks/motazr-pay-transfer`;
+    const payCbUrl = st.motazr_pay_callback_url || `${baseUrl}/api/v1/callbacks/motazr`;
+    const disbCbUrl = st.motazr_pay_transfer_callback_url || `${baseUrl}/api/v1/callbacks/motazr`;
     const retUrl = st.motazr_pay_return_url || `${baseUrl}/open/motazr-pay-return`;
 
     const testOut = el('pre', { class: 'muted', style: 'margin-top:10px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:10px;white-space:pre-wrap;font-size:12px' }, 'Siap menguji konektivitas server ke MotaZR Pay & Disbursement.');
@@ -1069,13 +1069,13 @@
       },
     }, [
       el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
-        fieldCheck('Aktifkan MotaZR Pay (Tagihan WebView QRIS / VA / E-Wallet)', 'motazr_pay_enabled', st.motazr_pay_enabled === '1'),
+        fieldCheck('Aktifkan MotaZR Pay (Tagihan QRIS / VA / E-Wallet)', 'motazr_pay_enabled', st.motazr_pay_enabled === '1'),
         fieldCheck('Aktifkan Bayar QRIS dari Saldo (MotaZR Pay Disbursement)', 'motazr_pay_qris_enabled', (st.motazr_pay_qris_enabled ?? '1') === '1'),
       ]),
       el('div', { class: 'form-row-3' }, [
         fieldSelect('Gateway Pembayaran Utama / Default', 'default_payment_gateway', [
           ['motazr', 'MotaZR Direct Payment (Kode Unik)'],
-          ['motazr_pay', 'MotaZR Pay (Tagihan WebView)'],
+          ['motazr_pay', 'MotaZR Pay (Halaman Tagihan)'],
         ], st.default_payment_gateway || 'motazr'),
         fieldInput('Base URL API MotaZR Pay (HTTPS Resmi)', 'motazr_pay_api_base', st.motazr_pay_api_base || 'https://app.motazr.com/api/motazr-pay'),
         fieldSelect('Mode Detail Pembayaran di APK', 'motazr_pay_detail_mode', [
@@ -1104,36 +1104,36 @@
         ),
         fieldInput(
           st.has_motazr_pay_webhook_secret === '1'
-            ? 'Webhook Secret MotaZR Pay (Tersimpan — kosongkan jika tetap)'
-            : 'Webhook Secret MotaZR Pay (Opsional)',
+            ? 'Webhook Secret Terpadu (Tersimpan & disinkronkan)'
+            : 'Webhook Secret Terpadu (Opsional)',
           'motazr_pay_webhook_secret',
           '',
           'password',
-          { placeholder: st.has_motazr_pay_webhook_secret === '1' ? 'Tersimpan aman di server' : 'Kosongkan jika sama dengan API Key' }
+          { placeholder: st.has_motazr_pay_webhook_secret === '1' ? 'Tersimpan & tersinkron di server' : 'Kosongkan jika sama dengan API Key' }
         ),
       ]),
       el('div', { class: 'btn-group', style: 'margin-bottom:10px' }, [
         fieldCheck('Hapus API Key Tagihan', 'clear_motazr_pay_api_key', false),
         fieldCheck('Hapus API Key Disbursement', 'clear_motazr_pay_disbursement_api_key', false),
-        fieldCheck('Hapus Webhook Secret', 'clear_motazr_pay_webhook_secret', false),
+        fieldCheck('Hapus Webhook Secret Terpadu', 'clear_motazr_pay_webhook_secret', false),
       ]),
       el('div', { class: 'form-row-3' }, [
         el('div', { class: 'field' }, [
-          el('label', { text: 'Callback URL Tagihan (MotaZR Pay)' }),
+          el('label', { text: 'Callback URL Terpadu (Tagihan & QRIS)' }),
           el('div', { class: 'btn-group' }, [
             el('input', { type: 'text', name: 'motazr_pay_callback_url', value: payCbUrl, readonly: 'readonly' }),
-            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(payCbUrl); toast('Callback URL Tagihan disalin'); } }),
+            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(payCbUrl); toast('Callback URL terpadu disalin'); } }),
           ]),
         ]),
         el('div', { class: 'field' }, [
-          el('label', { text: 'Callback URL Transfer / QRIS Disbursement' }),
+          el('label', { text: 'Endpoint Transfer / QRIS (Terpadu)' }),
           el('div', { class: 'btn-group' }, [
             el('input', { type: 'text', name: 'motazr_pay_transfer_callback_url', value: disbCbUrl, readonly: 'readonly' }),
-            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(disbCbUrl); toast('Callback URL Disbursement disalin'); } }),
+            el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(disbCbUrl); toast('Callback URL terpadu disalin'); } }),
           ]),
         ]),
         el('div', { class: 'field' }, [
-          el('label', { text: 'Return URL Selesai WebView' }),
+          el('label', { text: 'Return URL Selesai Pembayaran' }),
           el('div', { class: 'btn-group' }, [
             el('input', { type: 'text', name: 'motazr_pay_return_url', value: retUrl, readonly: 'readonly' }),
             el('button', { type: 'button', class: 'btn btn-outline btn-sm', text: 'Salin', onClick: () => { navigator.clipboard?.writeText(retUrl); toast('Return URL disalin'); } }),
@@ -1156,7 +1156,7 @@
         fieldInput('Limit Harian QRIS per Member (Rp)', 'motazr_pay_qris_daily_limit', st.motazr_pay_qris_daily_limit || '5000000', 'number', { min: '1000', required: true }),
       ]),
       fieldInput(
-        'IP / CIDR Webhook MotaZR Pay yang Diizinkan (Opsional — 1 IP atau CIDR per baris)',
+        'IP / CIDR Webhook Terpadu yang Diizinkan (Opsional — 1 IP atau CIDR per baris)',
         'motazr_pay_allowed_ips',
         st.motazr_pay_allowed_ips || '',
         'textarea',
@@ -1213,7 +1213,7 @@
 
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: 'Pengaturan MotaZR Pay (Tagihan WebView) & Disbursement QRIS Saldo' }),
+        el('h3', { text: 'Pengaturan MotaZR Pay (Tagihan) & Disbursement QRIS Saldo' }),
         el('div', { class: 'btn-group' }, [
           pill(st.motazr_pay_enabled === '1' ? 'MotaZR Pay Aktif' : 'Pay Nonaktif', st.motazr_pay_enabled === '1' ? 'ok' : 'warn'),
           pill(st.has_motazr_pay_api_key === '1' ? 'Key Tagihan OK' : 'Key Tagihan Kosong', st.has_motazr_pay_api_key === '1' ? 'ok' : 'err'),
@@ -1246,7 +1246,7 @@
     renderPayInvoices();
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: `Riwayat Tagihan MotaZR Pay WebView (${payInvoices.length})` }),
+        el('h3', { text: `Riwayat Tagihan Pembayaran (${payInvoices.length})` }),
         qPay,
       ]),
       payHost,

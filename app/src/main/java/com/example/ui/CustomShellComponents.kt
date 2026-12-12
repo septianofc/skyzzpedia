@@ -1,7 +1,9 @@
 package com.example.ui
 
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -50,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.SkyzzApplication
@@ -535,20 +539,71 @@ fun GlobalLoadingOverlay(
                         }
                     }
                     "video" -> {
-                        Box(
-                            modifier = Modifier
-                                .size(76.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(66.dp), strokeWidth = 3.dp)
-                            Icon(
-                                Icons.Rounded.PlayCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(34.dp).scale(scale)
-                            )
+                        if (safeMedia.startsWith("https://", ignoreCase = true)) {
+                            var videoReady by remember(safeMedia) { mutableStateOf(false) }
+                            var videoFailed by remember(safeMedia) { mutableStateOf(false) }
+                            var videoRef by remember(safeMedia) { mutableStateOf<VideoView?>(null) }
+
+                            DisposableEffect(safeMedia) {
+                                onDispose {
+                                    runCatching { videoRef?.stopPlayback() }
+                                    videoRef = null
+                                }
+                            }
+
+                            if (!videoFailed) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(112.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AndroidView(
+                                        modifier = Modifier.fillMaxSize(),
+                                        factory = { ctx ->
+                                            VideoView(ctx).apply {
+                                                setOnPreparedListener { mp ->
+                                                    mp.isLooping = true
+                                                    runCatching { mp.setVolume(0f, 0f) }
+                                                    videoReady = true
+                                                    runCatching { start() }
+                                                }
+                                                setOnErrorListener { _, _, _ ->
+                                                    videoFailed = true
+                                                    true
+                                                }
+                                                runCatching {
+                                                    setVideoURI(Uri.parse(safeMedia))
+                                                }.onFailure {
+                                                    videoFailed = true
+                                                }
+                                            }.also { videoRef = it }
+                                        }
+                                    )
+                                    if (!videoReady) {
+                                        CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                                    }
+                                }
+                            } else {
+                                CircularProgressIndicator(modifier = Modifier.size(36.dp))
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(66.dp), strokeWidth = 3.dp)
+                                Icon(
+                                    Icons.Rounded.PlayCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(34.dp).scale(scale)
+                                )
+                            }
                         }
                     }
                     else -> {

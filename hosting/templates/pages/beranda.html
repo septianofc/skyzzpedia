@@ -10,14 +10,19 @@
   body{margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;background:var(--bg);color:var(--ink)}
   .hero{background:linear-gradient(135deg,var(--p),#0A4F9E);color:#fff;border-radius:22px;padding:18px;margin-bottom:14px;box-shadow:0 10px 24px rgba(27,142,242,.24)}
   .hero-row{display:flex;justify-content:space-between;align-items:center;gap:10px}
-  .bal{font-size:24px;font-weight:800;margin:4px 0 10px}
-  .pill{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.18);font-size:11px;font-weight:700}
+  .bal-row{display:flex;align-items:center;gap:8px;margin:4px 0 10px}
+  .bal{font-size:24px;font-weight:800}
+  .btn-ref{width:30px;height:30px;border-radius:50%;border:none;background:rgba(255,255,255,.22);color:#fff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+  .btn-ref svg{width:15px;height:15px;transition:transform .5s ease}
+  .btn-ref.spin svg{transform:rotate(360deg)}
+  .btn-ref:disabled{opacity:.65}
+  .pill{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.18);font-size:11px;font-weight:700;white-space:nowrap}
   .actions{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
   .act{background:rgba(255,255,255,.16);border:none;color:#fff;border-radius:14px;padding:10px 6px;font-size:11px;font-weight:700;cursor:pointer}
   .card{background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:14px;margin-bottom:12px}
   .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
   .cat{background:var(--bg);border:1px solid var(--bd);border-radius:14px;padding:10px 6px;text-align:center;font-size:11px;font-weight:600;cursor:pointer;color:var(--ink)}
-  .row{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:0.5px solid var(--bd)}
+  .row{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:0.5px solid var(--bd);cursor:pointer}
   .row:last-child{border-bottom:none}
   .mut{color:var(--mut);font-size:12px}
 </style>
@@ -27,15 +32,20 @@
     <div class="hero-row">
       <div>
         <div style="font-size:12px;opacity:.9">Halo, {{nama_user}}</div>
-        <div class="bal">Rp {{saldo_user}}</div>
+        <div class="bal-row">
+          <div id="saldoVal" class="bal">Rp {{saldo_user}}</div>
+          <button id="btnRefBal" type="button" class="btn-ref" aria-label="Perbarui Saldo" onclick="refreshBalance()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+        </div>
       </div>
-      <span class="pill">{{nama_membership}} • {{poin_member}} {{nama_poin}}</span>
+      <span id="tierVal" class="pill">{{nama_membership}} &bull; {{poin_member}} {{nama_poin}}</span>
     </div>
     <div class="actions">
-      <button type="button" class="act" onclick="Skyzz.openNative('topup','')">+ Isi Saldo</button>
-      <button type="button" class="act" onclick="Skyzz.openPage('mutasi','{}')">Mutasi</button>
-      <button type="button" class="act" onclick="Skyzz.openNative('daget','')">Skyzz Daget</button>
-      <button type="button" class="act" onclick="Skyzz.openPage('membership','{}')">Membership</button>
+      <button type="button" class="act" onclick="safeAction(function(){Skyzz.openNative('topup','')})">+ Isi Saldo</button>
+      <button type="button" class="act" onclick="safeAction(function(){Skyzz.openPage('mutasi','{}')})">Mutasi</button>
+      <button type="button" class="act" onclick="safeAction(function(){Skyzz.openPage('daget','{}')})">Skyzz Daget</button>
+      <button type="button" class="act" onclick="safeAction(function(){Skyzz.openPage('membership','{}')})">Membership</button>
     </div>
   </section>
 
@@ -47,37 +57,83 @@
   <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
       <strong style="font-size:14px">Produk Populer</strong>
-      <span class="mut" onclick="Skyzz.openPage('produk','{}')" style="color:var(--p);font-weight:600;cursor:pointer">Semua</span>
+      <span class="mut" onclick="safeAction(function(){Skyzz.openPage('produk','{}')})" style="color:var(--p);font-weight:600;cursor:pointer">Semua</span>
     </div>
     <div id="popList"><div class="mut">Memuat produk...</div></div>
   </section>
 
   {{footer_custom}}
 
+<script src="/assets/js/skyzz-bridge.js"></script>
 <script>
+  var navLock = false;
+  var balRefreshing = false;
+
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+
+  function safeAction(fn) {
+    if (navLock) return;
+    navLock = true;
+    try { fn(); } catch (_) {}
+    setTimeout(function () { navLock = false; }, 650);
+  }
+
+  async function refreshBalance() {
+    if (balRefreshing) return;
+    balRefreshing = true;
+    var btn = document.getElementById('btnRefBal');
+    btn.disabled = true;
+    btn.classList.add('spin');
+    try {
+      var r = await SkyzzBridge.get('/auth/me');
+      if (r.success && r.data && r.data.user) {
+        var u = r.data.user;
+        document.getElementById('saldoVal').textContent = 'Rp ' + Number(u.balance || 0).toLocaleString('id-ID');
+        document.getElementById('tierVal').textContent = (u.membership_name || 'Member') + ' \u2022 ' + Number(u.points || 0).toLocaleString('id-ID') + ' {{nama_poin}}';
+        SkyzzBridge.toast('Saldo diperbarui');
+      } else {
+        SkyzzBridge.toast(r.message || 'Gagal memperbarui saldo');
+      }
+    } catch (_) {
+      SkyzzBridge.toast('Gagal memperbarui saldo');
+    } finally {
+      setTimeout(function () {
+        btn.classList.remove('spin');
+        btn.disabled = false;
+        balRefreshing = false;
+      }, 450);
+    }
+  }
+
   window.onCatsReady = function(raw) {
     try {
       var r = JSON.parse(raw);
       var box = document.getElementById('catGrid');
-      if (!r.success || !Array.isArray(r.data)) { box.innerHTML = '<div class=mut>Gagal memuat kategori</div>'; return; }
+      if (!r.success || !Array.isArray(r.data)) { box.innerHTML = '<div class="mut">Gagal memuat kategori</div>'; return; }
       box.innerHTML = r.data.slice(0, 8).map(function(c) {
-        return '<button type="button" class="cat" onclick="Skyzz.openPage(\'produk\', JSON.stringify({category_id:' + c.id + '}))">' +
-               (c.name || 'Kategori') + '</button>';
+        return '<button type="button" class="cat" onclick="safeAction(function(){Skyzz.openPage(\'produk\', JSON.stringify({category_id:' + Number(c.id) + '}))})">' +
+               escHtml(c.name || 'Kategori') + '</button>';
       }).join('');
     } catch (_) {}
   };
+
   window.onPopReady = function(raw) {
     try {
       var r = JSON.parse(raw);
       var box = document.getElementById('popList');
-      if (!r.success || !Array.isArray(r.data)) { box.innerHTML = '<div class=mut>Belum ada produk</div>'; return; }
+      if (!r.success || !Array.isArray(r.data)) { box.innerHTML = '<div class="mut">Belum ada produk</div>'; return; }
       box.innerHTML = r.data.slice(0, 6).map(function(p) {
-        return '<div class="row" onclick="Skyzz.openPage(\'checkout\', JSON.stringify({product_id:' + p.id + '}))">' +
-               '<div><div style="font-size:13px;font-weight:700">' + p.name + '</div><div class="mut">' + (p.category_name || '') + '</div></div>' +
+        return '<div class="row" onclick="safeAction(function(){Skyzz.openPage(\'checkout\', JSON.stringify({product_id:' + Number(p.id) + '}))})">' +
+               '<div><div style="font-size:13px;font-weight:700">' + escHtml(p.name) + '</div><div class="mut">' + escHtml(p.category_name || '') + '</div></div>' +
                '<div style="font-size:13px;font-weight:800;color:var(--p)">Rp ' + Number(p.selling_price || 0).toLocaleString('id-ID') + '</div></div>';
       }).join('');
     } catch (_) {}
   };
+
   if (window.Skyzz) {
     Skyzz.api('GET', '/categories', '', 'onCatsReady');
     Skyzz.api('GET', '/products?popular=1', '', 'onPopReady');

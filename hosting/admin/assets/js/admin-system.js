@@ -186,7 +186,7 @@
           el('h3', { text: '23A. Template Fitur Inti Aplikasi' }),
           pill('Hanya Template Bawaan Inti', 'info'),
         ]),
-        el('p', { class: 'muted', text: 'Menu ini khusus menampung template layar inti aplikasi (Beranda, Mutasi Saldo, Riwayat, Rekap, QRIS, Profil, Detail MotaZR Pay). Halaman tambahan buatan Anda dipisahkan di menu 23B.' }),
+        el('p', { class: 'muted', text: 'Menu ini khusus menampung template layar inti aplikasi (Beranda, Mutasi Saldo, Riwayat, Rekap, QRIS, Profil, Detail Pembayaran). Halaman tambahan buatan Anda dipisahkan di menu 23B.' }),
         quickBar,
       ]));
     } else {
@@ -513,7 +513,7 @@
 
     const sampleCurl = `curl -s "${apiBase}/products?category_id=1" \\\n  -H "X-App-Id: APP-SKYZZ-001" \\\n  -H "X-App-Package: com.skyzzpediapay.app.id" \\\n  -H "X-Open-Api-Token: skz_open_TOKEN_ANDA" \\\n  -H "X-Device-Uuid: AND-DEVICE-UUID"`;
     const sampleClosedCurl = `curl -X POST "${apiBase}/closed/wallets/adjust" \\\n  -H "Content-Type: application/json" \\\n  -H "X-Closed-Api-Token: skz_closed_TOKEN_RAHASIA" \\\n  -d '{"user_id":1,"direction":"credit","amount":50000,"note":"Topup via Bot WA"}'`;
-    const sampleJs = `// Di dalam Custom Page (HTML/CSS/JS di WebView APK):\nwindow.onTrxReady = function(raw) {\n  var res = JSON.parse(raw);\n  if (res.success) console.log(res.data);\n};\nSkyzz.api("GET", "/transactions?status=all", "", "onTrxReady");\n\n// Buka Detail & Cetak Struk Reseller:\n// Skyzz.openNative("trx_detail", "TRX261208ABCDEF");\n// Buka Halaman Mutasi Saldo:\n// Skyzz.openPage("mutasi", "{}");`;
+    const sampleJs = `// Di dalam Custom Page (HTML/CSS/JS di Halaman Aplikasi):\nwindow.onTrxReady = function(raw) {\n  var res = JSON.parse(raw);\n  if (res.success) console.log(res.data);\n};\nSkyzz.api("GET", "/transactions?status=all", "", "onTrxReady");\n\n// Buka Detail & Cetak Struk Reseller:\n// Skyzz.openNative("trx_detail", "TRX261208ABCDEF");\n// Buka Halaman Mutasi Saldo:\n// Skyzz.openPage("mutasi", "{}");`;
 
     const curlArea = el('textarea', { class: 'code', readonly: 'readonly', style: 'min-height:115px' });
     curlArea.value = sampleCurl;
@@ -592,12 +592,14 @@
 
     // Complete Open API Documentation Table with Request/Response specs
     const openApiSpecs = [
-      ['GET /app/health & GET /app/config', 'Publik / App', '-', 'Cek status server, tema, navigasi bawah, version control, risk policy, pengumuman & profil user.'],
+      ['GET /app/health & GET /app/config', 'Publik / App', '-', 'Cek status server, tema, navigasi bawah, version control, risk policy, OneSignal, loading_config & profil user.'],
       ['GET /security/challenge?purpose=integrity', 'App / Device', 'Header X-Device-Uuid', 'Terbitkan nonce challenge 1x pakai (TTL 300s) untuk Play Integrity requestHash binding.'],
-      ['GET /pages/{page_id}', 'Publik / Member', 'Query params bebas (?category_id=1)', 'Ambil rendered_html Custom Page + query_params + shortcodes dari server.'],
+      ['GET /pages/{page_id}', 'Publik / Member', 'Query params opsional (?category_id=1)', 'Ambil rendered_html Custom Page + query_params + shortcodes dari server.'],
       ['POST /device/fcm-token', 'Publik / Member', '{"device_uuid","fcm_token","device_name","os_version"}', 'Simpan ID Device (wajib tersimpan meski FCM kosong) & Token FCM ke tabel firebase_devices.'],
       ['GET /notifications & /notifications/pending?since_id=0', 'Publik / Member', 'Header X-Device-Uuid', 'Ambil daftar notifikasi built-in berdasarkan user_id / membership / device_uuid / all.'],
-      ['POST /auth/login, /auth/register, /auth/google, /auth/refresh', 'Auth', '{"identifier","password"} / {"id_token"}', 'Login member mengembalikan access_token, refresh_token, user, wallet.'],
+      ['POST /auth/otp/send & /auth/otp/verify', 'Publik', '{"email","purpose":"login|register|appeal","otp_code"}', 'Kirim kode OTP Email 6-digit (cooldown 45d) & verifikasi kode OTP.'],
+      ['POST /auth/login, /auth/register, /auth/google, /auth/refresh', 'Auth', '{"identifier","password","otp_code"} / {"id_token"}', 'Login member mengembalikan access_token, refresh_token, user, wallet.'],
+      ['POST /auth/appeal & /auth/device-appeal', 'Publik / Device', '{"email","message","password|otp_code"}', 'Ajukan banding akun tersuspend sementara atau banding pembukaan blokir perangkat.'],
       ['GET /auth/me & POST /auth/profile', 'Bearer Member', '{"full_name","phone"}', 'Ambil profil + saldo + poin terbaru atau ubah nama/HP member.'],
       ['POST /auth/pin & POST /auth/verify-pin', 'Bearer Member', '{"pin_type":"app|trx","pin":"123456"}', 'Atur atau verifikasi PIN 6-digit aplikasi / PIN transaksi.'],
       ['GET /categories & GET /products?category_id=&q=&popular=1', 'Publik', 'Query filter opsional', 'Katalog kategori & daftar produk PPOB beserta harga jual resmi server.'],
@@ -607,9 +609,11 @@
       ['GET /transactions/recap?period=today|month|all', 'Bearer Member', 'Query period', 'Rekap jumlah sukses/proses/gagal, total belanja, total penghematan.'],
       ['POST /transactions/{refId}/proof & /cancel', 'Bearer Member', 'Multipart image / JSON', 'Upload bukti transfer transaksi manual atau batalkan transaksi waiting_payment.'],
       ['GET /wallet/history?type=all|credit|debit|topup|debit_trx|refund&q=', 'Bearer Member', 'Query type, q, limit', 'Mutasi saldo dompet lengkap (balance_before -> balance_after) & riwayat top up terbaru.'],
-      ['POST /wallet/topup & GET /wallet/topups & /{id}/receipt', 'Bearer Member', '{"amount":50000,"payment_method_code":"QRIS"}', 'Buat invoice top up, lihat detail/daftar topup, atau upload bukti bayar (/wallet/topup/{id}/proof).'],
+      ['POST /wallet/topup & /payments/motazr & /payments/motazr-pay', 'Bearer Member', '{"amount":50000,"payment_method_code":"QRIS"}', 'Buat top up manual atau tagihan gateway otomatis; cek status di GET /payments.'],
+      ['POST /qris/inquiry & POST /qris/pay', 'Bearer Member', '{"qr_content","amount"}', 'Cek detail merchant QRIS & bayar QRIS langsung dari saldo member.'],
+      ['GET /membership/plans & POST /membership/subscribe', 'Bearer Member', '{"membership_id":2,"payment_method":"saldo"}', 'Lihat paket membership & langganan/upgrade tier.'],
       ['POST /points/convert', 'Bearer Member', '{"points":100}', 'Tukar Poin Loyalitas member menjadi saldo dompet utama.'],
-      ['GET /daget/{code} & POST /daget/{code}/claim & /daget/create', 'Bearer Member', '{"pin":""} / {"title","total_amount","max_recipients"}', 'Cek, klaim, atau bagikan tautan saldo Skyzz Daget.'],
+      ['GET /daget/public, /daget/{code}, POST /daget/create & /{code}/claim', 'Bearer Member', '{"pin":""} / {"title","total_amount","max_recipients"}', 'Feed publik, cek detail, buat, atau klaim tautan saldo Skyzz Daget.'],
     ];
 
     ws.appendChild(el('div', { class: 'card' }, [
@@ -634,7 +638,8 @@
       ['GET /closed/transactions?status=&user_id=&q=', 'X-Closed-Api-Token', 'Query filter', 'Tarik data transaksi PPOB member untuk sinkronisasi bot/ERP.'],
       ['POST /closed/transactions/{id}/status', 'X-Closed-Api-Token', '{"status":"success|failed|refunded","serial_number":"SN123","note":"Selesai"}', 'Update status transaksi, isi SN, & refund otomatis jika failed/refunded.'],
       ['POST /closed/topups/{id}/process', 'X-Closed-Api-Token', '{"action":"approve|reject","admin_note":"Dana diterima"}', 'ACC atau tolak pengajuan top up saldo member & kirim notifikasi otomatis.'],
-      ['POST /closed/notifications/send', 'X-Closed-Api-Token', '{"target_type":"all|user|membership|device","target_id":1,"target_device_uuid":"","title":"Info","body":"Pesan"}', 'Kirim notifikasi push via FCM + antrean Device-ID bawaan langsung dari server luar.'],
+      ['POST /closed/notifications/send', 'X-Closed-Api-Token', '{"target_type":"all|user|membership|device","target_id":1,"target_device_uuid":"","title":"Info","body":"Pesan"}', 'Kirim notifikasi push via FCM / OneSignal + antrean Device-ID bawaan langsung dari server luar.'],
+      ['POST /callbacks/motazr', 'HMAC + IP Allowlist', 'Unified Gateway Webhook JSON', 'Endpoint webhook terpadu (Direct Payment, Tagihan Pay, dan QRIS Disbursement).'],
     ];
 
     ws.appendChild(el('div', { class: 'card' }, [
@@ -688,10 +693,10 @@
 
     ws.appendChild(el('div', { class: 'card' }, [
       el('div', { class: 'card-head' }, [
-        el('h3', { text: 'PANDUAN CUSTOM PAGE BEBAS (HTML / CSS / JS Bridge + Shortcode)' }),
+        el('h3', { text: 'PANDUAN CUSTOM PAGE (HTML / CSS / JS Bridge + Shortcode)' }),
         pill('100% Dinamis dari Admin', 'info'),
       ]),
-      el('p', { class: 'muted', text: 'Anda bebas membuat halaman PPOB, mutasi, promo, form order, atau dashboard reseller apa pun di menu Halaman Kustom memakai HTML5 + CSS3 + ES6 JS + Shortcode ({{saldo_user}}, {{nama_user}}, {{warna_utama}}, dll).' }),
+      el('p', { class: 'muted', text: 'Anda dapat membuat halaman PPOB, mutasi, promo, form order, atau dashboard reseller di menu Halaman Kustom memakai HTML5 + CSS3 + ES6 JS + Shortcode ({{saldo_user}}, {{nama_user}}, {{warna_utama}}, dll).' }),
       makeTable(['Method Bridge / Variabel Global', 'Fungsi & Cara Pakai di Halaman Kustom'], bridgeDocs),
       el('div', { class: 'field', style: 'margin-top:12px' }, [
         el('label', { text: 'Template Siap Pakai Custom Page (Klik Salin lalu Tempel di Editor Halaman Kustom)' }),

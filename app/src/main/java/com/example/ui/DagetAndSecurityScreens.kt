@@ -534,13 +534,15 @@ fun SuspendedAccountScreen(
     engine: SkyzzEngine,
     info: SuspendedAccountInfo,
     onContactSupport: () -> Unit,
-    onBackToPublic: () -> Unit
+    onLogout: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val actionGuard = rememberUiActionGuard()
     var appealMessage by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
+    val isPermanent = info.suspensionType.equals("permanent", ignoreCase = true)
 
     Column(
         modifier = Modifier
@@ -559,23 +561,25 @@ fun SuspendedAccountScreen(
         ) {
             Icon(Icons.Rounded.GppBad, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(40.dp))
         }
-        Text("Akun Dinonaktifkan", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
-        StatusPill(if (info.suspensionType == "permanent") "SUSPEND PERMANEN" else "SUSPEND SEMENTARA")
+        Text("Akun Diblokir", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
+        StatusPill(if (isPermanent) "BLOKIR PERMANEN" else "BLOKIR SEMENTARA")
 
         Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Email: ${info.email}", fontWeight = FontWeight.Bold)
-                Text("Tanggal Penangguhan: ${info.suspendedAt.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall)
+                if (info.email.isNotBlank()) {
+                    Text("Email: ${info.email}", fontWeight = FontWeight.Bold)
+                }
+                Text("Tanggal Pemblokiran: ${info.suspendedAt.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall)
                 Text("Alasan: ${info.reason}", style = MaterialTheme.typography.bodyMedium)
             }
         }
 
-        if (info.suspensionType != "permanent") {
+        if (!isPermanent) {
             Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Ajukan Banding Akun", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     if (submitted) {
-                        Text("Permintaan banding Anda telah dikirim dan sedang ditinjau oleh tim Skyzz Pedia.", color = Color(0xFF15803D), fontWeight = FontWeight.SemiBold)
+                        Text("Permintaan banding Anda telah dikirim dan sedang ditinjau oleh admin Skyzz Pedia.", color = Color(0xFF15803D), fontWeight = FontWeight.SemiBold)
                     } else {
                         OutlinedTextField(
                             value = appealMessage,
@@ -587,12 +591,14 @@ fun SuspendedAccountScreen(
                         Button(
                             enabled = !submitting && appealMessage.trim().length >= 10,
                             onClick = {
-                                scope.launch {
-                                    submitting = true
-                                    val (ok, msg) = engine.submitAppeal(info.email, appealMessage.trim())
-                                    submitting = false
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                    if (ok) submitted = true
+                                actionGuard.runGuarded {
+                                    scope.launch {
+                                        submitting = true
+                                        val (ok, msg) = engine.submitAppeal(info.email, appealMessage.trim())
+                                        submitting = false
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        if (ok) submitted = true
+                                    }
                                 }
                             },
                             shape = RoundedCornerShape(14.dp),
@@ -603,12 +609,30 @@ fun SuspendedAccountScreen(
                     }
                 }
             }
+        } else {
+            Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f))) {
+                Text(
+                    "Pemblokiran ini bersifat permanen. Silakan hubungi layanan bantuan resmi apabila memerlukan informasi lebih lanjut.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
         }
 
-        OutlinedButton(onClick = onContactSupport, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)) {
+        OutlinedButton(
+            onClick = { actionGuard.runGuarded { onContactSupport() } },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+        ) {
             Text("Hubungi CS Skyzz Pedia")
         }
-        TextButton(onClick = onBackToPublic) { Text("Kembali ke Beranda Publik") }
+        TextButton(
+            onClick = { actionGuard.runGuarded { onLogout() } },
+            modifier = Modifier.testTag("suspended_logout_btn")
+        ) {
+            Text("Keluar Akun")
+        }
     }
 }
 
@@ -842,10 +866,12 @@ fun AutoAccountDeletionDialog(
 @Composable
 fun DeviceBlockedScreen(
     engine: SkyzzEngine,
-    onRetryBoot: () -> Unit
+    onRetryBoot: () -> Unit,
+    onContactOwner: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val actionGuard = rememberUiActionGuard()
     var emailInput by remember { mutableStateOf("") }
     var reasonInput by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
@@ -870,18 +896,26 @@ fun DeviceBlockedScreen(
         }
         Text("Perangkat Diblokir", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
         Text(
-            text = "Akses aplikasi dari perangkat ini sementara dibatasi. Anda hanya dapat mengajukan banding perangkat di bawah ini.",
+            text = "Perangkat Anda diblokir sehingga tidak dapat menggunakan aplikasi Skyzz Pedia. Silakan hubungi pemilik aplikasi untuk informasi lebih lanjut.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
+
+        Button(
+            onClick = { actionGuard.runGuarded { onContactOwner() } },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("device_contact_owner_btn")
+        ) {
+            Text("Hubungi Pemilik Aplikasi", fontWeight = FontWeight.Bold)
+        }
 
         Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Ajukan Banding Perangkat", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 if (submitted) {
                     Text(
-                        "Banding perangkat Anda telah diterima dan sedang ditinjau oleh admin.",
+                        "Banding perangkat Anda telah diterima dan sedang ditinjau oleh pemilik aplikasi.",
                         color = Color(0xFF15803D),
                         fontWeight = FontWeight.SemiBold
                     )
@@ -903,12 +937,14 @@ fun DeviceBlockedScreen(
                     Button(
                         enabled = !submitting && reasonInput.trim().length >= 10,
                         onClick = {
-                            scope.launch {
-                                submitting = true
-                                val (ok, msg) = engine.submitDeviceAppeal(emailInput, reasonInput)
-                                submitting = false
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                if (ok) submitted = true
+                            actionGuard.runGuarded {
+                                scope.launch {
+                                    submitting = true
+                                    val (ok, msg) = engine.submitDeviceAppeal(emailInput, reasonInput)
+                                    submitting = false
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    if (ok) submitted = true
+                                }
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
@@ -925,7 +961,7 @@ fun DeviceBlockedScreen(
         }
 
         OutlinedButton(
-            onClick = onRetryBoot,
+            onClick = { actionGuard.runGuarded { onRetryBoot() } },
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("device_appeal_recheck_btn")
         ) {

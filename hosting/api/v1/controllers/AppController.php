@@ -392,9 +392,28 @@ class AppController
     private static function queryMatchingNotifications(PDO $pdo, ?array $user, string $deviceUuid, int $sinceId, int $limit): array
     {
         $limit = max(1, min(100, $limit));
-        $cutoff = ($user && !empty($user['created_at']))
-            ? (string)$user['created_at']
-            : date('Y-m-d H:i:s', time() - (7 * 86400));
+        $userTs = ($user && !empty($user['created_at'])) ? strtotime((string)$user['created_at']) : false;
+        $devTs = false;
+        if ($deviceUuid !== '') {
+            try {
+                $dStmt = $pdo->prepare('SELECT created_at FROM firebase_devices WHERE device_uuid = :dev LIMIT 1');
+                $dStmt->execute([':dev' => mb_substr($deviceUuid, 0, 100)]);
+                $dRow = $dStmt->fetchColumn();
+                if ($dRow) {
+                    $devTs = strtotime((string)$dRow);
+                }
+            } catch (Throwable) {
+            }
+        }
+        $cutoffTs = time();
+        if ($userTs !== false && $devTs !== false) {
+            $cutoffTs = max($userTs, $devTs);
+        } elseif ($userTs !== false) {
+            $cutoffTs = $userTs;
+        } elseif ($devTs !== false) {
+            $cutoffTs = $devTs;
+        }
+        $cutoff = date('Y-m-d H:i:s', $cutoffTs);
 
         $conds = ['target_type = "all"'];
         $params = [':sid' => $sinceId, ':cutoff' => $cutoff];

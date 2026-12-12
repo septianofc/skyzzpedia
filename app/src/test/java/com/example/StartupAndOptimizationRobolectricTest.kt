@@ -162,7 +162,7 @@ class StartupAndOptimizationRobolectricTest {
     @Test
     fun bridgeOriginHelpers_enforceHttpsTrustedAndTurnstileHosts() {
         assertTrue(isTrustedBridgeUrl("https://app.septianfr.web.id/kustom/login", "app.septianfr.web.id"))
-        assertTrue(isTrustedBridgeUrl("about:blank", "app.septianfr.web.id"))
+        assertFalse(isTrustedBridgeUrl("about:blank", "app.septianfr.web.id"))
         assertFalse(isTrustedBridgeUrl("https://evil.example.com/phish", "app.septianfr.web.id"))
         assertFalse(isTrustedBridgeUrl("http://app.septianfr.web.id/kustom/login", "app.septianfr.web.id"))
 
@@ -212,5 +212,29 @@ class StartupAndOptimizationRobolectricTest {
             title = "Skyzz Pedia",
             body = "Tes notifikasi aman."
         )
+    }
+
+    @Test
+    fun skyzzEngine_inspectAccountLifecycleResponse_handlesSuspendedVsDeleted() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = SkyzzEngine(context)
+
+        engine.saveSession("acc-1", "ref-1")
+        assertTrue(engine.isLoggedInFlow.value)
+
+        // ACCOUNT_SUSPENDED keeps session intact so user can appeal
+        engine.inspectAccountLifecycleResponse(
+            403,
+            """{"success":false,"error_code":"ACCOUNT_SUSPENDED","message":"Akun dibekukan sementara","data":{"email":"u@skyzz.id","suspension_type":"temporary"}}"""
+        )
+        assertEquals("acc-1", engine.getAccessToken())
+
+        // ACCOUNT_DELETED clears session automatically
+        engine.inspectAccountLifecycleResponse(
+            401,
+            """{"success":false,"error_code":"ACCOUNT_DELETED","message":"Akun telah dihapus"}"""
+        )
+        assertEquals("", engine.getAccessToken())
+        assertFalse(engine.isLoggedInFlow.value)
     }
 }

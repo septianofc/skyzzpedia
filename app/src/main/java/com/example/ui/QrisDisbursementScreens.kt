@@ -107,9 +107,13 @@ import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusSuccessBg
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.StatusWarningBg
+import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.NotFoundException
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import kotlinx.coroutines.Dispatchers
@@ -130,6 +134,7 @@ fun QrisScannerAndPayScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val actionGuard = rememberUiActionGuard()
 
     var hasCameraPerm by remember {
         mutableStateOf(
@@ -257,7 +262,10 @@ fun QrisScannerAndPayScreen(
                 Spacer(Modifier.width(8.dp))
                 Text("Bayar QRIS Saldo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
             }
-            TextButton(onClick = onOpenHistory, modifier = Modifier.testTag("qris_history_btn")) {
+            TextButton(
+                onClick = { actionGuard.runGuarded { onOpenHistory() } },
+                modifier = Modifier.testTag("qris_history_btn")
+            ) {
                 Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Riwayat")
@@ -326,30 +334,39 @@ fun QrisScannerAndPayScreen(
                                             it.surfaceProvider = previewView.surfaceProvider
                                         }
                                         val reader = QRCodeReader()
+                                        val decodeHints: Map<DecodeHintType, Any> = mapOf(
+                                            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                                            DecodeHintType.TRY_HARDER to true,
+                                            DecodeHintType.ALSO_INVERTED to true
+                                        )
                                         var lastAnalyzedMs = 0L
+                                        var frameIndex = 0
                                         val analysis = ImageAnalysis.Builder()
                                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                             .build()
                                             .also { ia ->
                                                 ia.setAnalyzer(cameraExecutor) { proxy ->
                                                     val now = System.currentTimeMillis()
-                                                    if (now - lastAnalyzedMs < 350L) {
+                                                    if (now - lastAnalyzedMs < 150L) {
                                                         proxy.close()
                                                         return@setAnalyzer
                                                     }
                                                     lastAnalyzedMs = now
+                                                    val currentFrame = frameIndex++
                                                     try {
                                                         val plane = proxy.planes.firstOrNull()
                                                         if (plane != null) {
                                                             val buf = plane.buffer
                                                             val bytes = ByteArray(buf.remaining())
                                                             buf.get(bytes)
-                                                            val source = PlanarYUVLuminanceSource(
-                                                                bytes, proxy.width, proxy.height,
-                                                                0, 0, proxy.width, proxy.height, false
-                                                            )
-                                                            val res = reader.decode(BinaryBitmap(HybridBinarizer(source)))
-                                                            val txt = res.text.orEmpty()
+                                                            val txt = decodeQrisFromYPlane(
+                                                                yBytes = bytes,
+                                                                width = proxy.width,
+                                                                height = proxy.height,
+                                                                frameIndex = currentFrame,
+                                                                reader = reader,
+                                                                hints = decodeHints
+                                                            ).orEmpty()
                                                             if (txt.isNotBlank() && txt != lastScannedText && SkyzzFormatters.isValidEmvQrisString(txt)) {
                                                                 lastScannedText = txt
                                                                 previewView.post { runInquiry(txt) }
@@ -452,7 +469,11 @@ fun QrisScannerAndPayScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         enabled = !busy,
-                        onClick = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        onClick = {
+                            actionGuard.runGuarded {
+                                galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("qris_gallery_btn")
                     ) {
@@ -462,7 +483,7 @@ fun QrisScannerAndPayScreen(
                     }
                     OutlinedButton(
                         enabled = !busy,
-                        onClick = { showManualInput = !showManualInput },
+                        onClick = { actionGuard.runGuarded { showManualInput = !showManualInput } },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("qris_toggle_manual_btn")
                     ) {
@@ -480,7 +501,7 @@ fun QrisScannerAndPayScreen(
                     )
                     Button(
                         enabled = !busy && manualQrInput.isNotBlank(),
-                        onClick = { runInquiry(manualQrInput) },
+                        onClick = { actionGuard.runGuarded { runInquiry(manualQrInput) } },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("qris_manual_check_btn")
                     ) {
@@ -566,10 +587,12 @@ fun QrisScannerAndPayScreen(
                     Button(
                         enabled = !busy && amtVal > 0L,
                         onClick = {
-                            if (inq.hasTrxPin && pinTrxEnabled) {
-                                showTrxPinDialog = true
-                            } else {
-                                executePay("")
+                            actionGuard.runGuarded {
+                                if (inq.hasTrxPin && pinTrxEnabled) {
+                                    showTrxPinDialog = true
+                                } else {
+                                    executePay("")
+                                }
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
@@ -822,6 +845,55 @@ private fun QrisKvRow(label: String, value: String) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(12.dp))
         Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+internal fun decodeQrisFromYPlane(
+    yBytes: ByteArray,
+    width: Int,
+    height: Int,
+    frameIndex: Int,
+    reader: QRCodeReader,
+    hints: Map<DecodeHintType, Any>
+): String? {
+    if (width <= 0 || height <= 0 || yBytes.size < width * height) return null
+    val scanFullFrame = (frameIndex % 4 == 3)
+    val left: Int
+    val top: Int
+    val cropW: Int
+    val cropH: Int
+    if (scanFullFrame) {
+        left = 0
+        top = 0
+        cropW = width
+        cropH = height
+    } else {
+        val side = (minOf(width, height) * 0.70f).toInt().coerceAtLeast(1)
+        cropW = side.coerceAtMost(width)
+        cropH = side.coerceAtMost(height)
+        left = ((width - cropW) / 2).coerceAtLeast(0)
+        top = ((height - cropH) / 2).coerceAtLeast(0)
+    }
+
+    val source = PlanarYUVLuminanceSource(
+        yBytes, width, height,
+        left, top, cropW, cropH, false
+    )
+    return try {
+        val txt = reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
+        txt?.takeIf { it.isNotBlank() }
+    } catch (_: NotFoundException) {
+        reader.reset()
+        try {
+            val txt = reader.decode(BinaryBitmap(GlobalHistogramBinarizer(source)), hints).text
+            txt?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        reader.reset()
     }
 }
 

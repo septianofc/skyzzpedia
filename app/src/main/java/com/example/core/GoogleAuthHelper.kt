@@ -14,6 +14,8 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 
+import kotlinx.coroutines.CancellationException
+
 /**
  * Native Google Sign-In helper powered by Jetpack Credential Manager.
  * Uses server-provided google_web_client_id dynamically (zero hardcoded keys).
@@ -26,9 +28,9 @@ object GoogleAuthHelper {
             return Result.failure(IllegalStateException("Google Sign-In belum dikonfigurasi oleh admin."))
         }
         val uiContext = findActivity(context) ?: context
-        val credentialManager = CredentialManager.create(uiContext)
 
         return try {
+            val credentialManager = CredentialManager.create(uiContext)
             val googleIdOption = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(false)
                 .setServerClientId(cleanClientId)
@@ -37,38 +39,49 @@ object GoogleAuthHelper {
             val req = GetCredentialRequest.Builder()
                 .addCredentialOption(googleIdOption)
                 .build()
-            val result = credentialManager.getCredential(uiContext, req)
-            extractGoogleIdToken(result.credential)
-        } catch (_: NoCredentialException) {
-            // Fall back to explicit Sign-In with Google dialog when no One-Tap credential is cached
             try {
-                val signInWithGoogle = GetSignInWithGoogleOption.Builder(cleanClientId).build()
-                val fallbackReq = GetCredentialRequest.Builder()
-                    .addCredentialOption(signInWithGoogle)
-                    .build()
-                val result = credentialManager.getCredential(uiContext, fallbackReq)
+                val result = credentialManager.getCredential(uiContext, req)
                 extractGoogleIdToken(result.credential)
-            } catch (_: GetCredentialCancellationException) {
-                Result.failure(IllegalStateException("Login Google dibatalkan."))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: NoCredentialException) {
-                Result.failure(IllegalStateException("Tidak ada akun Google yang tersedia di perangkat ini."))
-            } catch (e: GetCredentialException) {
-                Result.failure(IllegalStateException(e.errorMessage?.toString()?.ifBlank { null } ?: "Gagal masuk dengan Google."))
-            } catch (_: Exception) {
-                Result.failure(IllegalStateException("Gagal memproses akun Google."))
+                // Fall back to explicit Sign-In with Google dialog when no One-Tap credential is cached
+                try {
+                    val signInWithGoogle = GetSignInWithGoogleOption.Builder(cleanClientId).build()
+                    val fallbackReq = GetCredentialRequest.Builder()
+                        .addCredentialOption(signInWithGoogle)
+                        .build()
+                    val result = credentialManager.getCredential(uiContext, fallbackReq)
+                    extractGoogleIdToken(result.credential)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: GetCredentialCancellationException) {
+                    Result.failure(IllegalStateException("Login Google dibatalkan."))
+                } catch (_: NoCredentialException) {
+                    Result.failure(IllegalStateException("Tidak ada akun Google yang tersedia di perangkat ini."))
+                } catch (e: GetCredentialException) {
+                    Result.failure(IllegalStateException(e.errorMessage?.toString()?.ifBlank { null } ?: "Gagal masuk dengan Google."))
+                } catch (_: Throwable) {
+                    Result.failure(IllegalStateException("Layanan Google Sign-In tidak tersedia di perangkat ini."))
+                }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: GetCredentialCancellationException) {
             Result.failure(IllegalStateException("Login Google dibatalkan."))
         } catch (e: GetCredentialException) {
             Result.failure(IllegalStateException(e.errorMessage?.toString()?.ifBlank { null } ?: "Gagal masuk dengan Google."))
-        } catch (_: Exception) {
-            Result.failure(IllegalStateException("Gagal terhubung ke layanan akun Google."))
+        } catch (_: Throwable) {
+            Result.failure(IllegalStateException("Layanan login Google tidak tersedia di perangkat ini."))
         }
     }
 
     suspend fun signOut(context: Context) {
-        runCatching {
+        try {
             CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
         }
     }
 

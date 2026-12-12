@@ -22,8 +22,11 @@ import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -92,6 +95,12 @@ data class OfflineStatus(
     val isOffline: Boolean = false,
     val reason: String = ""
 )
+
+sealed class AccountTerminationEvent {
+    data class Deleted(val message: String = "Akun Anda telah dihapus. Silakan masuk atau daftar kembali.") : AccountTerminationEvent()
+    data class Suspended(val info: SuspendedAccountInfo) : AccountTerminationEvent()
+    data class DeviceBlocked(val message: String = "Perangkat Anda diblokir oleh pemilik aplikasi Skyzz Pedia.") : AccountTerminationEvent()
+}
 
 data class ThemeConfig(
     val primary: String = "#1B8EF2",
@@ -264,6 +273,9 @@ class SkyzzEngine(private val context: Context) {
 
     private val _isLoggedInFlow = MutableStateFlow(false)
     val isLoggedInFlow: StateFlow<Boolean> = _isLoggedInFlow.asStateFlow()
+
+    private val _accountEventFlow = MutableSharedFlow<AccountTerminationEvent>(extraBufferCapacity = 8)
+    val accountEventFlow: SharedFlow<AccountTerminationEvent> = _accountEventFlow.asSharedFlow()
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val cancelLock = Mutex()
@@ -526,6 +538,53 @@ class SkyzzEngine(private val context: Context) {
         runCatching { SkyzzApplication.logoutOneSignalUser() }
     }
 
+    internal fun inspectAccountLifecycleResponse(code: Int, rawBody: String) {
+        if (rawBody.isBlank() || !rawBody.contains("error_code")) return
+        val errJson = runCatching { JSONObject(rawBody) }.getOrNull() ?: return
+        val errCode = errJson.optString("error_code", "").uppercase()
+        if (errCode.isBlank()) return
+        val msg = errJson.optString("message", "").trim()
+        when (errCode) {
+            "ACCOUNT_DELETED", "SESSION_DEVICE_MISMATCH" -> {
+                clearSession()
+                _accountEventFlow.tryEmit(
+                    AccountTerminationEvent.Deleted(
+                        msg.ifBlank { "Akun Anda telah dihapus. Silakan masuk atau daftar kembali." }
+                    )
+                )
+            }
+            "USER_NOT_FOUND" -> {
+                if (getAccessToken().isNotBlank() || code == 401 || code == 404) {
+                    clearSession()
+                    _accountEventFlow.tryEmit(
+                        AccountTerminationEvent.Deleted(
+                            msg.ifBlank { "Akun tidak ditemukan atau telah dihapus. Silakan masuk kembali." }
+                        )
+                    )
+                }
+            }
+            "DEVICE_BLOCKED" -> {
+                _accountEventFlow.tryEmit(
+                    AccountTerminationEvent.DeviceBlocked(
+                        msg.ifBlank { "Perangkat Anda diblokir oleh pemilik aplikasi Skyzz Pedia." }
+                    )
+                )
+            }
+            "ACCOUNT_SUSPENDED" -> {
+                // Keep session intact so user stays on SuspendedAccountScreen and can submit appeal
+                val d = errJson.optJSONObject("data") ?: errJson
+                val info = SuspendedAccountInfo(
+                    email = d.optString("email", ""),
+                    reason = d.optString("reason", msg).ifBlank { msg.ifBlank { "Akun ditangguhkan oleh admin." } },
+                    suspensionType = d.optString("suspension_type", "temporary").ifBlank { "temporary" },
+                    suspendedAt = d.optString("suspended_at", ""),
+                    supportWhatsapp = d.optString("support_whatsapp", "")
+                )
+                _accountEventFlow.tryEmit(AccountTerminationEvent.Suspended(info))
+            }
+        }
+    }
+
     // Local device App Lock PIN hash (salted SHA-256) + biometric toggle
     fun hasLocalAppPin(): Boolean = !prefs.getString("local_app_pin_hash", null).isNullOrBlank()
     fun isLocalBiometricEnabled(): Boolean = prefs.getBoolean("local_biometric_enabled", false)
@@ -768,6 +827,7 @@ class SkyzzEngine(private val context: Context) {
             return@withContext EngineResult.Failure(ConnectionError.NoInternet())
         }
 
+        val hadTokenBefore = getAccessToken().isNotBlank()
         val cfgRes = executeWithRetry(ShieldVault.pathAppConfig(), maxAttempts = 2, onProgress = onProgress)
         if (cfgRes is EngineResult.Failure) {
             val err = cfgRes.error
@@ -782,7 +842,16 @@ class SkyzzEngine(private val context: Context) {
 
         try {
             val parsed = parseBootstrapConfig(data)
-            _isLoggedInFlow.value = parsed.user != null && getAccessToken().isNotBlank()
+            val isStillLoggedIn = parsed.user != null && getAccessToken().isNotBlank()
+            _isLoggedInFlow.value = isStillLoggedIn
+            if (parsed.features.deviceBlocked) {
+                _accountEventFlow.tryEmit(AccountTerminationEvent.DeviceBlocked())
+            } else if (hadTokenBefore && parsed.user == null) {
+                clearSession()
+                _accountEventFlow.tryEmit(
+                    AccountTerminationEvent.Deleted("Akun Anda tidak lagi aktif atau telah dihapus. Silakan masuk kembali.")
+                )
+            }
             prefs.edit()
                 .putString("cache_id", parsed.cacheId)
                 .putLong("play_integrity_project_number", parsed.securityRisk.playIntegrityProjectNumber)
@@ -950,13 +1019,17 @@ class SkyzzEngine(private val context: Context) {
         }
 
     private suspend fun fetchFirebaseTokenSafely(): String {
-        val hasApp = runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
-        if (!hasApp) return ""
         return runCatching {
+            val hasApp = FirebaseApp.getApps(context).isNotEmpty()
+            if (!hasApp) return@runCatching ""
             suspendCancellableCoroutine<String> { cont ->
-                FirebaseMessaging.getInstance().token
-                    .addOnSuccessListener { tok -> if (cont.isActive) cont.resume(tok ?: "") }
-                    .addOnFailureListener { if (cont.isActive) cont.resume("") }
+                runCatching {
+                    FirebaseMessaging.getInstance().token
+                        .addOnSuccessListener { tok -> if (cont.isActive) cont.resume(tok ?: "") }
+                        .addOnFailureListener { if (cont.isActive) cont.resume("") }
+                }.onFailure {
+                    if (cont.isActive) cont.resume("")
+                }
             }
         }.getOrDefault("")
     }
@@ -1127,8 +1200,10 @@ class SkyzzEngine(private val context: Context) {
                 code = resp.code
                 bodyStr = resp.body?.string().orEmpty()
             }
-            if ((code == 401 || code == 403) && bodyStr.contains("SESSION_DEVICE_MISMATCH")) {
-                clearSession()
+            inspectAccountLifecycleResponse(code, bodyStr)
+            if ((code == 401 || code == 403) &&
+                (bodyStr.contains("SESSION_DEVICE_MISMATCH") || bodyStr.contains("ACCOUNT_DELETED") || bodyStr.contains("DEVICE_BLOCKED"))
+            ) {
                 return@withContext code to bodyStr
             }
             if (code == 401 && getRefreshToken().isNotBlank() && !cleanPath.startsWith("/auth/")) {
@@ -1137,6 +1212,7 @@ class SkyzzEngine(private val context: Context) {
                         code = resp2.code
                         bodyStr = resp2.body?.string().orEmpty()
                     }
+                    inspectAccountLifecycleResponse(code, bodyStr)
                 }
             }
             if (code in 200..299) {
@@ -1359,6 +1435,7 @@ class SkyzzEngine(private val context: Context) {
                         return@use
                     }
                     if (code !in 200..299) {
+                        inspectAccountLifecycleResponse(code, raw)
                         val errJson = runCatching { JSONObject(raw) }.getOrNull()
                         val errCode = errJson?.optString("error_code", "").orEmpty()
                         val msg = errJson?.optString("message", "").orEmpty()

@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -62,6 +64,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.AccountTerminationEvent
 import com.example.core.AppBootstrapConfig
 import com.example.core.AppLinkRoute
 import com.example.core.ConnectionError
@@ -106,6 +109,7 @@ import com.example.ui.TopPullRefreshBar
 import com.example.ui.TopupDetailScreen
 import com.example.ui.TopupScreen
 import com.example.ui.TransactionDetailScreen
+import com.example.ui.rememberUiActionGuard
 import com.example.ui.dialogs.PinLockScreen
 import com.example.ui.dialogs.PinSetupDialog
 import com.example.ui.dialogs.TrxPinDialog
@@ -166,7 +170,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         runCatching { enableEdgeToEdge() }
         pendingIntentState.value = intent
-        com.example.core.CrashReporter.consume(this)?.let { showCrashReportDialog(it) }
         setContent {
             SkyzzPediaApp(
                 engine = engine,
@@ -174,20 +177,6 @@ class MainActivity : ComponentActivity() {
                 incomingIntent = pendingIntentState.value,
                 onIntentConsumed = { pendingIntentState.value = null }
             )
-        }
-    }
-
-    private fun showCrashReportDialog(report: String) {
-        runCatching {
-            android.app.AlertDialog.Builder(this)
-                .setTitle("Aplikasi sempat berhenti")
-                .setMessage(report.take(2500))
-                .setPositiveButton("Salin") { _, _ ->
-                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("skyzz-crash", report))
-                }
-                .setNegativeButton("Tutup", null)
-                .show()
         }
     }
 
@@ -217,7 +206,11 @@ private fun SkyzzPediaApp(
     var securityAudit by remember { mutableStateOf<SecurityAuditReport?>(null) }
     val liveSecurityThreat by engine.securityThreat.collectAsStateWithLifecycle()
     var appUnlocked by remember { mutableStateOf(false) }
+    var localHasPin by remember { mutableStateOf(false) }
+    var localBiometricEnabled by remember { mutableStateOf(false) }
     var pinLockError by remember { mutableStateOf<String?>(null) }
+    val uiGuard = rememberUiActionGuard(500L)
+    var isLoggingOut by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -255,10 +248,6 @@ private fun SkyzzPediaApp(
     var pageLoadJob by remember { mutableStateOf<Job?>(null) }
     var pullRefreshJob by remember { mutableStateOf<Job?>(null) }
     var manualPullRefreshing by remember { mutableStateOf(false) }
-    // Penjaga anti-ganda: satu bootstrap aktif, satu pemuatan halaman per tujuan, debounce klik navigasi.
-    val bootGuard = remember { BootstrapGuard() }
-    val pageLoadGuard = remember { PageLoadGuard() }
-    val navClickGuard = remember { ClickGuard() }
 
     // Suspended account, device blocked & dialog states
     var suspendedInfo by remember { mutableStateOf<SuspendedAccountInfo?>(null) }
@@ -372,9 +361,6 @@ private fun SkyzzPediaApp(
     }
 
     fun loadPageEntry(entry: PageEntry) {
-        val entryKey = entry.pageId + "|" + entry.paramsJson
-        if (pageLoadJob?.isActive == true && pageLoadGuard.key == entryKey) return
-        pageLoadGuard.key = entryKey
         pageLoadJob?.cancel()
         val paramsMap = buildMap<String, String> {
             runCatching {
@@ -448,12 +434,6 @@ private fun SkyzzPediaApp(
     }
 
     fun runOnlineBootstrap(reloadCurrentPage: Boolean = false, silent: Boolean = false) {
-        if (bootGuard.running) {
-            bootGuard.pending = true
-            bootGuard.pendingReload = bootGuard.pendingReload || reloadCurrentPage
-            return
-        }
-        bootGuard.running = true
         scope.launch {
             isRetrying = true
             try {
@@ -544,13 +524,6 @@ private fun SkyzzPediaApp(
                 }
             } finally {
                 isRetrying = false
-                bootGuard.running = false
-                if (bootGuard.pending) {
-                    val again = bootGuard.pendingReload
-                    bootGuard.pending = false
-                    bootGuard.pendingReload = false
-                    runOnlineBootstrap(reloadCurrentPage = again, silent = true)
-                }
             }
         }
     }
@@ -676,31 +649,45 @@ private fun SkyzzPediaApp(
 
     LaunchedEffect(Unit) {
         try {
-            val (cachedCfg, cachedHomeId, cachedNavKey, cachedHomePage, initialAudit, pinFree) = withContext(Dispatchers.IO) {
+            val snap = withContext(Dispatchers.IO) {
                 runCatching { SkyzzFirebaseMessagingService.ensureChannels(context.applicationContext) }
                 runCatching { engine.refreshSessionStateFromStorage() }
                 val audit = engine.refreshSecurityState(forceRefresh = false)
                 val hasPin = runCatching { engine.hasLocalAppPin() }.getOrDefault(false)
+                val bioEnabled = runCatching { engine.isLocalBiometricEnabled() }.getOrDefault(false)
                 val cfg = runCatching { engine.loadCachedBootstrap() }.getOrNull()
                 val homeId = cfg?.navigation?.firstOrNull()?.target ?: cfg?.features?.homePageId ?: "beranda"
                 val navKey = cfg?.navigation?.firstOrNull()?.navKey ?: "beranda"
-                val page = if (cfg != null) runCatching { engine.loadCachedPage(homeId) }.getOrNull() else null
+                val page = if (cfg != null && cfg.user != null) runCatching { engine.loadCachedPage(homeId) }.getOrNull() else null
                 runCatching {
                     engine.startNetworkMonitor {
                         scope.launch { runOnlineBootstrap(reloadCurrentPage = true, silent = true) }
                     }
                 }
-                ColdStartSnapshot(cfg, homeId, navKey, page, audit, !hasPin)
+                ColdStartSnapshot(
+                    config = cfg,
+                    homeId = homeId,
+                    navKey = navKey,
+                    homePage = page,
+                    audit = audit,
+                    appUnlocked = !hasPin,
+                    hasLocalPin = hasPin,
+                    biometricEnabled = bioEnabled
+                )
             }
-            securityAudit = initialAudit
-            appUnlocked = pinFree
+            securityAudit = snap.audit
+            localHasPin = snap.hasLocalPin
+            localBiometricEnabled = snap.biometricEnabled
+            appUnlocked = snap.appUnlocked
+            val cachedCfg = snap.config
             if (cachedCfg != null) {
-                activeNavKey = cachedNavKey
-                if (pageStack.isEmpty()) pageStack.add(PageEntry(cachedHomeId, "{}"))
-                if (cachedHomePage != null) activePage = cachedHomePage
+                val startPageId = if (cachedCfg.user != null) snap.homeId else "login"
+                activeNavKey = if (cachedCfg.user != null) snap.navKey else "login"
+                if (pageStack.isEmpty()) pageStack.add(PageEntry(startPageId, "{}"))
+                if (cachedCfg.user != null && snap.homePage != null) activePage = snap.homePage
                 bootState = BootState.Ready(cachedCfg)
-                if (cachedHomePage == null) {
-                    loadPageEntry(PageEntry(cachedHomeId, "{}"))
+                if (cachedCfg.user == null || snap.homePage == null) {
+                    loadPageEntry(PageEntry(startPageId, "{}"))
                 }
             }
             runOnlineBootstrap(silent = cachedCfg != null)
@@ -711,6 +698,26 @@ private fun SkyzzPediaApp(
                 bootState = BootState.Error(
                     ConnectionError.ServerUnreachable("Gagal memulai aplikasi. Ketuk Coba Lagi.")
                 )
+            }
+        }
+    }
+
+    LaunchedEffect(engine) {
+        engine.accountEventFlow.collect { ev ->
+            when (ev) {
+                is AccountTerminationEvent.Deleted -> {
+                    suspendedInfo = null
+                    deviceBlockedByApi = false
+                    Toast.makeText(context, ev.message, Toast.LENGTH_LONG).show()
+                    openLoginPage()
+                    runOnlineBootstrap(reloadCurrentPage = false, silent = true)
+                }
+                is AccountTerminationEvent.Suspended -> {
+                    suspendedInfo = ev.info
+                }
+                is AccountTerminationEvent.DeviceBlocked -> {
+                    deviceBlockedByApi = true
+                }
             }
         }
     }
@@ -840,7 +847,23 @@ private fun SkyzzPediaApp(
                     val url = if (wa.isNotBlank()) "https://wa.me/$wa" else "${engine.webBaseUrl}/kebijakan-layanan"
                     openExternalSafe(url)
                 },
-                onBackToPublic = { suspendedInfo = null }
+                onLogout = {
+                    if (!isLoggingOut) {
+                        isLoggingOut = true
+                        scope.launch {
+                            try {
+                                engine.callApiRaw(ShieldVault.pathAuthLogout(), "POST", "{}")
+                                engine.clearSession()
+                                GoogleAuthHelper.signOut(context)
+                                suspendedInfo = null
+                                openLoginPage()
+                                runOnlineBootstrap(reloadCurrentPage = false, silent = true)
+                            } finally {
+                                isLoggingOut = false
+                            }
+                        }
+                    }
+                }
             )
             return@SkyzzPediaTheme
         }
@@ -862,6 +885,11 @@ private fun SkyzzPediaApp(
                         onRetryBoot = {
                             deviceBlockedByApi = false
                             runOnlineBootstrap(reloadCurrentPage = true)
+                        },
+                        onContactOwner = {
+                            val wa = cfg.adminWhatsapp.filter(Char::isDigit)
+                            val url = if (wa.isNotBlank()) "https://wa.me/$wa" else "${engine.webBaseUrl}/kebijakan-layanan"
+                            openExternalSafe(url)
                         }
                     )
                     return@SkyzzPediaTheme
@@ -874,12 +902,12 @@ private fun SkyzzPediaApp(
                     ForceUpdateScreen(version = cfg.versionControl, onOpenUrl = { openExternalSafe(it) })
                     return@SkyzzPediaTheme
                 }
-                if (!appUnlocked && engine.hasLocalAppPin() && cfg.features.pinAppEnabled) {
+                if (!appUnlocked && localHasPin && cfg.features.pinAppEnabled) {
                     PinLockScreen(
                         title = "Buka Skyzz Pedia",
                         subtitle = "Masukkan 6 digit PIN keamanan aplikasi Anda",
                         errorText = pinLockError,
-                        showBiometric = engine.isLocalBiometricEnabled() && cfg.features.biometricEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
+                        showBiometric = localBiometricEnabled && cfg.features.biometricEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P,
                         onBiometricClick = {
                             launchBiometricPrompt(activity, onSuccess = {
                                 appUnlocked = true
@@ -898,13 +926,18 @@ private fun SkyzzPediaApp(
                     return@SkyzzPediaTheme
                 }
 
-                // Back handler prioritizes native overlays first, then internal WebView page stack
-                BackHandler(enabled = nativeStack.isNotEmpty() || pageStack.size > 1) {
+                // Back handler prioritizes native overlays first, then internal WebView page stack,
+                // and returns signed-out users from register/daftar back to login.
+                val currentLowerForBack = pageStack.lastOrNull()?.pageId?.lowercase().orEmpty()
+                val isRegisterAtRoot = !isLoggedIn && currentLowerForBack in setOf("register", "daftar")
+                BackHandler(enabled = nativeStack.isNotEmpty() || pageStack.size > 1 || isRegisterAtRoot) {
                     if (nativeStack.isNotEmpty()) {
                         nativeStack.removeAt(nativeStack.lastIndex)
                     } else if (pageStack.size > 1) {
                         pageStack.removeAt(pageStack.lastIndex)
                         loadPageEntry(pageStack.last())
+                    } else if (isRegisterAtRoot) {
+                        openLoginPage()
                     }
                 }
 
@@ -1024,7 +1057,30 @@ private fun SkyzzPediaApp(
                                     handleNativeTarget("wallet_history", "", isLoggedIn)
                                     return@runOnUiThread
                                 }
-                                val entry = PageEntry(pageId, paramsJson.ifBlank { "{}" })
+                                val normalizedParams = paramsJson.ifBlank { "{}" }
+                                if (lower == "login") {
+                                    nativeStack.clear()
+                                    pageStack.clear()
+                                    activeNavKey = "login"
+                                    val entry = PageEntry("login", normalizedParams)
+                                    pageStack.add(entry)
+                                    loadPageEntry(entry)
+                                    return@runOnUiThread
+                                }
+                                if (lower in setOf("register", "daftar")) {
+                                    if (pageStack.lastOrNull()?.pageId?.lowercase() == lower) {
+                                        return@runOnUiThread
+                                    }
+                                    val entry = PageEntry(lower, normalizedParams)
+                                    pageStack.add(entry)
+                                    loadPageEntry(entry)
+                                    return@runOnUiThread
+                                }
+                                val currentTop = pageStack.lastOrNull()
+                                if (currentTop != null && currentTop.pageId.equals(pageId, ignoreCase = true) && currentTop.paramsJson == normalizedParams) {
+                                    return@runOnUiThread
+                                }
+                                val entry = PageEntry(pageId, normalizedParams)
                                 pageStack.add(entry)
                                 loadPageEntry(entry)
                             }
@@ -1097,14 +1153,19 @@ private fun SkyzzPediaApp(
                         override fun onOpenAccountDeletion() = activity.runOnUiThread { if (isLoggedIn) showAccountDeletion = true }
 
                         override fun onLogout() {
-                            if (!isLoggedIn) return
+                            if (!isLoggedIn || isLoggingOut) return
+                            isLoggingOut = true
                             scope.launch {
-                                engine.callApiRaw(ShieldVault.pathAuthLogout(), "POST", "{}")
-                                engine.clearSession()
-                                GoogleAuthHelper.signOut(context)
-                                nativeStack.clear()
-                                Toast.makeText(context, "Berhasil keluar akun", Toast.LENGTH_SHORT).show()
-                                runOnlineBootstrap(reloadCurrentPage = false)
+                                try {
+                                    engine.callApiRaw(ShieldVault.pathAuthLogout(), "POST", "{}")
+                                    engine.clearSession()
+                                    GoogleAuthHelper.signOut(context)
+                                    nativeStack.clear()
+                                    Toast.makeText(context, "Berhasil keluar akun", Toast.LENGTH_SHORT).show()
+                                    runOnlineBootstrap(reloadCurrentPage = false)
+                                } finally {
+                                    isLoggingOut = false
+                                }
                             }
                         }
 
@@ -1198,7 +1259,10 @@ private fun SkyzzPediaApp(
                 }
 
                 val activeOverlay = nativeStack.lastOrNull()
-                val showSubpageTopBar = activeOverlay != null || pageStack.size > 1
+                val authPageIds = setOf("login", "register", "daftar")
+                val currentPageLower = pageStack.lastOrNull()?.pageId?.lowercase().orEmpty()
+                val isAuthPage = currentPageLower in authPageIds
+                val showSubpageTopBar = isLoggedIn && !isAuthPage && (activeOverlay != null || pageStack.size > 1)
 
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
@@ -1218,10 +1282,12 @@ private fun SkyzzPediaApp(
                                 ) {
                                     IconButton(
                                         onClick = {
-                                            if (nativeStack.isNotEmpty()) nativeStack.removeAt(nativeStack.lastIndex)
-                                            else if (pageStack.size > 1) {
-                                                pageStack.removeAt(pageStack.lastIndex)
-                                                loadPageEntry(pageStack.last())
+                                            uiGuard.runGuarded {
+                                                if (nativeStack.isNotEmpty()) nativeStack.removeAt(nativeStack.lastIndex)
+                                                else if (pageStack.size > 1) {
+                                                    pageStack.removeAt(pageStack.lastIndex)
+                                                    loadPageEntry(pageStack.last())
+                                                }
                                             }
                                         },
                                         modifier = Modifier.testTag("subpage_back_button")
@@ -1237,7 +1303,7 @@ private fun SkyzzPediaApp(
                                     )
                                     if (activeOverlay == null && pageStack.size > 1) {
                                         IconButton(
-                                            onClick = { triggerPullRefresh() },
+                                            onClick = { uiGuard.runGuarded { triggerPullRefresh() } },
                                             modifier = Modifier.testTag("subpage_refresh_button")
                                         ) {
                                             Icon(Icons.Rounded.Refresh, contentDescription = "Muat Ulang")
@@ -1248,41 +1314,37 @@ private fun SkyzzPediaApp(
                         }
                     },
                     bottomBar = {
-                        if (isLoggedIn && activeOverlay == null && pageStack.size <= 1) {
+                        if (isLoggedIn && !isAuthPage && activeOverlay == null && pageStack.size <= 1) {
                             DynamicBottomBar(
                                 items = cfg.navigation,
                                 activeNavKey = activeNavKey,
                                 engine = engine,
                                 onSelect = { nav ->
-                                    val tapAt = android.os.SystemClock.elapsedRealtime()
-                                    if (navClickGuard.lastKey == nav.navKey && tapAt - navClickGuard.lastAt < 700L) {
-                                        return@DynamicBottomBar
-                                    }
-                                    navClickGuard.lastKey = nav.navKey
-                                    navClickGuard.lastAt = tapAt
-                                    if (nav.requiresLogin && !isLoggedIn) {
-                                        openLoginPage()
-                                        return@DynamicBottomBar
-                                    }
-                                    val parsedLink = SkyzzPageLinkParser.parse(nav.target, cfg.websiteUrl)
-                                    when {
-                                        parsedLink is ParsedCustomLink.CustomPage -> {
-                                            activeNavKey = nav.navKey
-                                            pageStack.clear()
-                                            val entry = PageEntry(parsedLink.pageId, parsedLink.paramsJson)
-                                            pageStack.add(entry)
-                                            loadPageEntry(entry)
+                                    uiGuard.runGuarded {
+                                        if (nav.requiresLogin && !isLoggedIn) {
+                                            openLoginPage()
+                                            return@runGuarded
                                         }
-                                        parsedLink is ParsedCustomLink.Daget -> nativeStack.add(NativeOverlay.Daget(parsedLink.code))
-                                        parsedLink is ParsedCustomLink.Alias -> handleNativeTarget("deeplink", parsedLink.alias, isLoggedIn)
-                                        parsedLink is ParsedCustomLink.Native -> handleNativeTarget(parsedLink.screen, parsedLink.param, isLoggedIn)
-                                        nav.pageType == "url" -> openExternalSafe(nav.target)
-                                        else -> {
-                                            activeNavKey = nav.navKey
-                                            pageStack.clear()
-                                            val entry = PageEntry(nav.target, "{}")
-                                            pageStack.add(entry)
-                                            loadPageEntry(entry)
+                                        val parsedLink = SkyzzPageLinkParser.parse(nav.target, cfg.websiteUrl)
+                                        when {
+                                            parsedLink is ParsedCustomLink.CustomPage -> {
+                                                activeNavKey = nav.navKey
+                                                pageStack.clear()
+                                                val entry = PageEntry(parsedLink.pageId, parsedLink.paramsJson)
+                                                pageStack.add(entry)
+                                                loadPageEntry(entry)
+                                            }
+                                            parsedLink is ParsedCustomLink.Daget -> nativeStack.add(NativeOverlay.Daget(parsedLink.code))
+                                            parsedLink is ParsedCustomLink.Alias -> handleNativeTarget("deeplink", parsedLink.alias, isLoggedIn)
+                                            parsedLink is ParsedCustomLink.Native -> handleNativeTarget(parsedLink.screen, parsedLink.param, isLoggedIn)
+                                            nav.pageType == "url" -> openExternalSafe(nav.target)
+                                            else -> {
+                                                activeNavKey = nav.navKey
+                                                pageStack.clear()
+                                                val entry = PageEntry(nav.target, "{}")
+                                                pageStack.add(entry)
+                                                loadPageEntry(entry)
+                                            }
                                         }
                                     }
                                 }
@@ -1295,6 +1357,7 @@ private fun SkyzzPediaApp(
                             .fillMaxSize()
                             .padding(innerPadding)
                             .then(if (!showSubpageTopBar) Modifier.statusBarsPadding() else Modifier)
+                            .then(if (!isLoggedIn || isAuthPage) Modifier.navigationBarsPadding().imePadding() else Modifier)
                     ) {
                         OfflineAlertBanner(
                             offlineStatus = offlineStatus,
@@ -1531,13 +1594,14 @@ private fun SkyzzPediaApp(
 
                 if (showPinSetup) {
                     PinSetupDialog(
-                        hasAppPin = engine.hasLocalAppPin(),
+                        hasAppPin = localHasPin,
                         hasTrxPin = cfg.user?.hasTrxPin == true,
-                        biometricEnabled = engine.isLocalBiometricEnabled(),
+                        biometricEnabled = localBiometricEnabled,
                         onDismiss = { showPinSetup = false },
                         onSaveAppPin = { pin, cred ->
                             if (cfg.user == null) {
                                 engine.saveLocalAppPin(pin)
+                                localHasPin = pin.isNotBlank()
                                 Toast.makeText(context, if (pin.isBlank()) "PIN aplikasi dihapus" else "PIN aplikasi disimpan", Toast.LENGTH_SHORT).show()
                             } else {
                                 scope.launch {
@@ -1552,6 +1616,7 @@ private fun SkyzzPediaApp(
                                     val (code, body) = engine.callApiRaw(ShieldVault.pathAuthPin(), "POST", payload.toString())
                                     if (code in 200..299) {
                                         engine.saveLocalAppPin(pin)
+                                        localHasPin = pin.isNotBlank()
                                         runOnlineBootstrap(reloadCurrentPage = true)
                                     }
                                     val msg = runCatching { JSONObject(body).optString("message") }
@@ -1579,7 +1644,10 @@ private fun SkyzzPediaApp(
                                 }
                             }
                         },
-                        onToggleBiometric = { enabled -> engine.setLocalBiometricEnabled(enabled) }
+                        onToggleBiometric = { enabled ->
+                            engine.setLocalBiometricEnabled(enabled)
+                            localBiometricEnabled = enabled
+                        }
                     )
                 }
 
@@ -1660,7 +1728,9 @@ private data class ColdStartSnapshot(
     val navKey: String,
     val homePage: RenderedPage?,
     val audit: SecurityAuditReport,
-    val appUnlocked: Boolean
+    val appUnlocked: Boolean,
+    val hasLocalPin: Boolean,
+    val biometricEnabled: Boolean
 )
 
 private fun launchBiometricPrompt(
@@ -1709,20 +1779,4 @@ private fun launchBiometricPrompt(
     } catch (_: Throwable) {
         onError("Sensor biometrik tidak tersedia di perangkat ini")
     }
-}
-
-
-private class BootstrapGuard {
-    var running: Boolean = false
-    var pending: Boolean = false
-    var pendingReload: Boolean = false
-}
-
-private class PageLoadGuard {
-    var key: String = ""
-}
-
-private class ClickGuard {
-    var lastKey: String = ""
-    var lastAt: Long = 0L
 }

@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -220,6 +222,9 @@ fun EmbeddedExternalPageScreen(
     var viewRef by remember { mutableStateOf<WebView?>(null) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
     var autoRecoveryCount by remember { mutableIntStateOf(0) }
+    val pullController = remember { PullHoldRefreshController() }
+    val actionGuard = rememberUiActionGuard()
+    PullHoldTickerEffect(pullController, onPullRefresh)
 
     DisposableEffect(webViewGeneration) {
         onDispose {
@@ -278,9 +283,9 @@ fun EmbeddedExternalPageScreen(
                             ) { Text("Coba Lagi") }
                             if (webViewMissing) {
                                 OutlinedButton(
-                                    onClick = { WebViewCompatHelper.openWebViewUpdateStore(context) },
+                                    onClick = { actionGuard.runGuarded { WebViewCompatHelper.openWebViewUpdateStore(context) } },
                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) { Text("Perbarui System WebView") }
+                                ) { Text("Perbarui Komponen Tampilan") }
                             }
                         }
                     }
@@ -293,19 +298,18 @@ fun EmbeddedExternalPageScreen(
                                 val created = runCatching {
                                     WebView(ctx).apply {
                                         WebViewCompatHelper.configureSafeWebSettings(this, isLowRamGo)
-                                        var downY = 0f
-                                        var triggered = false
                                         setOnTouchListener { v, ev ->
                                             when (ev.actionMasked) {
                                                 MotionEvent.ACTION_DOWN -> {
-                                                    downY = ev.y
-                                                    triggered = false
+                                                    pullController.onTouchDown(v.scrollY, ev.y)
                                                 }
                                                 MotionEvent.ACTION_MOVE -> {
-                                                    if (!triggered && v.scrollY == 0 && (ev.y - downY) > 190f) {
-                                                        triggered = true
+                                                    if (pullController.onTouchMove(v.scrollY, ev.y)) {
                                                         onPullRefresh()
                                                     }
+                                                }
+                                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                                    pullController.onTouchRelease()
                                                 }
                                             }
                                             false
@@ -367,13 +371,15 @@ fun EmbeddedExternalPageScreen(
                                                     webView = view,
                                                     clearCacheOnGo = isLowRamGo
                                                 )
-                                                if (autoRecoveryCount < 2) {
-                                                    autoRecoveryCount += 1
-                                                    webViewGeneration += 1
-                                                } else {
-                                                    loading = false
-                                                    webViewMissing = true
-                                                    errorMsg = "Tampilan halaman terhenti. Tekan Coba Lagi untuk memuat ulang."
+                                                Handler(Looper.getMainLooper()).post {
+                                                    if (autoRecoveryCount < 2) {
+                                                        autoRecoveryCount += 1
+                                                        webViewGeneration += 1
+                                                    } else {
+                                                        loading = false
+                                                        webViewMissing = true
+                                                        errorMsg = "Tampilan halaman terhenti. Tekan Coba Lagi untuk memuat ulang."
+                                                    }
                                                 }
                                                 true
                                             }
@@ -387,9 +393,11 @@ fun EmbeddedExternalPageScreen(
                                     viewRef = created
                                     created
                                 } else {
-                                    loading = false
-                                    webViewMissing = true
-                                    errorMsg = "Komponen browser sistem tidak tersedia atau sedang diperbarui."
+                                    Handler(Looper.getMainLooper()).post {
+                                        loading = false
+                                        webViewMissing = true
+                                        errorMsg = "Komponen tampilan sistem tidak tersedia atau sedang diperbarui."
+                                    }
                                     android.view.View(ctx)
                                 }
                             },
@@ -404,6 +412,10 @@ fun EmbeddedExternalPageScreen(
                     }
                 }
             }
+            PullHoldRefreshOverlay(
+                controller = pullController,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 }

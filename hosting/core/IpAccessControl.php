@@ -125,7 +125,8 @@ class IpAccessControl
         }
 
         $gw = preg_replace('/[^a-z0-9_-]/', '', strtolower($gateway)) ?: 'motazr';
-        $msg = 'IP pengirim callback MotaZR tidak diizinkan (' . $clientIp . ').';
+        $msg = 'IP pengirim callback pembayaran tidak diizinkan (' . $clientIp . ').';
+        $delTrim = trim($delivery);
         try {
             $pdo->prepare(
                 'INSERT INTO payment_webhook_logs (gateway, event_name, delivery_id, uuid, client_ref, signature_valid, process_status, headers_json, payload_json, error_message)
@@ -133,7 +134,7 @@ class IpAccessControl
             )->execute([
                 ':gw' => mb_substr($gw, 0, 40),
                 ':ev' => mb_substr($event ?: 'unknown', 0, 64),
-                ':del' => mb_substr($delivery, 0, 120),
+                ':del' => $delTrim !== '' ? mb_substr($delTrim, 0, 120) : null,
                 ':hdr' => json_encode([
                     'client_ip' => $clientIp,
                     'remote_addr' => $_SERVER['REMOTE_ADDR'] ?? '',

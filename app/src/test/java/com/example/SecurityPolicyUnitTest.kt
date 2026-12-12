@@ -529,7 +529,7 @@ class SecurityPolicyUnitTest {
     @Test
     fun webView_isTrustedBridgeUrlRestrictsPrivilegedOriginStrictly() {
         assertTrue(com.example.ui.webview.isTrustedBridgeUrl("https://app.septianfr.web.id/pages/home", "app.septianfr.web.id"))
-        assertTrue(com.example.ui.webview.isTrustedBridgeUrl("about:blank", "app.septianfr.web.id"))
+        assertFalse(com.example.ui.webview.isTrustedBridgeUrl("about:blank", "app.septianfr.web.id"))
 
         assertFalse(com.example.ui.webview.isTrustedBridgeUrl("http://app.septianfr.web.id/pages/home", "app.septianfr.web.id"))
         assertFalse(com.example.ui.webview.isTrustedBridgeUrl("https://evil.example.com/phish", "app.septianfr.web.id"))
@@ -544,5 +544,86 @@ class SecurityPolicyUnitTest {
         assertEquals(2, com.example.ui.computeQrBitmapSampleSize(2048, 1536, 1024))
         assertEquals(4, com.example.ui.computeQrBitmapSampleSize(4000, 3000, 1024))
         assertEquals(1, com.example.ui.computeQrBitmapSampleSize(0, 0, 1024))
+    }
+
+    @Test
+    fun uiActionGuard_blocksDoubleTapWithinCooldownAndAllowsAfterCooldown() {
+        val guard = com.example.ui.UiActionGuard(minIntervalMs = 500L)
+        assertTrue(guard.allow(nowMs = 1000L))
+        assertFalse(guard.allow(nowMs = 1150L))
+        assertFalse(guard.allow(nowMs = 1499L))
+        assertTrue(guard.allow(nowMs = 1500L))
+    }
+
+    @Test
+    fun pullHoldRefreshController_requiresScrollTopAndThreeSecondContinuousHold() {
+        val ctrl = com.example.ui.PullHoldRefreshController(holdDurationMs = 3_000L, downThresholdPx = 140f)
+
+        // When scrolled down (scrollY > 0), drag must not activate hold
+        ctrl.onTouchDown(scrollY = 25, y = 100f)
+        assertFalse(ctrl.onTouchMove(scrollY = 25, y = 320f, nowMs = 1000L))
+        assertFalse(ctrl.isHolding)
+
+        // When at top (scrollY == 0), drag activates hold; early release resets without triggering
+        ctrl.onTouchDown(scrollY = 0, y = 100f)
+        assertFalse(ctrl.onTouchMove(scrollY = 0, y = 300f, nowMs = 2000L))
+        assertTrue(ctrl.isHolding)
+        assertFalse(ctrl.tick(nowMs = 4999L))
+        assertEquals(1, ctrl.remainingSeconds)
+        ctrl.onTouchRelease()
+        assertFalse(ctrl.isHolding)
+        assertFalse(ctrl.triggered)
+
+        // Continuous 3000ms hold triggers exactly once
+        ctrl.onTouchDown(scrollY = 0, y = 100f)
+        ctrl.onTouchMove(scrollY = 0, y = 300f, nowMs = 10_000L)
+        assertFalse(ctrl.tick(nowMs = 12_999L))
+        assertTrue(ctrl.tick(nowMs = 13_000L))
+        assertTrue(ctrl.triggered)
+        assertFalse(ctrl.isHolding)
+    }
+
+    @Test
+    fun qrisScanner_decodeQrisFromYPlane_handlesInvalidBuffersAndDecodesSyntheticQrAcrossCropAndFullFrame() {
+        val reader = com.google.zxing.qrcode.QRCodeReader()
+        val hints = mapOf(
+            com.google.zxing.DecodeHintType.TRY_HARDER to true,
+            com.google.zxing.DecodeHintType.ALSO_INVERTED to true
+        )
+        assertEquals(null, com.example.ui.decodeQrisFromYPlane(ByteArray(0), 100, 100, 0, reader, hints))
+        assertEquals(null, com.example.ui.decodeQrisFromYPlane(ByteArray(100), 0, 100, 0, reader, hints))
+
+        val payload = "00020101021126570011ID.CO.BRI.WWW01189360000201001234565204549953033605802ID5911SKYZZ PEDIA6007JAKARTA6304ABCD"
+        val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(payload, com.google.zxing.BarcodeFormat.QR_CODE, 240, 240)
+        val width = 400
+        val height = 400
+        val yBytes = ByteArray(width * height) { 255.toByte() }
+        val offsetX = (width - matrix.width) / 2
+        val offsetY = (height - matrix.height) / 2
+        for (y in 0 until matrix.height) {
+            for (x in 0 until matrix.width) {
+                if (matrix.get(x, y)) {
+                    yBytes[(offsetY + y) * width + (offsetX + x)] = 0
+                }
+            }
+        }
+
+        // Frame 0 uses center 70% ROI crop; frame 3 uses full frame
+        assertEquals(payload, com.example.ui.decodeQrisFromYPlane(yBytes, width, height, frameIndex = 0, reader = reader, hints = hints))
+        assertEquals(payload, com.example.ui.decodeQrisFromYPlane(yBytes, width, height, frameIndex = 3, reader = reader, hints = hints))
+    }
+
+    @Test
+    fun suspendedAccountInfo_distinguishesPermanentVsTemporarySuspension() {
+        val temp = com.example.core.SuspendedAccountInfo(
+            email = "member@skyzz.id",
+            reason = "Verifikasi transaksi",
+            suspensionType = "temporary",
+            suspendedAt = "2026-12-12 10:00:00",
+            supportWhatsapp = "628123456789"
+        )
+        val perm = temp.copy(suspensionType = "permanent", reason = "Pelanggaran berat")
+        assertFalse(temp.suspensionType.equals("permanent", ignoreCase = true))
+        assertTrue(perm.suspensionType.equals("permanent", ignoreCase = true))
     }
 }

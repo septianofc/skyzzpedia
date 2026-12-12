@@ -1,6 +1,8 @@
 package com.example.ui.webview
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -39,6 +41,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.core.ParsedCustomLink
 import com.example.core.SkyzzPageLinkParser
 import com.example.security.ShieldVault
+import com.example.ui.PullHoldRefreshController
+import com.example.ui.PullHoldRefreshOverlay
+import com.example.ui.PullHoldTickerEffect
+import com.example.ui.rememberUiActionGuard
 import org.json.JSONObject
 import java.net.URI
 
@@ -63,7 +69,7 @@ internal fun isAllowedTurnstileSubframeUrl(urlString: String?, trustedHost: Stri
 internal fun isTrustedBridgeUrl(urlString: String?, trustedHost: String): Boolean {
     val raw = urlString?.trim().orEmpty()
     if (raw.isBlank()) return false
-    if (raw.equals("about:blank", ignoreCase = true)) return true
+    if (raw.equals("about:blank", ignoreCase = true)) return false
     val uri = runCatching { URI(raw) }.getOrNull() ?: return false
     if (!uri.scheme.equals("https", ignoreCase = true)) return false
     val host = uri.host?.lowercase()?.trimEnd('.').orEmpty()
@@ -107,18 +113,27 @@ fun FullCustomWebView(
     }
 
     val latestActions by rememberUpdatedState(bridgeActions)
-    var bridgeAllowedOrigin by remember(trustedHost) { mutableStateOf(true) }
+    var bridgeAllowedOrigin by remember(trustedHost, baseUrl) {
+        mutableStateOf(isTrustedBridgeUrl(baseUrl, trustedHost))
+    }
+    val pullController = remember { PullHoldRefreshController() }
+    val actionGuard = rememberUiActionGuard()
+    PullHoldTickerEffect(pullController, onPullRefresh)
+
     val delegatingActions = remember {
         object : SkyzzJsBridgeActions {
             override fun onApiCall(method: String, path: String, bodyJson: String, callbackName: String) {
                 if (bridgeAllowedOrigin) latestActions.onApiCall(method, path, bodyJson, callbackName)
             }
-            override fun onOpenPage(pageId: String, paramsJson: String) =
-                latestActions.onOpenPage(pageId, paramsJson)
-            override fun onSwitchTab(navKey: String) =
-                latestActions.onSwitchTab(navKey)
-            override fun onGoBack() =
-                latestActions.onGoBack()
+            override fun onOpenPage(pageId: String, paramsJson: String) {
+                if (bridgeAllowedOrigin) latestActions.onOpenPage(pageId, paramsJson)
+            }
+            override fun onSwitchTab(navKey: String) {
+                if (bridgeAllowedOrigin) latestActions.onSwitchTab(navKey)
+            }
+            override fun onGoBack() {
+                if (bridgeAllowedOrigin) latestActions.onGoBack()
+            }
             override fun onVerifyTrxPinAndRun(callbackName: String) {
                 if (bridgeAllowedOrigin) latestActions.onVerifyTrxPinAndRun(callbackName)
             }
@@ -137,22 +152,30 @@ fun FullCustomWebView(
             override fun onLogout() {
                 if (bridgeAllowedOrigin) latestActions.onLogout()
             }
-            override fun onRefreshConfig() =
-                latestActions.onRefreshConfig()
-            override fun onShowToast(message: String) =
-                latestActions.onShowToast(message)
-            override fun onCopy(text: String) =
-                latestActions.onCopy(text)
-            override fun onShare(title: String, text: String) =
-                latestActions.onShare(title, text)
-            override fun onOpenExternalUrl(url: String) =
-                latestActions.onOpenExternalUrl(url)
-            override fun onOpenNative(screen: String, param: String) =
-                latestActions.onOpenNative(screen, param)
-            override fun onOpenDaget(code: String) =
-                latestActions.onOpenDaget(code)
-            override fun onOpenReceipt(type: String, refId: String) =
-                latestActions.onOpenReceipt(type, refId)
+            override fun onRefreshConfig() {
+                if (bridgeAllowedOrigin) latestActions.onRefreshConfig()
+            }
+            override fun onShowToast(message: String) {
+                if (bridgeAllowedOrigin) latestActions.onShowToast(message)
+            }
+            override fun onCopy(text: String) {
+                if (bridgeAllowedOrigin) latestActions.onCopy(text)
+            }
+            override fun onShare(title: String, text: String) {
+                if (bridgeAllowedOrigin) latestActions.onShare(title, text)
+            }
+            override fun onOpenExternalUrl(url: String) {
+                if (bridgeAllowedOrigin) latestActions.onOpenExternalUrl(url)
+            }
+            override fun onOpenNative(screen: String, param: String) {
+                if (bridgeAllowedOrigin) latestActions.onOpenNative(screen, param)
+            }
+            override fun onOpenDaget(code: String) {
+                if (bridgeAllowedOrigin) latestActions.onOpenDaget(code)
+            }
+            override fun onOpenReceipt(type: String, refId: String) {
+                if (bridgeAllowedOrigin) latestActions.onOpenReceipt(type, refId)
+            }
             override fun onOpenPermissions() {
                 if (bridgeAllowedOrigin) latestActions.onOpenPermissions()
             }
@@ -253,7 +276,7 @@ fun FullCustomWebView(
             ) {
                 Text(
                     text = if (webViewStatus.isLegacyVersion) {
-                        "Android System WebView Terlalu Lama"
+                        "Komponen Tampilan Sistem Perlu Diperbarui"
                     } else {
                         "Komponen Tampilan Sistem Terhenti"
                     },
@@ -263,9 +286,9 @@ fun FullCustomWebView(
                 )
                 Text(
                     text = if (webViewStatus.isAvailable) {
-                        "Versi WebView perangkat (${webViewStatus.versionName}) mengalami gangguan atau kekurangan memori. Muat ulang tampilan atau perbarui Android System WebView."
+                        "Komponen tampilan perangkat (${webViewStatus.versionName}) mengalami gangguan atau kekurangan memori. Muat ulang halaman atau perbarui komponen sistem."
                     } else {
-                        "Android System WebView sedang dinonaktifkan atau belum diperbarui. Aktifkan/perbarui WebView di Play Store lalu muat ulang."
+                        "Komponen tampilan sistem sedang dinonaktifkan atau belum diperbarui. Aktifkan atau perbarui komponen tampilan di Play Store lalu muat ulang."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -274,31 +297,33 @@ fun FullCustomWebView(
                 Spacer(Modifier.height(4.dp))
                 Button(
                     onClick = {
-                        webViewUnavailable = false
-                        autoRecoveryCount = 0
-                        webViewGeneration += 1
-                        onPullRefresh()
+                        actionGuard.runGuarded {
+                            webViewUnavailable = false
+                            autoRecoveryCount = 0
+                            webViewGeneration += 1
+                            onPullRefresh()
+                        }
                     },
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("webview_retry_button")
                 ) {
                     Text("Muat Ulang Tampilan", fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
-                    onClick = { WebViewCompatHelper.openWebViewUpdateStore(context) },
+                    onClick = { actionGuard.runGuarded { WebViewCompatHelper.openWebViewUpdateStore(context) } },
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("webview_update_store_button")
                 ) {
-                    Text("Perbarui System WebView")
+                    Text("Perbarui Komponen Tampilan")
                 }
                 if (canNativeGoogleLogin) {
                     OutlinedButton(
-                        onClick = { latestActions.onGoogleSignIn("skyzzNativeFallback") },
+                        onClick = { actionGuard.runGuarded { latestActions.onGoogleSignIn("skyzzNativeFallback") } },
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("webview_google_fallback_button")
                     ) {
                         Text("Masuk dengan Google")
                     }
                 }
                 OutlinedButton(
-                    onClick = { latestActions.onOpenPermissions() },
+                    onClick = { actionGuard.runGuarded { latestActions.onOpenPermissions() } },
                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("webview_permissions_button")
                 ) {
                     Text("Pengaturan & Izin")
@@ -309,115 +334,127 @@ fun FullCustomWebView(
     }
 
     key(webViewGeneration) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                val created = runCatching {
-                    WebView(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        WebViewCompatHelper.configureSafeWebSettings(this, isLowRamGo)
-                        var downY = 0f
-                        var triggeredPull = false
-                        setOnTouchListener { v, ev ->
-                            when (ev.actionMasked) {
-                                MotionEvent.ACTION_DOWN -> {
-                                    downY = ev.y
-                                    triggeredPull = false
-                                }
-                                MotionEvent.ACTION_MOVE -> {
-                                    if (!triggeredPull && v.scrollY == 0 && (ev.y - downY) > 190f) {
-                                        triggeredPull = true
-                                        onPullRefresh()
+        Box(modifier = Modifier.fillMaxSize()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    val created = runCatching {
+                        WebView(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            WebViewCompatHelper.configureSafeWebSettings(this, isLowRamGo)
+                            setOnTouchListener { v, ev ->
+                                when (ev.actionMasked) {
+                                    MotionEvent.ACTION_DOWN -> {
+                                        pullController.onTouchDown(v.scrollY, ev.y)
+                                    }
+                                    MotionEvent.ACTION_MOVE -> {
+                                        if (pullController.onTouchMove(v.scrollY, ev.y)) {
+                                            onPullRefresh()
+                                        }
+                                    }
+                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                        pullController.onTouchRelease()
                                     }
                                 }
+                                false
                             }
-                            false
-                        }
-                        webChromeClient = WebChromeClient()
-                        webViewClient = WebViewCompatHelper.createCompatWebViewClient(
-                            onPageStartedCb = { _, url, _ ->
-                                bridgeAllowedOrigin = isTrustedBridgeUrl(url, trustedHost)
-                            },
-                            onShouldOverrideUrl = { url, isMainFrame ->
-                                if (!isMainFrame && isAllowedTurnstileSubframeUrl(url, trustedHost)) {
-                                    false
-                                } else {
-                                    when (val parsed = SkyzzPageLinkParser.parse(url, baseUrl)) {
-                                        is ParsedCustomLink.CustomPage -> {
-                                            delegatingActions.onOpenPage(parsed.pageId, parsed.paramsJson)
-                                            true
-                                        }
-                                        is ParsedCustomLink.Daget -> {
-                                            delegatingActions.onOpenDaget(parsed.code)
-                                            true
-                                        }
-                                        is ParsedCustomLink.Alias -> {
-                                            delegatingActions.onOpenNative("deeplink", parsed.alias)
-                                            true
-                                        }
-                                        is ParsedCustomLink.Native -> {
-                                            delegatingActions.onOpenNative(parsed.screen, parsed.param)
-                                            true
-                                        }
-                                        null -> {
-                                            if (url.startsWith("https://", ignoreCase = true) ||
-                                                url.startsWith("mailto:", ignoreCase = true) ||
-                                                url.startsWith("tel:", ignoreCase = true)
-                                            ) {
-                                                delegatingActions.onOpenExternalUrl(url)
+                            webChromeClient = WebChromeClient()
+                            webViewClient = WebViewCompatHelper.createCompatWebViewClient(
+                                onPageStartedCb = { _, url, _ ->
+                                    bridgeAllowedOrigin = isTrustedBridgeUrl(url, trustedHost)
+                                },
+                                onPageFinishedCb = { _, url ->
+                                    bridgeAllowedOrigin = isTrustedBridgeUrl(url, trustedHost)
+                                },
+                                onShouldOverrideUrl = { url, isMainFrame ->
+                                    if (!isMainFrame && isAllowedTurnstileSubframeUrl(url, trustedHost)) {
+                                        false
+                                    } else {
+                                        when (val parsed = SkyzzPageLinkParser.parse(url, baseUrl)) {
+                                            is ParsedCustomLink.CustomPage -> {
+                                                latestActions.onOpenPage(parsed.pageId, parsed.paramsJson)
+                                                true
                                             }
-                                            true
+                                            is ParsedCustomLink.Daget -> {
+                                                latestActions.onOpenDaget(parsed.code)
+                                                true
+                                            }
+                                            is ParsedCustomLink.Alias -> {
+                                                latestActions.onOpenNative("deeplink", parsed.alias)
+                                                true
+                                            }
+                                            is ParsedCustomLink.Native -> {
+                                                latestActions.onOpenNative(parsed.screen, parsed.param)
+                                                true
+                                            }
+                                            null -> {
+                                                if (url.startsWith("https://", ignoreCase = true) ||
+                                                    url.startsWith("mailto:", ignoreCase = true) ||
+                                                    url.startsWith("tel:", ignoreCase = true)
+                                                ) {
+                                                    latestActions.onOpenExternalUrl(url)
+                                                }
+                                                true
+                                            }
                                         }
                                     }
+                                },
+                                onSslErrorCb = { handler ->
+                                    handler?.cancel()
+                                    bridgeAllowedOrigin = false
+                                },
+                                onRendererGoneCb = { view ->
+                                    val wv = webViewRef
+                                    if (wv != null && wv === view) {
+                                        webViewRef = null
+                                        onWebViewDisposed(wv)
+                                    }
+                                    WebViewCompatHelper.destroyWebViewSafely(
+                                        webView = view,
+                                        jsInterfaceName = "Skyzz",
+                                        clearCacheOnGo = isLowRamGo
+                                    )
+                                    Handler(Looper.getMainLooper()).post {
+                                        if (autoRecoveryCount < 2) {
+                                            autoRecoveryCount += 1
+                                            webViewGeneration += 1
+                                        } else {
+                                            webViewUnavailable = true
+                                        }
+                                    }
+                                    true
                                 }
-                            },
-                            onSslErrorCb = { handler ->
-                                handler?.cancel()
-                                bridgeAllowedOrigin = false
-                            },
-                            onRendererGoneCb = { view ->
-                                val wv = webViewRef
-                                if (wv != null && wv === view) {
-                                    webViewRef = null
-                                    onWebViewDisposed(wv)
-                                }
-                                WebViewCompatHelper.destroyWebViewSafely(
-                                    webView = view,
-                                    jsInterfaceName = "Skyzz",
-                                    clearCacheOnGo = isLowRamGo
-                                )
-                                if (autoRecoveryCount < 2) {
-                                    autoRecoveryCount += 1
-                                    webViewGeneration += 1
-                                } else {
-                                    webViewUnavailable = true
-                                }
-                                true
-                            }
-                        )
-                        addJavascriptInterface(SkyzzJsBridge(delegatingActions), "Skyzz")
-                    }
-                }.getOrNull()
+                            )
+                            addJavascriptInterface(SkyzzJsBridge(delegatingActions), "Skyzz")
+                        }
+                    }.getOrNull()
 
-                if (created != null) {
-                    webViewRef = created
-                    onWebViewReady(created)
-                    created
-                } else {
-                    webViewUnavailable = true
-                    android.view.View(ctx)
-                }
-            },
-            update = { view ->
-                val wv = view as? WebView ?: return@AndroidView
-                if (wv.tag != wrappedHtml.hashCode()) {
-                    wv.tag = wrappedHtml.hashCode()
-                    runCatching {
-                        wv.loadDataWithBaseURL(baseUrl, wrappedHtml, "text/html", "UTF-8", null)
+                    if (created != null) {
+                        webViewRef = created
+                        onWebViewReady(created)
+                        created
+                    } else {
+                        Handler(Looper.getMainLooper()).post {
+                            webViewUnavailable = true
+                        }
+                        android.view.View(ctx)
+                    }
+                },
+                update = { view ->
+                    val wv = view as? WebView ?: return@AndroidView
+                    if (wv.tag != wrappedHtml.hashCode()) {
+                        wv.tag = wrappedHtml.hashCode()
+                        runCatching {
+                            wv.loadDataWithBaseURL(baseUrl, wrappedHtml, "text/html", "UTF-8", null)
+                        }
                     }
                 }
-            }
-        )
+            )
+            PullHoldRefreshOverlay(
+                controller = pullController,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
     }
 }
 

@@ -326,7 +326,7 @@ class ClosedApiController
 
         $pdo->beginTransaction();
         $didRefund = false;
-        $notifId = null;
+        $pendingNotif = null;
         try {
             $stmt = $pdo->prepare('SELECT * FROM transactions WHERE id = :id FOR UPDATE');
             $stmt->execute([':id' => $id]);
@@ -336,8 +336,28 @@ class ClosedApiController
                 Response::error('Transaksi tidak ditemukan', 'TRX_NOT_FOUND', 404);
             }
 
+            if (in_array($trx['status'], ['refunded', 'cancelled', 'expired'], true) && $newStatus !== $trx['status']) {
+                $pdo->rollBack();
+                Response::error('Transaksi yang sudah berstatus final (' . $trx['status'] . ') tidak dapat diubah kembali', 'INVALID_STATUS_TRANSITION', 409);
+            }
+            if ($trx['status'] === 'success' && $newStatus === 'processing') {
+                $pdo->rollBack();
+                Response::error('Transaksi yang sudah sukses tidak dapat dikembalikan ke status menunggu', 'INVALID_STATUS_TRANSITION', 409);
+            }
+            if ($newStatus === 'refunded' && $trx['payment_status'] !== 'paid') {
+                $pdo->rollBack();
+                Response::error('Transaksi belum berstatus dibayar sehingga tidak dapat direfund', 'CANNOT_REFUND_UNPAID', 409);
+            }
+
             $finalStatus = $newStatus;
-            if (in_array($newStatus, ['failed', 'refunded'], true) && $trx['status'] !== 'refunded' && !empty($trx['user_id']) && $trx['payment_status'] === 'paid' && strtolower((string)$trx['payment_method_code']) === 'saldo') {
+            $shouldRefund = !empty($trx['user_id'])
+                && $trx['payment_status'] === 'paid'
+                && $trx['status'] !== 'refunded'
+                && (
+                    $newStatus === 'refunded'
+                    || ($newStatus === 'failed' && strtolower((string)$trx['payment_method_code']) === 'saldo')
+                );
+            if ($shouldRefund) {
                 WalletService::mutate(
                     $pdo,
                     (int)$trx['user_id'],
@@ -361,9 +381,9 @@ class ClosedApiController
                  WHERE id = :id'
             )->execute([
                 ':st' => $finalStatus,
-                ':rf' => $didRefund ? 1 : 0,
+                ':rf' => ($didRefund || $finalStatus === 'refunded') ? 1 : 0,
                 ':ok' => $finalStatus === 'success' ? 1 : 0,
-                ':rf2' => $didRefund ? 1 : 0,
+                ':rf2' => ($didRefund || $finalStatus === 'refunded') ? 1 : 0,
                 ':sn' => $sn,
                 ':msg' => $note,
                 ':id' => $id,
@@ -372,16 +392,27 @@ class ClosedApiController
             $pdo->prepare('INSERT INTO transaction_logs (transaction_id, status_from, status_to, note, actor) VALUES (:tid, :sf, :st, :n, "closed_api")')
                 ->execute([':tid' => $id, ':sf' => $trx['status'], ':st' => $finalStatus, ':n' => $note . ($didRefund ? ' (Saldo direfund)' : '')]);
 
+            if ($finalStatus === 'success' && $trx['status'] !== 'success' && !empty($trx['user_id'])) {
+                $ptsCheck = $pdo->prepare('SELECT COUNT(*) FROM points WHERE user_id = :uid AND reference_id = :ref AND delta > 0');
+                $ptsCheck->execute([':uid' => $trx['user_id'], ':ref' => $trx['ref_id']]);
+                if ((int)$ptsCheck->fetchColumn() === 0) {
+                    $mStmt = $pdo->prepare('SELECT m.points_multiplier FROM users u INNER JOIN memberships m ON m.id = u.membership_id WHERE u.id = :uid LIMIT 1');
+                    $mStmt->execute([':uid' => $trx['user_id']]);
+                    $mult = (float)($mStmt->fetchColumn() ?: 1.0);
+                    $pts = max(1, (int)floor((int)$trx['selling_price'] / 5000) * max(1, (int)round($mult)));
+                    WalletService::addPoints($pdo, (int)$trx['user_id'], $pts, 'Reward transaksi ' . $trx['ref_id'], $trx['ref_id']);
+                }
+            }
+
             if (!empty($trx['user_id']) && ($finalStatus === 'success' || $didRefund)) {
-                $nTitle = $finalStatus === 'success' ? 'Transaksi Berhasil' : 'Dana Transaksi Dikembalikan';
-                $nBody = $finalStatus === 'success'
-                    ? ($trx['product_name'] . ' (' . $trx['ref_id'] . ') berhasil.' . ($sn !== '' ? ' SN: ' . $sn : ''))
-                    : ('Saldo Rp ' . number_format((float)$trx['total_amount'], 0, ',', '.') . ' dikembalikan dari ' . $trx['ref_id'] . '.');
-                $pdo->prepare(
-                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
-                     VALUES ("user", :uid, :t, :b, "transactions", "riwayat", "queued")'
-                )->execute([':uid' => $trx['user_id'], ':t' => $nTitle, ':b' => $nBody]);
-                $notifId = (int)$pdo->lastInsertId();
+                $pendingNotif = [
+                    'event' => $finalStatus === 'success' ? 'trx_success' : 'trx_failed',
+                    'title' => $finalStatus === 'success' ? 'Transaksi Berhasil' : 'Dana Transaksi Dikembalikan',
+                    'body' => $finalStatus === 'success'
+                        ? ($trx['product_name'] . ' (' . $trx['ref_id'] . ') berhasil.' . ($sn !== '' ? ' SN: ' . $sn : ''))
+                        : ('Saldo Rp ' . number_format((float)$trx['total_amount'], 0, ',', '.') . ' dikembalikan dari ' . $trx['ref_id'] . '.'),
+                    'user_id' => (int)$trx['user_id'],
+                ];
             }
 
             $pdo->commit();
@@ -392,12 +423,15 @@ class ClosedApiController
             Response::error('Gagal memperbarui status transaksi', 'TRX_UPDATE_FAILED', 500);
         }
 
-        if ($notifId !== null) {
-            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
-            $nStmt->execute([':id' => $notifId]);
-            if ($nRow = $nStmt->fetch()) {
-                FcmService::sendNotification($pdo, $nRow);
-            }
+        if ($pendingNotif !== null && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, $pendingNotif['event'], [
+                'title' => $pendingNotif['title'],
+                'body' => $pendingNotif['body'],
+                'target_type' => 'user',
+                'target_id' => $pendingNotif['user_id'],
+                'target_page_id' => 'riwayat',
+                'channel_id' => 'transactions',
+            ]);
         }
 
         AuthMiddleware::logAdmin($pdo, null, 'closed_api_trx_status', "Trx #{$id} -> {$finalStatus}");
@@ -414,7 +448,7 @@ class ClosedApiController
 
         $pdo->beginTransaction();
         $walletRes = null;
-        $notifId = null;
+        $topupNotif = null;
         try {
             $stmt = $pdo->prepare('SELECT * FROM topups WHERE id = :id FOR UPDATE');
             $stmt->execute([':id' => $id]);
@@ -442,14 +476,19 @@ class ClosedApiController
                     $topup['topup_code'],
                     'closed_api'
                 );
-                $pdo->prepare(
-                    'INSERT INTO notifications (target_type, target_id, title, body, channel_id, target_page_id, fcm_status)
-                     VALUES ("user", :uid, "Top Up Berhasil", :body, "transactions", "beranda", "queued")'
-                )->execute([
-                    ':uid' => $topup['user_id'],
-                    ':body' => 'Saldo Rp ' . number_format((float)$topup['amount'], 0, ',', '.') . ' telah masuk ke dompet Anda.',
-                ]);
-                $notifId = (int)$pdo->lastInsertId();
+                $topupNotif = [
+                    'event' => 'topup_success',
+                    'title' => 'Top Up Berhasil',
+                    'body' => 'Saldo Rp ' . number_format((float)$topup['amount'], 0, ',', '.') . ' telah masuk ke dompet Anda.',
+                    'user_id' => (int)$topup['user_id'],
+                ];
+            } else {
+                $topupNotif = [
+                    'event' => 'topup_failed',
+                    'title' => 'Top Up Ditolak',
+                    'body' => 'Permintaan Top Up ' . $topup['topup_code'] . ' ditolak' . ($note !== '' ? (': ' . $note) : '.'),
+                    'user_id' => (int)$topup['user_id'],
+                ];
             }
             $pdo->commit();
         } catch (Throwable $e) {
@@ -459,12 +498,15 @@ class ClosedApiController
             Response::error('Gagal memproses top up', 'TOPUP_PROCESS_FAILED', 500);
         }
 
-        if ($notifId !== null) {
-            $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
-            $nStmt->execute([':id' => $notifId]);
-            if ($nRow = $nStmt->fetch()) {
-                FcmService::sendNotification($pdo, $nRow);
-            }
+        if ($topupNotif !== null && class_exists('NotificationDispatcher')) {
+            NotificationDispatcher::dispatch($pdo, $topupNotif['event'], [
+                'title' => $topupNotif['title'],
+                'body' => $topupNotif['body'],
+                'target_type' => 'user',
+                'target_id' => $topupNotif['user_id'],
+                'target_page_id' => 'beranda',
+                'channel_id' => 'transactions',
+            ]);
         }
 
         AuthMiddleware::logAdmin($pdo, null, 'closed_api_topup_' . $action, "Topup #{$id} -> {$action}");
@@ -489,24 +531,17 @@ class ClosedApiController
             Response::error('target_device_uuid wajib diisi bila target_type = device', 'MISSING_TARGET_DEVICE', 422);
         }
 
-        $pdo->prepare(
-            'INSERT INTO notifications (target_type, target_id, target_device_uuid, title, body, image_url, sound, importance, channel_id, target_page_id, fcm_status)
-             VALUES (:tt, :tid, :tdev, :t, :b, :img, "default", "high", :ch, :tp, "queued")'
-        )->execute([
-            ':tt' => $targetType,
-            ':tid' => $targetId,
-            ':tdev' => $targetType === 'device' ? mb_substr($targetDeviceUuid, 0, 100) : null,
-            ':t' => $title,
-            ':b' => $body,
-            ':img' => trim((string)($b['image_url'] ?? '')) ?: null,
-            ':ch' => trim((string)($b['channel_id'] ?? 'promos')),
-            ':tp' => trim((string)($b['target_page_id'] ?? 'beranda')),
+        $dispatch = NotificationDispatcher::dispatch($pdo, 'admin', [
+            'title' => $title,
+            'body' => $body,
+            'target_type' => $targetType,
+            'target_id' => $targetId,
+            'target_device_uuid' => $targetType === 'device' ? mb_substr($targetDeviceUuid, 0, 100) : '',
+            'image_url' => trim((string)($b['image_url'] ?? '')),
+            'channel_id' => trim((string)($b['channel_id'] ?? 'promos')),
+            'target_page_id' => trim((string)($b['target_page_id'] ?? 'beranda')),
         ]);
-        $nid = (int)$pdo->lastInsertId();
-        $nStmt = $pdo->prepare('SELECT * FROM notifications WHERE id = :id LIMIT 1');
-        $nStmt->execute([':id' => $nid]);
-        $notifRow = $nStmt->fetch();
-        $dispatch = $notifRow ? FcmService::sendNotification($pdo, $notifRow) : ['sent' => 0, 'failed' => 0];
+        $nid = (int)($dispatch['notification_id'] ?? 0);
 
         Response::ok(['notification_id' => $nid, 'dispatch' => $dispatch], 'Notifikasi dikirim via Closed API');
     }

@@ -12,6 +12,7 @@
       <tr><td><code>Skyzz.openPage(pageId, paramsJson)</code></td><td>Navigasi ke Custom Page lain di dalam aplikasi</td></tr>
       <tr><td><code>Skyzz.openNative(target, param)</code></td><td>Membuka layar native (<code>trx_detail</code>, <code>topup</code>, <code>daget</code>, <code>membership</code>)</td></tr>
       <tr><td><code>Skyzz.openReceipt(refId)</code></td><td>Membuka pratinjau &amp; cetak struk transaksi reseller</td></tr>
+      <tr><td><code>skyzz_user</code> &amp; <code>skyzz_sig</code></td><td>Parameter URL eksternal tertanda HMAC-SHA256 berisi profil, saldo, poin, tier, dan tema user</td></tr>
     </tbody>
   </table>
 </section>

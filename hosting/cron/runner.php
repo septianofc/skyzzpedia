@@ -106,13 +106,52 @@ try {
     }
     $summary['reconciled_h2h'] = $reconciled;
 
-    // 3. Process queued FCM notifications + legacy queued notifications
-    $summary['fcm_queue'] = skyzzRunFcmWorker($pdo, 50);
+    // 2b. Pending unpaid topup reminder (once per unpaid topup after 10 minutes before expiry)
+    $reminded = 0;
+    try {
+        $pendingTopups = $pdo->query(
+            'SELECT id, user_id, topup_code, total_pay
+             FROM topups
+             WHERE status = "pending"
+               AND reminder_sent_at IS NULL
+               AND created_at <= DATE_SUB(NOW(), INTERVAL 10 MINUTE)
+               AND (expires_at IS NULL OR expires_at > NOW())
+             ORDER BY id ASC
+             LIMIT 25'
+        )->fetchAll();
+        $markRem = $pdo->prepare('UPDATE topups SET reminder_sent_at = NOW() WHERE id = :id AND reminder_sent_at IS NULL');
+        foreach ($pendingTopups as $tp) {
+            $markRem->execute([':id' => $tp['id']]);
+            if ($markRem->rowCount() > 0 && !empty($tp['user_id'])) {
+                NotificationDispatcher::dispatch($pdo, 'topup_pending', [
+                    'title' => 'Pengingat Top Up Belum Dibayar',
+                    'body' => 'Top Up ' . $tp['topup_code'] . ' sebesar Rp ' . number_format((float)$tp['total_pay'], 0, ',', '.') . ' menunggu pembayaran sebelum kedaluwarsa.',
+                    'target_type' => 'user',
+                    'target_id' => (int)$tp['user_id'],
+                    'target_page_id' => 'topup',
+                    'channel_id' => 'transactions',
+                ]);
+                $reminded++;
+            }
+        }
+    } catch (Throwable) {
+    }
+    $summary['topup_reminders'] = $reminded;
+
+    // 3. Process queued push notifications via NotificationDispatcher provider setting (OneSignal vs FCM)
+    $useOneSignal = strtolower(AuthMiddleware::getSettingRaw($pdo, 'notification_provider') ?: 'fcm') === 'onesignal'
+        && AuthMiddleware::getSettingRaw($pdo, 'onesignal_enabled') === '1';
+
+    $summary['fcm_queue'] = $useOneSignal ? ['skipped' => 'onesignal_active'] : skyzzRunFcmWorker($pdo, 50);
 
     $queuedNotifs = $pdo->query('SELECT * FROM notifications WHERE fcm_status = "queued" ORDER BY id ASC LIMIT 20')->fetchAll();
     $dispatched = 0;
     foreach ($queuedNotifs as $n) {
-        FcmService::sendNotification($pdo, $n);
+        if ($useOneSignal) {
+            OneSignalService::sendNotification($pdo, $n);
+        } else {
+            FcmService::sendNotification($pdo, $n);
+        }
         $dispatched++;
     }
     $summary['dispatched_notifications'] = $dispatched;

@@ -293,14 +293,14 @@ class Security
     {
         $cleanToken = trim($token);
         if ($cleanToken === '') {
-            return ['ok' => false, 'reason' => 'Token Cloudflare Turnstile kosong.'];
+            return ['ok' => false, 'reason' => 'Token Verifikasi Keamanan kosong.'];
         }
         $secret = class_exists('AuthMiddleware') ? AuthMiddleware::getSettingRaw($pdo, 'turnstile_secret_key') : '';
         if ($secret === '') {
-            return ['ok' => false, 'reason' => 'Secret Key Cloudflare Turnstile belum dikonfigurasi di server.'];
+            return ['ok' => false, 'reason' => 'Kunci Verifikasi Keamanan belum dikonfigurasi di server.'];
         }
         if (!function_exists('curl_init')) {
-            return ['ok' => false, 'reason' => 'Ekstensi cURL tidak tersedia untuk verifikasi Turnstile.'];
+            return ['ok' => false, 'reason' => 'Ekstensi cURL tidak tersedia untuk verifikasi keamanan.'];
         }
 
         $post = [
@@ -329,13 +329,13 @@ class Security
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
         if ($code !== 200 || !is_array($decoded) || empty($decoded['success'])) {
             $errs = is_array($decoded['error-codes'] ?? null) ? implode(',', $decoded['error-codes']) : 'verify_failed';
-            return ['ok' => false, 'reason' => 'Verifikasi Cloudflare Turnstile gagal (' . $errs . ').'];
+            return ['ok' => false, 'reason' => 'Verifikasi Keamanan gagal (' . $errs . ').'];
         }
 
         $hostname = strtolower(trim((string)($decoded['hostname'] ?? '')));
         $expectedHost = strtolower((string)(parse_url((string)(Database::config()['base_url'] ?? 'https://app.septianfr.web.id'), PHP_URL_HOST) ?: 'app.septianfr.web.id'));
         if ($hostname !== '' && $expectedHost !== '' && !hash_equals($expectedHost, $hostname) && $hostname !== 'example.com') {
-            return ['ok' => false, 'reason' => 'Hostname Turnstile tidak cocok dengan domain resmi.'];
+            return ['ok' => false, 'reason' => 'Hostname verifikasi tidak cocok dengan domain resmi.'];
         }
         return ['ok' => true, 'hostname' => $hostname];
     }

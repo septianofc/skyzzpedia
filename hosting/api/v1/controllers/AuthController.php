@@ -216,7 +216,7 @@ class AuthController
                         'reason' => $user['suspension_reason'] ?: 'Pelanggaran ketentuan layanan Skyzz Pedia',
                         'suspension_type' => $user['suspension_type'] ?: 'temporary',
                         'suspended_at' => $user['suspended_at'] ?: $user['updated_at'],
-                        'can_appeal' => true,
+                        'can_appeal' => ($user['suspension_type'] ?: 'temporary') !== 'permanent',
                         'support_whatsapp' => $app['admin_whatsapp'] ?? '',
                         'support_email' => $app['admin_email'] ?? '',
                     ],
@@ -380,14 +380,22 @@ class AuthController
                         'reason' => $user['suspension_reason'] ?: 'Pelanggaran ketentuan layanan Skyzz Pedia',
                         'suspension_type' => $user['suspension_type'] ?: 'temporary',
                         'suspended_at' => $user['suspended_at'] ?: $user['updated_at'],
-                        'can_appeal' => true,
+                        'can_appeal' => ($user['suspension_type'] ?: 'temporary') !== 'permanent',
                         'support_whatsapp' => $app['admin_whatsapp'] ?? '',
                         'support_email' => $app['admin_email'] ?? '',
                     ],
                 ]);
             }
-            $pdo->prepare('UPDATE users SET google_sub = COALESCE(NULLIF(google_sub, ""), :sub), photo_url = COALESCE(NULLIF(photo_url, ""), :pic), email_verified = 1 WHERE id = :id')
-                ->execute([':sub' => $sub, ':pic' => $picture ?: null, ':id' => $user['id']]);
+            $needsUnverifiedLinkReset = empty($user['google_sub']) && (int)($user['email_verified'] ?? 0) === 0;
+            if ($needsUnverifiedLinkReset) {
+                $pdo->prepare('UPDATE users SET google_sub = :sub, photo_url = COALESCE(NULLIF(photo_url, ""), :pic), email_verified = 1, password_hash = :pw WHERE id = :id')
+                    ->execute([':sub' => $sub, ':pic' => $picture ?: null, ':pw' => Security::hashPassword(Security::generateToken(24)), ':id' => $user['id']]);
+                $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :id')
+                    ->execute([':id' => $user['id']]);
+            } else {
+                $pdo->prepare('UPDATE users SET google_sub = COALESCE(NULLIF(google_sub, ""), :sub), photo_url = COALESCE(NULLIF(photo_url, ""), :pic), email_verified = 1 WHERE id = :id')
+                    ->execute([':sub' => $sub, ':pic' => $picture ?: null, ':id' => $user['id']]);
+            }
             $userId = (int)$user['id'];
         } else {
             if (($app['settings']['registration_enabled'] ?? '1') !== '1') {
@@ -667,18 +675,47 @@ class AuthController
     public static function submitAppeal(PDO $pdo): never
     {
         Security::enforceRateLimit($pdo, 'auth_appeal', 5, true);
+        Security::verifyAntiReplay($pdo, true);
+        $h = AuthMiddleware::getAppHeaders();
         $b = Response::jsonBody();
         $email = strtolower(trim((string)($b['email'] ?? '')));
         $message = trim((string)($b['message'] ?? ''));
+        $password = (string)($b['password'] ?? '');
+        $otpCode = trim((string)($b['otp_code'] ?? ''));
         if (!filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($message) < 10) {
             Response::error('Masukkan email akun dan penjelasan banding minimal 10 karakter', 'INVALID_APPEAL', 422);
         }
-        $stmt = $pdo->prepare('SELECT id, status FROM users WHERE email = :e LIMIT 1');
+        $stmt = $pdo->prepare('SELECT id, status, suspension_type, password_hash FROM users WHERE email = :e LIMIT 1');
         $stmt->execute([':e' => $email]);
         $u = $stmt->fetch();
         if (!$u || $u['status'] !== 'suspended') {
             Response::error('Akun tidak ditemukan atau tidak dalam status dinonaktifkan', 'APPEAL_NOT_ELIGIBLE', 404);
         }
+        if (($u['suspension_type'] ?? 'temporary') === 'permanent') {
+            Response::error('Akun yang dinonaktifkan secara permanen tidak dapat mengajukan banding. Hubungi pemilik aplikasi atau CS.', 'PERMANENT_SUSPENSION_NO_APPEAL', 403);
+        }
+
+        // Verify ownership via password, OTP email, or registered device binding
+        $ownerVerified = false;
+        if ($password !== '' && Security::verifyPassword($password, (string)($u['password_hash'] ?? ''))) {
+            $ownerVerified = true;
+        }
+        if (!$ownerVerified && $otpCode !== '') {
+            $otpRes = OtpController::validateCode($pdo, $email, 'appeal', $otpCode, true);
+            $ownerVerified = !empty($otpRes['ok']);
+        }
+        $devUuid = trim((string)($h['device_uuid'] ?? ''));
+        if (!$ownerVerified && $devUuid !== '') {
+            $devChk = $pdo->prepare('SELECT id FROM user_devices WHERE user_id = :uid AND device_uuid = :du AND is_blocked = 0 LIMIT 1');
+            $devChk->execute([':uid' => $u['id'], ':du' => mb_substr($devUuid, 0, 100)]);
+            if ($devChk->fetchColumn()) {
+                $ownerVerified = true;
+            }
+        }
+        if (!$ownerVerified) {
+            Response::error('Verifikasi kepemilikan akun diperlukan (masukkan kata sandi akun, kode OTP email, atau ajukan dari perangkat terdaftar Anda).', 'APPEAL_OWNERSHIP_REQUIRED', 403);
+        }
+
         $dup = $pdo->prepare('SELECT COUNT(*) FROM account_appeals WHERE user_id = :uid AND status = "pending"');
         $dup->execute([':uid' => $u['id']]);
         if ((int)$dup->fetchColumn() > 0) {

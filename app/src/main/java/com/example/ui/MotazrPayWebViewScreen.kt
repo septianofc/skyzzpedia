@@ -3,6 +3,8 @@ package com.example.ui
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.Toast
@@ -239,7 +241,7 @@ fun MotazrPayWebViewScreen(
                                     onClick = { WebViewCompatHelper.openWebViewUpdateStore(context) },
                                     modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                                 ) {
-                                    Text("Perbarui System WebView")
+                                    Text("Perbarui Komponen Tampilan")
                                 }
                             }
                         }
@@ -325,13 +327,15 @@ fun MotazrPayWebViewScreen(
                                                     webView = view,
                                                     clearCacheOnGo = isLowRamGo
                                                 )
-                                                if (autoRecoveryCount < 2) {
-                                                    autoRecoveryCount += 1
-                                                    webViewGeneration += 1
-                                                } else {
-                                                    isPageLoading = false
-                                                    webViewMissing = true
-                                                    webError = "Sesi tampilan pembayaran terhenti. Tekan Coba Lagi untuk memuat ulang."
+                                                Handler(Looper.getMainLooper()).post {
+                                                    if (autoRecoveryCount < 2) {
+                                                        autoRecoveryCount += 1
+                                                        webViewGeneration += 1
+                                                    } else {
+                                                        isPageLoading = false
+                                                        webViewMissing = true
+                                                        webError = "Sesi tampilan pembayaran terhenti. Tekan Coba Lagi untuk memuat ulang."
+                                                    }
                                                 }
                                                 true
                                             }
@@ -344,9 +348,11 @@ fun MotazrPayWebViewScreen(
                                     webViewRef = created
                                     created
                                 } else {
-                                    isPageLoading = false
-                                    webViewMissing = true
-                                    webError = "Komponen browser sistem tidak tersedia atau sedang diperbarui."
+                                    Handler(Looper.getMainLooper()).post {
+                                        isPageLoading = false
+                                        webViewMissing = true
+                                        webError = "Komponen tampilan sistem tidak tersedia atau sedang diperbarui."
+                                    }
                                     android.view.View(ctx)
                                 }
                             },

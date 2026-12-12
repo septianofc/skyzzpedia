@@ -149,22 +149,30 @@ class AuthMiddleware
         $fcmPath = trim((string)($settings['fcm_service_account_path'] ?? ''));
         $hasFcmFile = $fcmPath !== '' && is_file($fcmPath) && is_readable($fcmPath);
         $baseCfgUrl = rtrim((string)($app['website_url'] ?: (Database::config()['base_url'] ?? 'https://app.septianfr.web.id')), '/');
+        $anyWebhookSecret = ($hasMotazrWebhookSecret || $hasMotazrPayWebhookSecret);
+        $unifiedIps = trim((string)($settings['motazr_allowed_ips'] ?? '')) ?: trim((string)($settings['motazr_pay_allowed_ips'] ?? ''));
+        if ($unifiedIps !== '') {
+            $settings['motazr_allowed_ips'] = $unifiedIps;
+            $settings['motazr_pay_allowed_ips'] = $unifiedIps;
+        }
+        $unifiedCallbackUrl = $baseCfgUrl . '/api/v1/callbacks/motazr';
+
         $settings['has_play_integrity_sa'] = $hasPlayIntegritySa ? '1' : '0';
         $settings['has_fcm_sa'] = ($hasFcmSa || $hasFcmFile) ? '1' : '0';
         $settings['has_fcm_file'] = $hasFcmFile ? '1' : '0';
         $settings['has_payment_gateway_secret'] = $hasGatewaySecret ? '1' : '0';
         $settings['has_motazr_api_key'] = $hasMotazrKey ? '1' : '0';
-        $settings['has_motazr_webhook_secret'] = $hasMotazrWebhookSecret ? '1' : '0';
+        $settings['has_motazr_webhook_secret'] = $anyWebhookSecret ? '1' : '0';
         $settings['has_motazr_pay_api_key'] = $hasMotazrPayKey ? '1' : '0';
         $settings['has_motazr_pay_disbursement_key'] = $hasMotazrPayDisbKey ? '1' : '0';
-        $settings['has_motazr_pay_webhook_secret'] = $hasMotazrPayWebhookSecret ? '1' : '0';
+        $settings['has_motazr_pay_webhook_secret'] = $anyWebhookSecret ? '1' : '0';
         $settings['has_turnstile_secret'] = $hasTurnstileSecret ? '1' : '0';
         $settings['has_recaptcha_v3_secret'] = $hasRecaptchaSecret ? '1' : '0';
         $settings['has_onesignal_rest_key'] = $hasOneSignalRestKey ? '1' : '0';
         $settings['has_smtp_app_password'] = $hasSmtpAppPassword ? '1' : '0';
-        $settings['motazr_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr';
-        $settings['motazr_pay_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr-pay';
-        $settings['motazr_pay_transfer_callback_url'] = $baseCfgUrl . '/api/v1/callbacks/motazr-pay-transfer';
+        $settings['motazr_callback_url'] = $unifiedCallbackUrl;
+        $settings['motazr_pay_callback_url'] = $unifiedCallbackUrl;
+        $settings['motazr_pay_transfer_callback_url'] = $unifiedCallbackUrl;
         $settings['motazr_pay_return_url'] = $baseCfgUrl . '/open/motazr-pay-return';
         $app['settings'] = $settings;
         return $app;

@@ -51,6 +51,41 @@ class SchemaUpdater
         $addCol('payment_methods', 'topup_block_reason', 'VARCHAR(255) DEFAULT NULL AFTER allow_topup');
 
         $addCol('dagets', 'visibility', "ENUM('public','private') NOT NULL DEFAULT 'private' AFTER custom_style");
+        $addCol('topups', 'reminder_sent_at', 'DATETIME DEFAULT NULL AFTER expires_at');
+
+        try {
+            $purCol = $pdo->query("SHOW COLUMNS FROM `email_otps` LIKE 'purpose'")->fetch();
+            $purType = (string)($purCol['Type'] ?? '');
+            if ($purType !== '' && !str_contains($purType, 'appeal')) {
+                $pdo->exec("ALTER TABLE `email_otps` MODIFY COLUMN `purpose` ENUM('login','register','reset','verify','appeal') NOT NULL DEFAULT 'login'");
+            }
+        } catch (Throwable) {
+        }
+
+        try {
+            $hasPwl = (bool)$pdo->query("SHOW TABLES LIKE 'payment_webhook_logs'")->fetchColumn();
+            if ($hasPwl) {
+                $delCol = $pdo->query("SHOW COLUMNS FROM `payment_webhook_logs` LIKE 'delivery_id'")->fetch();
+                $isNullable = strtoupper((string)($delCol['Null'] ?? 'NO')) === 'YES';
+                if (!$isNullable) {
+                    $pdo->exec("ALTER TABLE `payment_webhook_logs` MODIFY COLUMN `delivery_id` VARCHAR(120) DEFAULT NULL");
+                }
+                $pdo->exec("UPDATE `payment_webhook_logs` SET `delivery_id` = NULL WHERE `delivery_id` = ''");
+                $hasUq = (bool)$pdo->query("SHOW INDEX FROM `payment_webhook_logs` WHERE Key_name = 'uq_pwl_gateway_delivery'")->fetch();
+                if (!$hasUq) {
+                    // Deduplicate any legacy repeated delivery_ids before adding unique constraint
+                    $pdo->exec(
+                        "UPDATE `payment_webhook_logs` p1
+                         INNER JOIN `payment_webhook_logs` p2
+                           ON p1.gateway = p2.gateway AND p1.delivery_id = p2.delivery_id AND p1.id > p2.id
+                         SET p1.delivery_id = CONCAT(LEFT(p1.delivery_id, 100), '_dup_', p1.id)
+                         WHERE p1.delivery_id IS NOT NULL"
+                    );
+                    $pdo->exec("ALTER TABLE `payment_webhook_logs` ADD UNIQUE KEY `uq_pwl_gateway_delivery` (`gateway`, `delivery_id`)");
+                }
+            }
+        } catch (Throwable) {
+        }
 
         $tables = [
             "CREATE TABLE IF NOT EXISTS device_appeals (
@@ -89,7 +124,7 @@ class SchemaUpdater
                 id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
                 user_id BIGINT UNSIGNED DEFAULT NULL,
                 email VARCHAR(160) NOT NULL,
-                purpose ENUM('login','register','reset','verify') NOT NULL DEFAULT 'login',
+                purpose ENUM('login','register','reset','verify','appeal') NOT NULL DEFAULT 'login',
                 otp_hash CHAR(64) NOT NULL,
                 attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
                 expires_at DATETIME NOT NULL,
@@ -142,7 +177,15 @@ class SchemaUpdater
             }
         }
         try {
-            $pdo->exec("INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALUES ('require_device_key_signing', '1', 'security')");
+            $pdo->exec(
+                "INSERT IGNORE INTO app_settings (setting_key, setting_value, setting_group) VALUES
+                ('require_device_key_signing', '1', 'security'),
+                ('notification_provider', 'fcm', 'notifications'),
+                ('onesignal_enabled', '0', 'notifications'),
+                ('onesignal_app_id', '69b537e3-dfd6-48d3-a677-19331c3f6f89', 'notifications'),
+                ('notif_event_topup_pending', '1', 'notifications'),
+                ('notif_event_qris_transfer', '1', 'notifications')"
+            );
         } catch (Throwable) {
         }
     }

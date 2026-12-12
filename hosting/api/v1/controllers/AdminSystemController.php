@@ -256,6 +256,21 @@ class AdminSystemController
             } elseif (array_key_exists('direct_payment_enabled', $settingsIn) && !array_key_exists('motazr_enabled', $settingsIn)) {
                 $settingsIn['motazr_enabled'] = $settingsIn['direct_payment_enabled'];
             }
+            // Keep unified MotaZR Webhook Secret & IP Allowlist mirrored across both keys
+            if (array_key_exists('motazr_webhook_secret', $settingsIn) && !array_key_exists('motazr_pay_webhook_secret', $settingsIn)) {
+                $settingsIn['motazr_pay_webhook_secret'] = $settingsIn['motazr_webhook_secret'];
+            } elseif (array_key_exists('motazr_pay_webhook_secret', $settingsIn) && !array_key_exists('motazr_webhook_secret', $settingsIn)) {
+                $settingsIn['motazr_webhook_secret'] = $settingsIn['motazr_pay_webhook_secret'];
+            }
+            if (!empty($settingsIn['clear_motazr_webhook_secret']) || !empty($settingsIn['clear_motazr_pay_webhook_secret'])) {
+                $settingsIn['clear_motazr_webhook_secret'] = '1';
+                $settingsIn['clear_motazr_pay_webhook_secret'] = '1';
+            }
+            if (array_key_exists('motazr_allowed_ips', $settingsIn) && !array_key_exists('motazr_pay_allowed_ips', $settingsIn)) {
+                $settingsIn['motazr_pay_allowed_ips'] = $settingsIn['motazr_allowed_ips'];
+            } elseif (array_key_exists('motazr_pay_allowed_ips', $settingsIn) && !array_key_exists('motazr_allowed_ips', $settingsIn)) {
+                $settingsIn['motazr_allowed_ips'] = $settingsIn['motazr_pay_allowed_ips'];
+            }
 
             $secretClearMap = [
                 'play_integrity_service_account_json' => 'clear_play_integrity_sa',
@@ -478,15 +493,78 @@ class AdminSystemController
             Response::error('Permintaan penghapusan akun tidak ditemukan', 'NOT_FOUND', 404);
         }
 
-        $pdo->prepare('UPDATE account_deletion_requests SET status = :st, processed_at = NOW() WHERE id = :id')
-            ->execute([':st' => $status, ':id' => $id]);
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare('UPDATE account_deletion_requests SET status = :st, processed_at = NOW() WHERE id = :id')
+                ->execute([':st' => $status, ':id' => $id]);
 
-        if ($status === 'completed' && !empty($req['user_id'])) {
-            $pdo->prepare('UPDATE users SET status = "deleted" WHERE id = :uid')->execute([':uid' => $req['user_id']]);
-            $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :uid')->execute([':uid' => $req['user_id']]);
+            if ($status === 'completed' && !empty($req['user_id'])) {
+                $uid = (int)$req['user_id'];
+                $uStmt = $pdo->prepare('SELECT id, email, photo_url FROM users WHERE id = :uid LIMIT 1 FOR UPDATE');
+                $uStmt->execute([':uid' => $uid]);
+                $uRow = $uStmt->fetch();
+
+                $pdo->prepare('UPDATE user_sessions SET revoked = 1 WHERE user_id = :uid')->execute([':uid' => $uid]);
+                $pdo->prepare('DELETE FROM user_devices WHERE user_id = :uid')->execute([':uid' => $uid]);
+                $pdo->prepare('DELETE FROM firebase_devices WHERE user_id = :uid')->execute([':uid' => $uid]);
+
+                if ($uRow) {
+                    $photoUrl = trim((string)($uRow['photo_url'] ?? ''));
+                    if ($photoUrl !== '' && str_starts_with($photoUrl, '/uploads/avatars/')) {
+                        $uploadBase = realpath((string)(Database::config()['security']['upload_dir'] ?? ''));
+                        $rel = ltrim(substr($photoUrl, strlen('/uploads/')), '/');
+                        if ($uploadBase !== false && $rel !== '') {
+                            $candidate = realpath($uploadBase . DIRECTORY_SEPARATOR . $rel);
+                            if ($candidate !== false && str_starts_with($candidate, $uploadBase . DIRECTORY_SEPARATOR) && is_file($candidate)) {
+                                @unlink($candidate);
+                            }
+                        }
+                    }
+
+                    $origEmail = strtolower(trim((string)($uRow['email'] ?: $req['email'])));
+                    $anonEmail = 'deleted_' . $uid . '_' . bin2hex(random_bytes(4)) . '@deleted.local';
+                    $pdo->prepare(
+                        'UPDATE users
+                         SET full_name = "Pengguna Dihapus",
+                             email = :em,
+                             phone = NULL,
+                             password_hash = "!DELETED!",
+                             app_pin_hash = NULL,
+                             trx_pin_hash = NULL,
+                             photo_url = NULL,
+                             google_sub = NULL,
+                             biometric_enabled = 0,
+                             suspension_reason = NULL,
+                             suspension_type = NULL,
+                             suspended_at = NULL,
+                             status = "deleted"
+                         WHERE id = :uid'
+                    )->execute([':em' => $anonEmail, ':uid' => $uid]);
+
+                    try {
+                        $pdo->prepare(
+                            'INSERT INTO account_deletion_logs (original_user_id, email_hash, reason, source, ip_address)
+                             VALUES (:uid, :eh, :r, "admin_panel", :ip)'
+                        )->execute([
+                            ':uid' => $uid,
+                            ':eh' => hash('sha256', $origEmail),
+                            ':r' => mb_substr((string)($req['reason'] ?? 'Disetujui oleh admin'), 0, 500),
+                            ':ip' => Security::clientIp(),
+                        ]);
+                    } catch (Throwable) {
+                    }
+                }
+            }
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
         }
 
-        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'account_deletion_' . $status, "Permintaan hapus akun #{$id} ({$req['email']})");
+        AuthMiddleware::logAdmin($pdo, (int)$admin['id'], 'account_deletion_' . $status, "Permintaan hapus akun #{$id}");
         Response::ok(['id' => $id, 'status' => $status], 'Permintaan penghapusan akun diperbarui');
     }
 
@@ -1008,15 +1086,21 @@ class AdminSystemController
             $enabled = (!empty($cfg['enabled']) && trim((string)($cfg['api_key'] ?? '')) !== '') ? 1 : 0;
             $min = max(1000, (int)($cfg['min_amount'] ?? 10000));
             $max = max($min, (int)($cfg['max_amount'] ?? 5000000));
-            $exists = $pdo->query("SELECT id FROM payment_methods WHERE code = 'motazr' LIMIT 1")->fetchColumn();
+            $exists = $pdo->query("SELECT id, name, instructions FROM payment_methods WHERE code = 'motazr' LIMIT 1")->fetch();
             if ($exists) {
+                $curName = (string)($exists['name'] ?? '');
+                $curInst = (string)($exists['instructions'] ?? '');
+                $newName = (stripos($curName, 'motazr') !== false || trim($curName) === '') ? 'Transfer Kode Unik Otomatis' : $curName;
+                $newInst = (stripos($curInst, 'motazr') !== false || trim($curInst) === '')
+                    ? 'Pembayaran transfer otomatis dengan kode unik. Transfer tepat sesuai Total Bayar hingga digit kode unik.'
+                    : $curInst;
                 $pdo->prepare(
-                    'UPDATE payment_methods SET enabled = :en, min_amount = :mn, max_amount = :mx, topup_mode = "auto", requires_proof = 0, allow_topup = 1 WHERE id = :id'
-                )->execute([':en' => $enabled, ':mn' => $min, ':mx' => $max, ':id' => (int)$exists]);
+                    'UPDATE payment_methods SET name = :nm, account_name = "Gateway Transfer Otomatis", instructions = :ins, enabled = :en, min_amount = :mn, max_amount = :mx, topup_mode = "auto", requires_proof = 0, allow_topup = 1 WHERE id = :id'
+                )->execute([':nm' => $newName, ':ins' => $newInst, ':en' => $enabled, ':mn' => $min, ':mx' => $max, ':id' => (int)$exists['id']]);
             } else {
                 $pdo->prepare(
-                    'INSERT INTO payment_methods (code, name, method_type, topup_mode, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled)
-                     VALUES ("motazr", "MotaZR Direct Payment", "gateway", "auto", 0, :mn, :mx, 1, 0, 1, 0, "Pembayaran otomatis via MotaZR Direct Payment. Transfer tepat sesuai Total Bayar hingga kode unik.", 1, :en)'
+                    'INSERT INTO payment_methods (code, name, method_type, topup_mode, account_name, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled)
+                     VALUES ("motazr", "Transfer Kode Unik Otomatis", "gateway", "auto", "Gateway Transfer Otomatis", 0, :mn, :mx, 1, 0, 1, 0, "Pembayaran transfer otomatis dengan kode unik. Transfer tepat sesuai Total Bayar hingga digit kode unik.", 1, :en)'
                 )->execute([':mn' => $min, ':mx' => $max, ':en' => $enabled]);
             }
         } catch (Throwable) {
@@ -1030,15 +1114,21 @@ class AdminSystemController
             $enabled = (!empty($cfg['motazr_pay_enabled']) && trim((string)($cfg['api_key'] ?? '')) !== '') ? 1 : 0;
             $min = max(1000, (int)($cfg['min_amount'] ?? 10000));
             $max = max($min, (int)($cfg['max_amount'] ?? 5000000));
-            $exists = $pdo->query("SELECT id FROM payment_methods WHERE code = 'motazr_pay' LIMIT 1")->fetchColumn();
+            $exists = $pdo->query("SELECT id, name, instructions FROM payment_methods WHERE code = 'motazr_pay' LIMIT 1")->fetch();
             if ($exists) {
+                $curName = (string)($exists['name'] ?? '');
+                $curInst = (string)($exists['instructions'] ?? '');
+                $newName = (stripos($curName, 'motazr') !== false || trim($curName) === '') ? 'Pembayaran Otomatis (QRIS, VA & E-Wallet)' : $curName;
+                $newInst = (stripos($curInst, 'motazr') !== false || stripos($curInst, 'webview') !== false || trim($curInst) === '')
+                    ? 'Pembayaran otomatis (QRIS, Virtual Account, atau E-Wallet) langsung di halaman aplikasi.'
+                    : $curInst;
                 $pdo->prepare(
-                    'UPDATE payment_methods SET enabled = :en, min_amount = :mn, max_amount = :mx, topup_mode = "auto", requires_proof = 0, allow_topup = 1 WHERE id = :id'
-                )->execute([':en' => $enabled, ':mn' => $min, ':mx' => $max, ':id' => (int)$exists]);
+                    'UPDATE payment_methods SET name = :nm, account_name = "Gateway Pembayaran Otomatis", instructions = :ins, enabled = :en, min_amount = :mn, max_amount = :mx, topup_mode = "auto", requires_proof = 0, allow_topup = 1 WHERE id = :id'
+                )->execute([':nm' => $newName, ':ins' => $newInst, ':en' => $enabled, ':mn' => $min, ':mx' => $max, ':id' => (int)$exists['id']]);
             } else {
                 $pdo->prepare(
-                    'INSERT INTO payment_methods (code, name, method_type, topup_mode, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled)
-                     VALUES ("motazr_pay", "MotaZR Pay (QRIS, VA & E-Wallet)", "gateway", "auto", 0, :mn, :mx, 1, 0, 1, 0, "Pembayaran otomatis via MotaZR Pay langsung di WebView aplikasi.", 2, :en)'
+                    'INSERT INTO payment_methods (code, name, method_type, topup_mode, account_name, admin_fee, min_amount, max_amount, requires_login, requires_proof, allow_topup, allow_checkout, instructions, sort_order, enabled)
+                     VALUES ("motazr_pay", "Pembayaran Otomatis (QRIS, VA & E-Wallet)", "gateway", "auto", "Gateway Pembayaran Otomatis", 0, :mn, :mx, 1, 0, 1, 0, "Pembayaran otomatis (QRIS, Virtual Account, atau E-Wallet) langsung di halaman aplikasi.", 2, :en)'
                 )->execute([':mn' => $min, ':mx' => $max, ':en' => $enabled]);
             }
         } catch (Throwable) {

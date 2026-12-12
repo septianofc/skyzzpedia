@@ -25,8 +25,14 @@ class PageRenderer
             'balance' => $user ? (int)$user['balance'] : 0,
             'points' => $user ? (int)($user['points'] ?? 0) : 0,
             'membership' => $user ? (string)($user['membership_name'] ?? 'Regular') : 'Guest',
+            'discount_percent' => $user ? (float)($user['discount_percent'] ?? 0) : 0.0,
+            'cashback_percent' => $user ? (float)($user['cashback_percent'] ?? 0) : 0.0,
+            'membership_expires_at' => $user ? ($user['membership_expires_at'] ?? null) : null,
             'referral_code' => $user ? (string)($user['referral_code'] ?? '') : '',
+            'user_status' => $user ? (string)($user['status'] ?? 'active') : 'guest',
             'app_name' => (string)($app['app_name'] ?? 'Skyzz Pedia'),
+            'store_name' => (string)($app['store_name'] ?? 'Skyzz Pedia'),
+            'theme_primary' => (string)($app['theme_primary'] ?? '#1B8EF2'),
             'ts' => time(),
         ];
 

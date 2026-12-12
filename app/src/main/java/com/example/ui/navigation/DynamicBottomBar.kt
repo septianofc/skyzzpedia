@@ -72,13 +72,12 @@ fun DynamicBottomBar(
     onSelect: (NavItemConfig) -> Unit
 ) {
     if (items.isEmpty()) return
-    var lastTapMs by remember { mutableLongStateOf(0L) }
+    val tabGuard = com.example.ui.rememberUiActionGuard(500L)
     fun handleTabTap(item: NavItemConfig) {
         if (item.navKey == activeNavKey) return
-        val now = System.currentTimeMillis()
-        if (now - lastTapMs < 250L) return
-        lastTapMs = now
-        onSelect(item)
+        tabGuard.runGuarded {
+            onSelect(item)
+        }
     }
     Box(
         modifier = Modifier.fillMaxWidth(),
